@@ -102,6 +102,7 @@ var friendlyOperationDetails = map[string]operationDetails{
 	"plugin.page_action":                {"write", "resource.manage", true, false, "author body endpoint method page_id plugin_name"},
 	"plugin.permissions.get":            {"read", "resource.view", false, false, "author plugin_name"},
 	"plugin.readme":                     {"read", "resource.view", false, false, "author language plugin_name"},
+	"plugin.webhooks":                   {"read", "resource.view", false, false, "author plugin_name"},
 	"provider.codex.cancel":             {"write", "provider_secret.manage", true, false, "authorization_id provider"},
 	"provider.codex.disconnect":         {"write", "provider_secret.manage", true, false, "provider"},
 	"provider.codex.poll":               {"write", "provider_secret.manage", true, false, "authorization_id provider"},

@@ -36,6 +36,7 @@ var friendlyOperations = []operationCommand{
 	{"plugin permissions get", "plugin.permissions.get", "author plugin_name", false},
 	{"plugin search", "plugin.marketplace.search", "query", false},
 	{"plugin readme", "plugin.readme", "author plugin_name", false},
+	{"plugin webhooks", "plugin.webhooks", "author plugin_name", false},
 	{"plugin debug-info", "plugin.debug_info", "", false},
 	{"plugin config-file delete", "plugin.config_file.delete", "file_key", false},
 	{"plugin github releases", "plugin.github.releases", "repo_url", false},
