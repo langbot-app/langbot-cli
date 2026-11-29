@@ -413,6 +413,7 @@ lbctl plugin install marketplace --file plugin.yaml --wait
 lbctl plugin install local --file plugin.zip --wait
 lbctl plugin upgrade <author> <name> --wait
 lbctl plugin logs <author> <name>
+lbctl plugin webhooks <author> <name>
 lbctl plugin delete <author> <name> --yes --wait
 
 lbctl skill list
