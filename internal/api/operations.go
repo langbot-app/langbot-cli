@@ -39,6 +39,10 @@ func ResolveOperation(method, requestPath string) (Operation, bool) {
 		operation, ok = resolveGetOperation(path)
 	} else if method == http.MethodPost {
 		operation, ok = resolvePostOperation(path)
+	} else if method == http.MethodPut {
+		operation, ok = resolvePutOperation(path)
+	} else if method == http.MethodDelete {
+		operation, ok = resolveDeleteOperation(path)
 	} else {
 		return Operation{}, false
 	}
@@ -59,6 +63,10 @@ func validOperationQuery(operation string, query url.Values) bool {
 		allowed = map[string]bool{"type": true, "kind": true}
 	case "plugin.logs", "mcp_server.logs":
 		allowed = map[string]bool{"level": true, "limit": true}
+	case "schedule.list":
+		allowed = map[string]bool{"status": true, "owner_type": true, "action_type": true, "include_archived": true}
+	case "schedule.runs":
+		allowed = map[string]bool{"limit": true}
 	case "skill.files.list":
 		allowed = map[string]bool{"path": true, "include_hidden": true}
 	default:
@@ -81,6 +89,9 @@ func validOperationQuery(operation string, query url.Values) bool {
 	if values, ok := query["include_hidden"]; ok && values[0] != "true" && values[0] != "false" {
 		return false
 	}
+	if values, ok := query["include_archived"]; ok && values[0] != "true" && values[0] != "false" {
+		return false
+	}
 	if values, ok := query["path"]; ok {
 		if _, err := safeFilePath(values[0]); err != nil {
 			return false
@@ -101,6 +112,18 @@ func resolveGetOperation(path string) (Operation, bool) {
 	}
 	if op, ok := resolveSandboxOperation(path); ok {
 		return op, true
+	}
+	if path == schedulesPath {
+		return Operation{ID: "schedule.list", Method: http.MethodGet, Path: path, ReadOnly: true, Permission: "resource.view"}, true
+	}
+	if strings.HasPrefix(path, schedulesPath+"/") && strings.HasSuffix(path, "/runs") {
+		value := strings.TrimSuffix(strings.TrimPrefix(path, schedulesPath+"/"), "/runs")
+		if safeSegments(value, 1, false) {
+			return Operation{ID: "schedule.runs", Method: http.MethodGet, Path: path, ReadOnly: true, Permission: "resource.view"}, true
+		}
+	}
+	if identifierPath(path, schedulesPath) {
+		return Operation{ID: "schedule.get", Method: http.MethodGet, Path: path, ReadOnly: true, Permission: "resource.view"}, true
 	}
 	switch path {
 	case tasksPath:
@@ -160,11 +183,45 @@ func resolveGetOperation(path string) (Operation, bool) {
 }
 
 func resolvePostOperation(path string) (Operation, bool) {
+	if path == schedulesPath+"/preview" {
+		return Operation{ID: "schedule.preview", Method: http.MethodPost, Path: path, ReadOnly: true, Permission: "resource.view"}, true
+	}
+	if path == schedulesPath {
+		return Operation{ID: "schedule.create", Method: http.MethodPost, Path: path, Permission: "resource.manage"}, true
+	}
+	if strings.HasPrefix(path, schedulesPath+"/") {
+		value := strings.TrimPrefix(path, schedulesPath+"/")
+		parts := strings.Split(value, "/")
+		if len(parts) == 2 && safeSegments(parts[0], 1, false) && parts[1] != "runs" {
+			for _, action := range []string{"pause", "resume", "archive", "trigger"} {
+				if parts[1] == action {
+					return Operation{ID: "schedule." + action, Method: http.MethodPost, Path: path, Permission: "resource.manage"}, true
+				}
+			}
+		}
+		if len(parts) == 4 && parts[1] == "runs" && parts[3] == "cancel" && safeSegments(parts[0], 1, false) && safeSegments(parts[2], 1, false) {
+			return Operation{ID: "schedule.run_cancel", Method: http.MethodPost, Path: path, Permission: "resource.manage"}, true
+		}
+	}
 	if nestedPath(path, knowledgeBasesPath, 1, "retrieve") {
 		return Operation{ID: "knowledge_base.retrieve", Method: http.MethodPost, Path: path, ReadOnly: true, Permission: "resource.view"}, true
 	}
 	if nestedPathParts(path, mcpServersPath, 1, []string{"resources", "read"}) {
 		return Operation{ID: "mcp_server.resource_read", Method: http.MethodPost, Path: path, ReadOnly: true, Permission: "resource.view"}, true
+	}
+	return Operation{}, false
+}
+
+func resolvePutOperation(path string) (Operation, bool) {
+	if identifierPath(path, schedulesPath) {
+		return Operation{ID: "schedule.update", Method: http.MethodPut, Path: path, Permission: "resource.manage"}, true
+	}
+	return Operation{}, false
+}
+
+func resolveDeleteOperation(path string) (Operation, bool) {
+	if identifierPath(path, schedulesPath) {
+		return Operation{ID: "schedule.delete", Method: http.MethodDelete, Path: path, Permission: "resource.manage"}, true
 	}
 	return Operation{}, false
 }

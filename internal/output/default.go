@@ -369,6 +369,15 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			return nil
 		}
 	}
+	if command == "schedule.get" {
+		return renderValue(w, data["schedule"], i18n.T("Schedule"))
+	}
+	if command == "schedule.preview" {
+		if err := renderFields(w, data, []string{"warning"}); err != nil {
+			return err
+		}
+		return renderValue(w, data["next_runs"], i18n.T("Next runs"))
+	}
 	if listKey := commandListKey(command); listKey != "" {
 		if items, ok := data[listKey].([]any); ok {
 			if err := renderFields(w, data, []string{"model_type"}); err != nil {
@@ -962,6 +971,10 @@ func commandListKey(command string) string {
 		return "skills"
 	case "task.list":
 		return "tasks"
+	case "schedule.list":
+		return "schedules"
+	case "schedule.runs":
+		return "schedule_runs"
 	}
 	return ""
 }
@@ -994,6 +1007,10 @@ func resourceFields(key string) []string {
 		return []string{"name", "provider_name", "context_length", "uuid"}
 	case "tasks":
 		return []string{"id", "task_type", "kind", "status", "created_at"}
+	case "schedules":
+		return []string{"uuid", "name", "owner_type", "action_type", "status", "schedule", "timezone", "next_run_at", "recent_runs", "circuit_state", "consecutive_failures", "circuit_open_until"}
+	case "schedule_runs":
+		return []string{"uuid", "status", "error_bucket", "trigger_source", "scheduled_for", "duration_ms", "target_results", "linked_execution", "summary", "error"}
 	case "bases":
 		return []string{"name", "knowledge_engine_plugin_id", "uuid"}
 	case "files":

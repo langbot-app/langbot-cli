@@ -262,6 +262,7 @@ func newRoot(deps Dependencies, flags *globalFlags, service *app.Service) *cobra
 	root.AddCommand(newProviderCommand(service, deps, flags))
 	root.AddCommand(newModelCommand(service, deps, flags))
 	root.AddCommand(newTaskCommand(service, deps, flags))
+	root.AddCommand(newScheduleCommand(service, deps, flags))
 	root.AddCommand(newKnowledgeBaseCommand(service, deps, flags))
 	root.AddCommand(newKnowledgeEngineCommand(service, deps, flags), newKnowledgeParserCommand(service, deps, flags))
 	root.AddCommand(newMonitoringCommand(service, deps, flags))

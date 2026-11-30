@@ -221,6 +221,18 @@ var capabilityOperationIDs = []string{
 	"mcp_server.resource_read",
 	"mcp_server.logs",
 	"mcp_server.test",
+	"schedule.list",
+	"schedule.get",
+	"schedule.preview",
+	"schedule.create",
+	"schedule.update",
+	"schedule.pause",
+	"schedule.resume",
+	"schedule.archive",
+	"schedule.delete",
+	"schedule.trigger",
+	"schedule.runs",
+	"schedule.run_cancel",
 }
 
 // CapabilityOperationIDs 返回 CLI 支持展示的稳定操作顺序。

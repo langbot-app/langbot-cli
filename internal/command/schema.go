@@ -261,6 +261,18 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 		meta.SupportsWait = true
 		return meta
 	}(),
+	"schedule.list":       readMeta(operationIDs("schedule.list")...),
+	"schedule.get":        readMeta(operationIDs("schedule.get")...),
+	"schedule.preview":    readMeta(operationIDs("schedule.preview")...),
+	"schedule.runs":       readMeta(operationIDs("schedule.runs")...),
+	"schedule.create":     writeMeta(operationIDs("schedule.create"), schemaWriteOptions{}),
+	"schedule.update":     writeMeta(operationIDs("schedule.update"), schemaWriteOptions{}),
+	"schedule.pause":      writeMeta(operationIDs("schedule.pause"), schemaWriteOptions{}),
+	"schedule.resume":     writeMeta(operationIDs("schedule.resume"), schemaWriteOptions{}),
+	"schedule.archive":    writeMeta(operationIDs("schedule.archive"), schemaWriteOptions{}),
+	"schedule.delete":     writeMeta(operationIDs("schedule.delete"), schemaWriteOptions{Destructive: true, RequiresYes: true}),
+	"schedule.trigger":    writeMeta(operationIDs("schedule.trigger"), schemaWriteOptions{SupportsWait: true}),
+	"schedule.run-cancel": writeMeta(operationIDs("schedule.run_cancel"), schemaWriteOptions{}),
 
 	"knowledge-base.list":        readMeta(operationIDs("knowledge_base.list")...),
 	"knowledge-base.get":         readMeta(operationIDs("knowledge_base.get")...),
