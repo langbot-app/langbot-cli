@@ -104,12 +104,32 @@ func PreflightInstall(ctx context.Context, assets InstallAssets, runner Runner) 
 			add("port", "ok", i18n.T("Port available"), candidate)
 		}
 	}
-	for _, check := range checks {
-		if check.Status == "error" {
-			return checks, Problem{Kind: "precondition", Msg: i18n.T("Installation preflight failed")}
-		}
+	if failed := failedCheckSummary(checks); failed != "" {
+		return checks, Problem{Kind: "precondition", Msg: i18n.Punct(i18n.T("Installation preflight failed") + "：" + failed)}
 	}
 	return checks, nil
+}
+
+// failedCheckSummary names every failed check so the error (and the telemetry
+// built from it) says which precondition blocked the install, not just that one did.
+func failedCheckSummary(checks []Check) string {
+	failed := make([]string, 0, len(checks))
+	for _, check := range checks {
+		if check.Status != "error" {
+			continue
+		}
+		reason := check.Reason
+		switch detail := check.Detail.(type) {
+		case int:
+			reason = fmt.Sprintf("%s（%d）", reason, detail)
+		case string:
+			if detail != "" {
+				reason = fmt.Sprintf("%s（%s）", reason, detail)
+			}
+		}
+		failed = append(failed, reason)
+	}
+	return strings.Join(failed, "；")
 }
 
 func InstallProjectOccupied(ctx context.Context, runner Runner, project string) (bool, error) {

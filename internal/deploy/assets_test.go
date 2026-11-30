@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/langbot-app/langbot-cli/internal/i18n"
 )
 
 func TestInstallAssetsUsePinnedImageAndRestrictedFiles(t *testing.T) {
@@ -116,5 +118,37 @@ func TestPreflightRejectsExistingManagedProject(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("未报告 Compose project 冲突: %+v", checks)
+	}
+}
+
+func TestPreflightErrorNamesFailedChecks(t *testing.T) {
+	restore := i18n.Use("zh-Hans")
+	defer restore()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "existing.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{docker: map[string]CommandResult{
+		"--version":                        {Stdout: "Docker version 29"},
+		"info --format {{.ServerVersion}}": {Stdout: "29"},
+		"compose version --short":          {Stdout: "5.5.1"},
+		"ps -a --filter label=com.docker.compose.project=langbot-lbctl --format {{.ID}}": {Stdout: "existing-container\n"},
+	}}
+	assets, err := NewInstallAssets(dir, "v4.10.10", "basic", freeInstallTestPort(t), InstallNetworkOptions{PluginDebugPort: new(int), AdapterPorts: []string{"none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = PreflightInstall(context.Background(), assets, runner)
+	if err == nil {
+		t.Fatal("目录非空且 Compose project 已存在时应拒绝安装")
+	}
+	message := err.Error()
+	for _, want := range []string{i18n.T("Installation preflight failed"), i18n.T("Managed Compose project already exists") + "（langbot-lbctl）", i18n.T("Target directory is not empty or unavailable")} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("错误信息缺少 %q: %s", want, message)
+		}
+	}
+	if strings.Contains(message, i18n.T("Docker CLI is available")) {
+		t.Fatalf("错误信息不应包含通过的检查: %s", message)
 	}
 }
