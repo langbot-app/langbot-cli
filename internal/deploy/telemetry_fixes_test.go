@@ -95,6 +95,25 @@ exit 0
 	}
 }
 
+func TestPrepareNativeRetriesWhenEachAttemptLocksAnotherFile(t *testing.T) {
+	oldDelay := nativeRetryDelay
+	nativeRetryDelay = time.Millisecond
+	defer func() { nativeRetryDelay = oldDelay }()
+	root, record := fakeUVInstall(t, `case "$1" in pip)
+  n=$(cat "$LOG.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$LOG.n"
+  if [ $n -lt 4 ]; then echo "error: Failed to install: pkg$n-1.0-py3-none-any.whl" >&2; echo '  Caused by: 拒绝访问。 (os error -2147024891)' >&2; exit 2; fi;;
+esac
+exit 0
+`)
+	if err := PrepareNative(context.Background(), root, record, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(root, "calls.log"))
+	if strings.Count(string(calls), "mirrors.aliyun.com") != 4 || strings.Contains(string(calls), "tuna") {
+		t.Fatalf("expected four attempts on the same index:\n%s", calls)
+	}
+}
+
 func TestPrepareNativeReportsPrimaryIndexFailure(t *testing.T) {
 	root, record := fakeUVInstall(t, `case "$*" in
   *aliyun*) echo 'error: primary index broke: no matching distribution' >&2; exit 2;;
