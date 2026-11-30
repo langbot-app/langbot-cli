@@ -320,7 +320,7 @@ func PrepareNative(ctx context.Context, dir string, record Record, out io.Writer
 	var primaryErr error
 	for _, index := range indexes {
 		telemetry.SetStep(ctx, "install_package")
-		for attempt := 0; attempt < 2; attempt++ {
+		for attempt := 0; attempt < nativeLockAttempts; attempt++ {
 			fmt.Fprintln(out, i18n.Human("Installing"), packageName, i18n.Human("from"), index)
 			err = run("pip", "install", "--python", NativePython(dir, record.CoreVersion), "--index-url", index, packageName)
 			if err == nil {
@@ -329,16 +329,18 @@ func PrepareNative(ctx context.Context, dir string, record Record, out io.Writer
 			if ctx.Err() != nil {
 				return err
 			}
-			if attempt > 0 || !transientFileLock(lastOutput) {
+			if attempt+1 >= nativeLockAttempts || !transientFileLock(lastOutput) {
 				break
 			}
 			// Windows antivirus/indexer briefly locks freshly unpacked files
 			// ("Access is denied", os error 5); the same index usually succeeds on retry.
+			// A scanner can lock a different file each time, so retry more than
+			// once with a growing pause.
 			fmt.Fprintln(out, i18n.Human("Files were temporarily locked; retrying"))
 			select {
 			case <-ctx.Done():
 				return err
-			case <-time.After(nativeRetryDelay):
+			case <-time.After(nativeRetryDelay << attempt):
 			}
 		}
 		if primaryErr == nil {
@@ -369,6 +371,8 @@ func PrepareNative(ctx context.Context, dir string, record Record, out io.Writer
 }
 
 var nativeRetryDelay = 3 * time.Second
+
+const nativeLockAttempts = 4
 
 func transientFileLock(output string) bool {
 	lower := strings.ToLower(output)
