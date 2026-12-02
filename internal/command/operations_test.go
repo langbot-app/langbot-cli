@@ -426,6 +426,50 @@ func operationCLIFormatContext(t *testing.T, ctx context.Context, server *httpte
 	return code, output.String()
 }
 
+func TestTaskWaitReportsReusedIDWithoutReturningTheReplacementResult(t *testing.T) {
+	for _, tc := range []struct{ lang, format, want string }{
+		{"en", "", "The original outcome is unknown"},
+		{"zh-Hans", "", "原任务结果未知"},
+		{"en", "json", "task_identity_changed"},
+		{"zh-Hans", "yaml", "task_identity_changed"},
+	} {
+		t.Run(tc.lang+tc.format, func(t *testing.T) {
+			reads := 0
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if operationPreflight(w, r, true) {
+					return w.Result(), nil
+				}
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/system/tasks/17" {
+					t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				reads++
+				if reads == 1 {
+					fmt.Fprint(w, `{"code":0,"data":{"id":17,"task_type":"user","kind":"plugin-operation","status":"running","result":null,"created_at":100}}`)
+				} else {
+					fmt.Fprint(w, `{"code":0,"data":{"id":17,"task_type":"user","kind":"plugin-operation","status":"succeeded","result":"replacement-only","created_at":101}}`)
+				}
+				return w.Result(), nil
+			})
+			endpoint := &httptest.Server{URL: "https://example.invalid"}
+			code, output := operationCLIFormatContext(t, context.Background(), endpoint, "", tc.format, transport,
+				"--lang", tc.lang, "task", "get", "17", "--wait", "--poll-interval", "1ms")
+			if code != 10 || reads != 2 || !strings.Contains(output, tc.want) || strings.Contains(output, "replacement-only") {
+				t.Fatalf("code=%d, reads=%d, output=%s", code, reads, output)
+			}
+			if tc.format != "" {
+				envelope := decodeOperationStream(t, output, tc.format)[0]
+				data, _ := envelope["data"].(map[string]any)
+				task, _ := data["task"].(map[string]any)
+				meta, _ := envelope["meta"].(map[string]any)
+				if fmt.Sprint(task["created_at"]) != "100" || task["status"] != "running" || meta["next_steps"] != nil {
+					t.Fatalf("expected last observed task and no retry, got %s", output)
+				}
+			}
+		})
+	}
+}
+
 func decodeOperationStream(t *testing.T, output, format string) []map[string]any {
 	t.Helper()
 	jsonDecoder := json.NewDecoder(strings.NewReader(output))
