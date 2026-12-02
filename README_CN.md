@@ -465,7 +465,7 @@ lbctl task get <task-id>
 lbctl task get <task-id> --wait --wait-timeout 10m
 ```
 
-本地等待与服务端任务生命周期独立，可通过 `task get` 继续查询。
+本地等待超时后，可以用 `task get` 查看进度。如果 lbctl 报告 `task_identity_changed`，说明 Core 已将这个编号分给另一项任务，请查看相关资源的实际状态，确认原操作的结果。
 
 ## 隐私
 

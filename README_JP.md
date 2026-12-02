@@ -325,7 +325,7 @@ lbctl task get <task-id>
 lbctl task get <task-id> --wait --wait-timeout 10m
 ```
 
-ローカルの待機とサーバー側タスクは独立しています。`task get` で引き続き確認できます。
+ローカルの待機がタイムアウトした場合は、`task get` で進捗を確認できます。lbctl が `task_identity_changed` を返した場合、Core はその ID を別のタスクに割り当てています。元の操作の結果は、対象リソースの状態を確認してください。
 
 ## 制御された API アクセス
 

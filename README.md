@@ -492,7 +492,7 @@ lbctl task get <task-id>
 lbctl task get <task-id> --wait --wait-timeout 10m
 ```
 
-Local waiting and server-side task lifecycles are independent; continue checking with `task get`.
+If a local wait times out, you can check progress with `task get`. If lbctl reports `task_identity_changed`, Core has reused the task ID. Check the affected resource to find out how the original operation ended.
 
 ## Privacy
 

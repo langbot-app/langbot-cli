@@ -325,7 +325,7 @@ lbctl task get <task-id>
 lbctl task get <task-id> --wait --wait-timeout 10m
 ```
 
-Việc chờ cục bộ độc lập với vòng đời tác vụ máy chủ; dùng `task get` để tiếp tục theo dõi.
+Nếu hết thời gian chờ trên máy, bạn có thể dùng `task get` để xem tiến độ. Nếu lbctl báo `task_identity_changed`, Core đã cấp lại ID đó cho tác vụ khác. Hãy kiểm tra trạng thái của tài nguyên liên quan để xác định kết quả của thao tác ban đầu.
 
 ## Truy cập API có kiểm soát
 
