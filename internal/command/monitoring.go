@@ -19,7 +19,7 @@ func monitoringGet(cmd *cobra.Command, service *app.Service, deps Dependencies, 
 func newMonitoringCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
 	root := &cobra.Command{Use: "monitoring", Short: i18n.T("Query Workspace run history and errors"), Args: cobra.NoArgs}
 	for _, kind := range []string{"messages", "llm-calls", "tool-calls", "embedding-calls", "sessions", "errors", "message", "session"} {
-		var bots, pipelines, sessions []string
+		var bots, pipelines, workflows, sessions []string
 		var start, end, kb, user, active string
 		var limit, offset int
 		use, args := kind, cobra.NoArgs
@@ -46,7 +46,7 @@ func newMonitoringCommand(service *app.Service, deps Dependencies, flags *global
 				query.Set("limit", strconv.Itoa(limit))
 				query.Set("offset", strconv.Itoa(offset))
 			}
-			for key, values := range map[string][]string{"botId": bots, "pipelineId": pipelines, "sessionId": sessions} {
+			for key, values := range map[string][]string{"botId": bots, "pipelineId": append(pipelines, workflows...), "sessionId": sessions} {
 				for _, v := range values {
 					query.Add(key, v)
 				}
@@ -69,6 +69,7 @@ func newMonitoringCommand(service *app.Service, deps Dependencies, flags *global
 			cmd.Flags().IntVar(&limit, "limit", 100, i18n.T("Number of records: 1..500 (server may impose a lower limit)"))
 			cmd.Flags().IntVar(&offset, "offset", 0, i18n.T("Number of records to skip"))
 			if kind != "embedding-calls" {
+				cmd.Flags().StringArrayVar(&workflows, "workflow", nil, i18n.T("Filter by workflow; repeatable"))
 				cmd.Flags().StringArrayVar(&pipelines, "pipeline", nil, i18n.T("Filter by Chat; repeatable"))
 			}
 		}

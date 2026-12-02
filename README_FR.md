@@ -175,6 +175,15 @@ Le cycle de vie local cible l'instance déployée. Bot, Chat, Skill et les autre
 
 <a id="resources"></a>
 
+## Workflows et tâches planifiées
+
+| Groupe | Commandes |
+| --- | --- |
+| Workflow | `workflow list/get/options/create/update/copy/delete/test`, `workflow executions list/get`, `workflow versions list/get/restore`, `workflow table list/get/create/update/delete`, `workflow table rows list/add/update/delete` |
+| Schedule | `schedule list/get/preview/create/update/pause/resume/trigger/archive/delete`, `schedule runs`, `schedule runs cancel` |
+
+Cible de la route: `lbctl bot routes bind <bot_uuid> --binding <id> --workflow <workflow_uuid> --dry-run` (`--agent` / `--pipeline` / `--workflow`).
+
 ## Gestion des ressources
 
 Utilisez des fichiers JSON ou YAML pour les corps complexes, avec les champs de l'API HTTP LangBot. `--file -` lit stdin.

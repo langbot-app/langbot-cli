@@ -52,6 +52,7 @@ type monitoringWatch struct {
 	ctx                  context.Context
 	session              *app.OperationSession
 	bot                  string
+	workflows            []string
 	start                time.Time
 	maxPages, maxDetails int
 	states               map[monitoringTraceRef]*monitoringWatchState
@@ -65,6 +66,7 @@ type monitoringWatch struct {
 }
 
 func addMonitoringWatch(root *cobra.Command, service *app.Service, deps Dependencies, flags *globalFlags) {
+	var workflows []string
 	var bot, since, startTime string
 	var interval time.Duration
 	var maxPages, maxDetails int
@@ -108,7 +110,7 @@ func addMonitoringWatch(root *cobra.Command, service *app.Service, deps Dependen
 				ctx, cancel = context.WithTimeout(ctx, session.Target.Timeout)
 			}
 			defer cancel()
-			watch := monitoringWatch{ctx: ctx, session: session, bot: bot, start: start, maxPages: maxPages, maxDetails: maxDetails, states: map[monitoringTraceRef]*monitoringWatchState{}}
+			watch := monitoringWatch{ctx: ctx, session: session, bot: bot, workflows: workflows, start: start, maxPages: maxPages, maxDetails: maxDetails, states: map[monitoringTraceRef]*monitoringWatchState{}}
 			for {
 				watch.round++
 				round := &monitoringWatchRound{start: start, end: time.Now().UTC(), issues: []map[string]any{}, changed: map[monitoringTraceRef]bool{}}
@@ -173,6 +175,7 @@ func addMonitoringWatch(root *cobra.Command, service *app.Service, deps Dependen
 			return session.Result(data), err
 		})
 	}}
+	cmd.Flags().StringArrayVar(&workflows, "workflow", nil, i18n.T("Filter by workflow; repeatable"))
 	cmd.Flags().StringVar(&bot, "bot", "", i18n.T("Bot ID"))
 	cmd.Flags().StringVar(&since, "since", "15m", i18n.T("Look back by a duration such as 2h"))
 	cmd.Flags().StringVar(&startTime, "start-time", "", i18n.T("Resume observing from this ISO 8601 window start"))
@@ -201,7 +204,11 @@ func (watch *monitoringWatch) readList(round *monitoringWatchRound) error {
 	seen := map[monitoringTraceRef]bool{}
 	initialTotal := int64(-1)
 	for offset := int64(0); round.pages < watch.maxPages; {
-		value, err := watch.session.Client.OperationCall(watch.ctx, watch.session.Target, "monitoring.executions", map[string]any{"bot_ids": []string{watch.bot}, "include_summary": false, "limit": monitoringWatchPageSize, "offset": offset})
+		body := map[string]any{"bot_ids": []string{watch.bot}, "include_summary": false, "limit": monitoringWatchPageSize, "offset": offset}
+		if len(watch.workflows) > 0 {
+			body["pipeline_ids"] = watch.workflows
+		}
+		value, err := watch.session.Client.OperationCall(watch.ctx, watch.session.Target, "monitoring.executions", body)
 		if err != nil {
 			return err
 		}
@@ -233,8 +240,13 @@ func (watch *monitoringWatch) readList(round *monitoringWatchRound) error {
 				return invalidMonitoringTrace()
 			}
 			ref := monitoringTraceRef{monitoringTraceID(row["source"]), monitoringTraceID(row["id"])}
+			if ref.source != "" && !knownMonitoringSource(ref.source) {
+				older = false
+				progress = true
+				continue
+			}
 			status, statusOK := row["status"].(string)
-			if api.ValidateResourceID(ref.id) != nil || ref.source != "agent" && ref.source != "pipeline" && ref.source != "event" || !statusOK || strings.TrimSpace(status) == "" || strings.ContainsFunc(status, unicode.IsControl) {
+			if api.ValidateResourceID(ref.id) != nil || ref.source == "" || !statusOK || strings.TrimSpace(status) == "" || strings.ContainsFunc(status, unicode.IsControl) {
 				return invalidMonitoringTrace()
 			}
 			if reason := row["status_reason"]; reason != nil {
@@ -288,7 +300,7 @@ func (watch *monitoringWatch) readList(round *monitoringWatchRound) error {
 				state.offset = 0
 			}
 			state.row = map[string]any{}
-			for _, key := range []string{"status", "status_reason", "status_group", "session_id", "event_id", "created_at_ms", "finished_at_ms", "progress_event", "handling", "policy_layer", "policy_item", "command_kind", "command_name", "command_denied", "hook"} {
+			for _, key := range []string{"status", "status_reason", "status_group", "session_id", "event_id", "created_at_ms", "started_at_ms", "finished_at_ms", "duration_ms", "target_kind", "target_id", "target_name", "has_error", "trigger", "progress_event", "handling", "policy_layer", "policy_item", "command_kind", "command_name", "command_denied", "hook"} {
 				switch value := row[key].(type) {
 				case string, json.Number, bool:
 					state.row[key] = value
@@ -496,7 +508,7 @@ func (state *monitoringWatchState) data(end time.Time) map[string]any {
 	if len(records) > 0 {
 		evidence = "observed"
 	}
-	if state.ref.source == "agent" {
+	if state.ref.source == "agent" || state.ref.source == "workflow" {
 		ledger, _ = state.row["status"].(string)
 	}
 	var deadline any

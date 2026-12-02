@@ -1542,6 +1542,11 @@ func TestEveryFriendlyOperationMapping(t *testing.T) {
 			}
 			arguments := strings.Fields(spec.path)
 			for _, field := range strings.Fields(spec.arguments) {
+				if field == "version" {
+					arguments = append(arguments, "2")
+					want[field] = float64(2)
+					continue
+				}
 				arguments = append(arguments, "value-"+field)
 				want[field] = "value-" + field
 			}
@@ -1631,6 +1636,10 @@ func TestUpgradeChecksUnavailable(t *testing.T) {
 func TestBotBindPreviewsOneRouteAndVerifiesTheWrite(t *testing.T) {
 	for _, mode := range []string{"preview", "success", "conflict", "different readback", "ambiguous", "missing confirmation"} {
 		t.Run(mode, func(t *testing.T) {
+			targetType := "pipeline"
+			if mode == "success" {
+				targetType = "workflow"
+			}
 			selected := map[string]any{"id": "r", "target_uuid": "old", "target_type": "agent", "filters": []any{"private"}, "order": 2}
 			other := map[string]any{"id": "other", "enabled": false}
 			var saved map[string]any
@@ -1654,7 +1663,7 @@ func TestBotBindPreviewsOneRouteAndVerifiesTheWrite(t *testing.T) {
 						t.Error(err)
 					}
 					old, _ := body["expected_binding"].(map[string]any)
-					if old["id"] != "r" || old["target_uuid"] != "old" || old["order"] != float64(2) || body["target_uuid"] != "new" || body["target_type"] != "pipeline" || body["bot_uuid"] != "bot" || body["dry_run"] != (mode == "preview") {
+					if old["id"] != "r" || old["target_uuid"] != "old" || old["order"] != float64(2) || body["target_uuid"] != "new" || body["target_type"] != targetType || body["bot_uuid"] != "bot" || body["dry_run"] != (mode == "preview") {
 						t.Errorf("binding request %v", body)
 					}
 					if mode == "conflict" {
@@ -1662,14 +1671,14 @@ func TestBotBindPreviewsOneRouteAndVerifiesTheWrite(t *testing.T) {
 						fmt.Fprint(w, `{"code":"binding_conflict"}`)
 						return
 					}
-					saved = map[string]any{"id": "r", "target_uuid": "new", "target_type": "pipeline", "filters": []any{"private"}, "order": 2}
+					saved = map[string]any{"id": "r", "target_uuid": "new", "target_type": targetType, "filters": []any{"private"}, "order": 2}
 					json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"bot_uuid": "bot", "before": old, "binding": saved, "changed": true, "dry_run": mode == "preview"}})
 				default:
 					t.Errorf("unexpected request %s", r.URL.Path)
 				}
 			}))
 			defer server.Close()
-			args := []string{"bot", "routes", "bind", "bot", "--pipeline", "new"}
+			args := []string{"bot", "routes", "bind", "bot", "--" + targetType, "new"}
 			if mode != "ambiguous" {
 				args = append(args, "--binding", "r")
 			}

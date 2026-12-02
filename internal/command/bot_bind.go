@@ -43,23 +43,33 @@ func readBotBinding(ctx context.Context, session *app.OperationSession, botID, b
 }
 
 func addBotRouteBind(root *cobra.Command, service *app.Service, deps Dependencies, flags *globalFlags) {
-	var agent, pipeline, bindingID string
+	var agent, pipeline, workflow, bindingID string
 	var dryRun, yes bool
 	cmd := &cobra.Command{Use: "bind <bot_uuid>", Short: i18n.T("Change the target of one Bot route"), Args: cobra.ExactArgs(1)}
 	cmd.Flags().StringVar(&agent, "agent", "", i18n.T("Target Agent UUID"))
 	cmd.Flags().StringVar(&pipeline, "pipeline", "", i18n.T("Target Chat UUID"))
+	cmd.Flags().StringVar(&workflow, "workflow", "", i18n.T("Target workflow UUID"))
 	cmd.Flags().StringVar(&bindingID, "binding", "", i18n.T("Binding ID from bot get, optional for a single route"))
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, i18n.T("Preview changes"))
 	cmd.Flags().BoolVar(&yes, "yes", false, i18n.T("Confirm write"))
 	cmd.Example = "  lbctl bot routes bind <bot> --binding <route> --agent <agent> --dry-run\n  lbctl bot routes bind <bot> --binding <route> --agent <agent> --yes"
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		return emitCall(deps, flags, func() (app.Result, error) {
-			if (agent == "") == (pipeline == "") || (cmd.Flags().Changed("binding") && bindingID == "") {
-				return app.Result{}, result.New("input", i18n.T("Choose one --agent or --pipeline and a valid binding ID"))
+			count := 0
+			for _, target := range []string{agent, pipeline, workflow} {
+				if target != "" {
+					count++
+				}
+			}
+			if count != 1 || (cmd.Flags().Changed("binding") && bindingID == "") {
+				return app.Result{}, result.New("input", i18n.T("Choose one of --agent, --pipeline or --workflow and a valid binding ID"))
 			}
 			kind, target := "agent", agent
 			if pipeline != "" {
 				kind, target = "pipeline", pipeline
+			}
+			if workflow != "" {
+				kind, target = "workflow", workflow
 			}
 			for _, id := range []string{args[0], target} {
 				if err := api.ValidateResourceID(id); err != nil {
