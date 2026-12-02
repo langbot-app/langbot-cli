@@ -177,6 +177,15 @@ lbctl upgrade --version <newer-vX.Y.Z> --yes -o json
 
 <a id="resources"></a>
 
+## Рабочие процессы и расписания
+
+| Группа | Команды |
+| --- | --- |
+| Workflow | `workflow list/get/options/create/update/copy/delete/test`, `workflow executions list/get`, `workflow versions list/get/restore`, `workflow table list/get/create/update/delete`, `workflow table rows list/add/update/delete` |
+| Schedule | `schedule list/get/preview/create/update/pause/resume/trigger/archive/delete`, `schedule runs`, `schedule runs cancel` |
+
+Цель маршрута: `lbctl bot routes bind <bot_uuid> --binding <id> --workflow <workflow_uuid> --dry-run` (`--agent` / `--pipeline` / `--workflow`).
+
 ## Управление ресурсами
 
 Для сложных тел запроса используйте JSON или YAML с полями LangBot HTTP API. `--file -` читает stdin.

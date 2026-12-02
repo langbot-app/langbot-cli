@@ -1,6 +1,11 @@
 package i18n
 
 var chinese = map[string]string{
+	"Version must be a positive integer":                                     "版本号必须为正整数",
+	"Filter by workflow; repeatable":                                         "按工作流筛选，可多次指定",
+	"Choose --workflow or pipeline_ids in --file":                            "请选择 --workflow 或在 --file 中指定 pipeline_ids",
+	"Target workflow UUID":                                                   "目标工作流 UUID",
+	"Choose one of --agent, --pipeline or --workflow and a valid binding ID": "请选择 --agent、--pipeline 或 --workflow 之一，并提供有效的绑定 ID",
 	"Handling":                              "处理方式",
 	"Policy layer":                          "策略层级",
 	"Policy item":                           "策略项",

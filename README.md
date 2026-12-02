@@ -703,7 +703,7 @@ lbctl assistant chat <conversation-id> --approve --revision 1 --yes
 
 Device login prints the verification URL and code before polling. Use `--wait-timeout` to limit the wait. In a terminal, `lbctl assistant chat` prompts for messages and shows each proposed tool batch. For scripts, inspect the pending calls and pass their current revision with `--approve` or `--reject`. A disconnected chat can be inspected by its conversation ID.
 
-To switch one existing Bot route, get its binding ID with `lbctl bot get <bot-uuid>`. Preview with `lbctl bot routes bind <bot-uuid> --binding <id> --agent <agent-uuid> --dry-run`, then apply with `--yes`. Use `--pipeline` for a Chat target. This command requires the Core `bot.routes.bind` operation.
+To switch one existing Bot route, get its binding ID with `lbctl bot get <bot-uuid>`. Preview with `lbctl bot routes bind <bot-uuid> --binding <id> --agent <agent-uuid> --dry-run`, then apply with `--yes`. Use `--pipeline` for a Chat target or `--workflow` for a workflow. This command requires the Core `bot.routes.bind` operation.
 
 ### Bot policies and commands
 
@@ -727,6 +727,8 @@ Friendly positionals populate Core input fields; remaining fields go in `--file`
 | Connection/deployment | `context`, `whoami`, `capabilities`, `status`, `doctor`, `version`, `install`, `adopt`, `start`, `stop`, `restart`, `upgrade`, `uninstall`, `logs` |
 | Generic | `op list/describe/call/stream` |
 | Agent | `list/get/create/update/delete/metadata`, `runs list/events`, `debug` (stream) |
+| Workflow | `workflow list/get/options/create/update/copy/delete/test`, `workflow executions list/get`, `workflow versions list/get/restore`, `workflow table list/get/create/update/delete`, `workflow table rows list/add/update/delete` |
+| Schedule | `schedule list/get/preview/create/update/pause/resume/trigger/archive/delete`, `schedule runs`, `schedule runs cancel` |
 | Plugin | Existing list/get/config/logs/delete/upgrade; `permissions get/confirm`, `search`, `readme`, `debug-info`, `config-file upload/delete`, `github releases/assets`, `page-action`, `install local/github/marketplace` |
 | Bot | Existing CRUD; `routes preview/status`, `message send/test`, `logs`, `runtime`, `admins list/add/delete`, `group-filter preview/apply`, `setup <platform> start/status/cancel` |
 | Monitoring | Existing messages/llm-calls/tool-calls/embedding-calls/sessions/errors/message/session; `overview`, `executions`, `execution`, `tokens`, `inflight`, `feedback list/stats`, `export <kind>`, `session analysis/reset` |

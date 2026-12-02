@@ -676,7 +676,7 @@ lbctl assistant chat <会话ID> --approve --revision 1 --yes
 
 设备登录先显示授权网址与设备代码，再轮询授权结果。`--wait-timeout` 可限制等待时长。在终端运行 `lbctl assistant chat` 可连续输入消息，并逐批审阅工具调用。脚本先读出待审批内容，再携带该修订号，通过 `--approve` 或 `--reject` 提交决定。断线后用会话 ID 查看执行进度。
 
-要切换一条已有 Bot 路由，先用 `lbctl bot get <bot-uuid>` 找到绑定 ID。执行 `lbctl bot routes bind <bot-uuid> --binding <id> --agent <agent-uuid> --dry-run` 预览，再用 `--yes` 应用。绑定到聊天时使用 `--pipeline`。此命令要求 Core 提供 `bot.routes.bind` 操作。
+要切换一条已有 Bot 路由，先用 `lbctl bot get <bot-uuid>` 找到绑定 ID。执行 `lbctl bot routes bind <bot-uuid> --binding <id> --agent <agent-uuid> --dry-run` 预览，再用 `--yes` 应用。绑定到聊天时使用 `--pipeline`，绑定到工作流时使用 `--workflow`。此命令要求 Core 提供 `bot.routes.bind` 操作。
 
 `op call` 的 `--file path|-` 可选，接受 JSON/YAML 对象，默认 `{}`；`op stream` 必须提供 `--file`。通用调用从 `op describe` 获取风险与执行模式；目录隐藏但 CLI 已登记的 ID 使用内置契约，未知隐藏 ID 仍不可调用。write/high/dangerous 操作交互时确认，非交互时必须 `--yes`。友好命令使用登记的操作契约并遵循相同确认规则。写操作要求保存且绑定 Workspace 的 context；请求体、API Key 和确认答案不能同时读取 stdin。SSE 每收到事件即按选定格式输出，最后输出完成结果；错误或未收到 `done` 就断开连接会失败，不自动重试。
 
@@ -691,6 +691,8 @@ lbctl assistant chat <会话ID> --approve --revision 1 --yes
 | 连接和部署 | `context`、`whoami`、`capabilities`、`status`、`doctor`、`version`、`install`、`adopt`、`start`、`stop`、`restart`、`upgrade`、`uninstall`、`logs` |
 | 通用操作 | `op list/describe/call/stream` |
 | Agent | `list/get/create/update/delete/metadata`、`runs list/events`、`debug`（流式） |
+| Workflow | `workflow list/get/options/create/update/copy/delete/test`, `workflow executions list/get`, `workflow versions list/get/restore`, `workflow table list/get/create/update/delete`, `workflow table rows list/add/update/delete` |
+| Schedule | `schedule list/get/preview/create/update/pause/resume/trigger/archive/delete`, `schedule runs`, `schedule runs cancel` |
 | Plugin | 原有 list/get/config/logs/delete/upgrade；`permissions get/confirm`、`search`、`readme`、`debug-info`、`config-file upload/delete`、`github releases/assets`、`page-action`、`install local/github/marketplace` |
 | Bot | 原有 CRUD；`routes preview/status`、`message send/test`、`logs`、`runtime`、`admins list/add/delete`、`group-filter preview/apply`、`setup <platform> start/status/cancel` |
 | Monitoring | 原有 messages/llm-calls/tool-calls/embedding-calls/sessions/errors/message/session；`overview`、`executions`、`execution`、`tokens`、`inflight`、`feedback list/stats`、`export <kind>`、`session analysis/reset` |

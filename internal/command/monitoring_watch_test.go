@@ -29,6 +29,7 @@ type monitoringWatchRequest struct {
 var monitoringWatchTestTimestamp = time.Now().Add(-time.Minute).UnixMilli()
 
 type monitoringWatchFixture struct {
+	workflow    string
 	t           *testing.T
 	rows        func(int) []map[string]any
 	deliveries  func(int, monitoringTraceRef) []map[string]any
@@ -94,6 +95,12 @@ func (fixture *monitoringWatchFixture) server() *httptest.Server {
 		rows := fixture.rows(round)
 		response := map[string]any{}
 		if call.operation == "monitoring.executions" {
+			if fixture.workflow != "" {
+				if fmt.Sprint(body["pipeline_ids"]) != "["+fixture.workflow+"]" {
+					fixture.t.Errorf("processor filter: %v", body)
+				}
+				delete(body, "pipeline_ids")
+			}
 			if len(body) != 4 || fmt.Sprint(body["bot_ids"]) != "[bot-a]" || body["include_summary"] != false || fmt.Sprint(body["limit"]) != "100" {
 				fixture.t.Errorf("unexpected list input %#v", body)
 			}
@@ -230,6 +237,20 @@ func TestMonitoringWatchTracksTypedStatesAndDirectDeliveryIndependently(t *testi
 				t.Fatal("pipeline status was presented as an Agent ledger status")
 			}
 		})
+	}
+}
+
+func TestMonitoringWatchWorkflowAndUnknownSource(t *testing.T) {
+	fixture := &monitoringWatchFixture{t: t, workflow: "flow", rows: func(int) []map[string]any {
+		row := monitoringWatchRow("workflow", "run", "completed")
+		delete(row, "created_at_ms")
+		row["started_at_ms"] = monitoringWatchTestTimestamp
+		return []map[string]any{{"source": "future"}, row}
+	}}
+	_, envelopes, out := runMonitoringWatch(t, fixture, "json", 1, "--workflow", "flow")
+	events := monitoringWatchEvents(envelopes)
+	if len(events) != 1 || events[0]["source"] != "workflow" || events[0]["ledger_status"] != "completed" {
+		t.Fatal(out)
 	}
 }
 

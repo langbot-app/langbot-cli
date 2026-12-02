@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/langbot-app/langbot-cli/internal/api"
@@ -24,6 +26,40 @@ type operationCommand struct {
 }
 
 var friendlyOperations = []operationCommand{
+	{"workflow list", "workflow.list", "", false},
+	{"workflow get", "workflow.get", "workflow_uuid", false},
+	{"workflow options", "workflow.options", "", false},
+	{"workflow create", "workflow.create", "", false},
+	{"workflow update", "workflow.update", "workflow_uuid", false},
+	{"workflow copy", "workflow.copy", "workflow_uuid", false},
+	{"workflow delete", "workflow.delete", "workflow_uuid", false},
+	{"workflow test", "workflow.test", "workflow_uuid", false},
+	{"workflow executions list", "workflow.execution.list", "workflow_uuid", false},
+	{"workflow executions get", "workflow.execution.get", "workflow_uuid execution_uuid", false},
+	{"workflow versions list", "workflow.version.list", "workflow_uuid", false},
+	{"workflow versions get", "workflow.version.get", "workflow_uuid version", false},
+	{"workflow versions restore", "workflow.version.restore", "workflow_uuid version", false},
+	{"workflow table list", "workflow.table.list", "", false},
+	{"workflow table get", "workflow.table.get", "table_uuid", false},
+	{"workflow table create", "workflow.table.create", "", false},
+	{"workflow table update", "workflow.table.update", "table_uuid", false},
+	{"workflow table delete", "workflow.table.delete", "table_uuid", false},
+	{"workflow table rows list", "workflow.table.row.list", "table_uuid", false},
+	{"workflow table rows add", "workflow.table.row.add", "table_uuid", false},
+	{"workflow table rows update", "workflow.table.row.update", "table_uuid", false},
+	{"workflow table rows delete", "workflow.table.row.delete", "table_uuid", false},
+	{"schedule list", "schedule.list", "", false},
+	{"schedule get", "schedule.get", "schedule_uuid", false},
+	{"schedule preview", "schedule.preview", "", false},
+	{"schedule create", "schedule.create", "", false},
+	{"schedule update", "schedule.update", "schedule_uuid", false},
+	{"schedule pause", "schedule.pause", "schedule_uuid", false},
+	{"schedule resume", "schedule.resume", "schedule_uuid", false},
+	{"schedule trigger", "schedule.trigger", "schedule_uuid", false},
+	{"schedule archive", "schedule.archive", "schedule_uuid", false},
+	{"schedule delete", "schedule.delete", "schedule_uuid", false},
+	{"schedule runs", "schedule.runs", "schedule_uuid", false},
+	{"schedule runs cancel", "schedule.run_cancel", "schedule_uuid run_uuid", false},
 	{"agent list", "agent.list", "", false},
 	{"agent get", "agent.get", "agent_uuid", false},
 	{"agent create", "agent.create", "", false},
@@ -293,6 +329,7 @@ func confirmOperationContext(ctx context.Context, deps Dependencies, yes bool, s
 func addOperationCommand(parent *cobra.Command, spec operationCommand, service *app.Service, deps Dependencies, flags *globalFlags) {
 	var decodeField, destination string
 	var file, message string
+	var workflows []string
 	var attachmentPaths []string
 	var yes bool
 	fields := strings.Fields(spec.arguments)
@@ -303,6 +340,9 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 	cmd := &cobra.Command{Use: use, Short: i18n.T("Call ") + spec.id, Args: cobra.ExactArgs(len(fields))}
 	if spec.id != "" {
 		cmd.Long = i18n.T("Call ") + spec.id + i18n.T(". --file accepts an operation input object; positional arguments fill matching fields.\nInput fields: ") + friendlyOperationDetails[spec.id].fields
+	}
+	if strings.HasPrefix(spec.id, "monitoring.") && strings.Contains(" "+friendlyOperationDetails[spec.id].fields+" ", " pipeline_ids ") {
+		cmd.Flags().StringArrayVar(&workflows, "workflow", nil, i18n.T("Filter by workflow; repeatable"))
 	}
 	cmd.Flags().StringVar(&file, "file", "", i18n.T("Operation input JSON/YAML object; - reads stdin; see op describe for fields"))
 	cmd.Flags().BoolVar(&yes, "yes", false, i18n.T("Confirm write"))
@@ -357,6 +397,12 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 					return app.Result{}, err
 				}
 			}
+			if len(workflows) > 0 {
+				if _, exists := body["pipeline_ids"]; exists {
+					return app.Result{}, result.New("input", i18n.T("Choose --workflow or pipeline_ids in --file"))
+				}
+				body["pipeline_ids"] = workflows
+			}
 			if spec.id == "bot.upgrade.confirm" && spec.path == "confirm-all" {
 				if len(body) != 0 {
 					return app.Result{}, result.New("input", i18n.T("Confirm-all takes no input fields"))
@@ -365,10 +411,21 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 			}
 			if spec.id != "" {
 				for index, field := range fields {
-					if value, exists := body[field]; exists && value != args[index] {
+					var argument any = args[index]
+					if field == "version" && strings.HasPrefix(spec.id, "workflow.version.") {
+						version, err := strconv.ParseInt(args[index], 10, 64)
+						if err != nil || version < 1 {
+							return app.Result{}, result.New("input", i18n.T("Version must be a positive integer"))
+						}
+						argument = json.Number(strconv.FormatInt(version, 10))
+						if number, ok := body[field].(int); ok {
+							body[field] = json.Number(strconv.Itoa(number))
+						}
+					}
+					if value, exists := body[field]; exists && value != argument {
 						return app.Result{}, result.New("input", i18n.T("Request body does not match positional argument: ")+field)
 					}
-					body[field] = args[index]
+					body[field] = argument
 				}
 			}
 			attachments, err := prepareDebugAttachments(body, attachmentPaths)

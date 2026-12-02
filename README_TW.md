@@ -177,6 +177,15 @@ lbctl upgrade --version <newer-vX.Y.Z> --yes -o json
 
 <a id="resources"></a>
 
+## 工作流程與排程
+
+| 群組 | 指令 |
+| --- | --- |
+| Workflow | `workflow list/get/options/create/update/copy/delete/test`, `workflow executions list/get`, `workflow versions list/get/restore`, `workflow table list/get/create/update/delete`, `workflow table rows list/add/update/delete` |
+| Schedule | `schedule list/get/preview/create/update/pause/resume/trigger/archive/delete`, `schedule runs`, `schedule runs cancel` |
+
+路由目標: `lbctl bot routes bind <bot_uuid> --binding <id> --workflow <workflow_uuid> --dry-run` (`--agent` / `--pipeline` / `--workflow`).
+
 ## 管理資源
 
 複雜請求內容使用 JSON 或 YAML 檔案，欄位與 LangBot HTTP API 一致。`--file -` 從 stdin 讀取。

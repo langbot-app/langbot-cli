@@ -177,6 +177,15 @@ Los comandos de ciclo de vida local operan sobre la instancia desplegada. Bot, C
 
 <a id="resources"></a>
 
+## Flujos de trabajo y tareas programadas
+
+| Grupo | Comandos |
+| --- | --- |
+| Workflow | `workflow list/get/options/create/update/copy/delete/test`, `workflow executions list/get`, `workflow versions list/get/restore`, `workflow table list/get/create/update/delete`, `workflow table rows list/add/update/delete` |
+| Schedule | `schedule list/get/preview/create/update/pause/resume/trigger/archive/delete`, `schedule runs`, `schedule runs cancel` |
+
+Destino de la ruta: `lbctl bot routes bind <bot_uuid> --binding <id> --workflow <workflow_uuid> --dry-run` (`--agent` / `--pipeline` / `--workflow`).
+
 ## Gestionar recursos
 
 Usa archivos JSON o YAML para cuerpos complejos, con los campos de la API HTTP de LangBot. `--file -` lee de stdin.

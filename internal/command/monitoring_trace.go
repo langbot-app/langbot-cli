@@ -171,7 +171,7 @@ func (trace *monitoringTrace) collectList(kind string) error {
 						stage = "session_context"
 					}
 				}
-				for _, ref := range []monitoringTraceRef{{"pipeline", id}, {"pipeline", monitoringTraceID(item["parent_message_id"])}, {"event", monitoringTraceID(item["event_id"])}, {"agent", monitoringTraceID(item["run_id"])}} {
+				for _, ref := range []monitoringTraceRef{{"pipeline", id}, {"pipeline", monitoringTraceID(item["parent_message_id"])}, {"event", monitoringTraceID(item["event_id"])}, {"agent", monitoringTraceID(item["run_id"])}, {"workflow", monitoringTraceID(item["run_id"])}} {
 					if ref.id != "" {
 						trace.identities[ref] = true
 					}
@@ -240,7 +240,11 @@ func (trace *monitoringTrace) collectExecutionList() error {
 				older = false
 			}
 			id, source := monitoringTraceID(item["id"]), monitoringTraceID(item["source"])
-			if id == "" || source != "agent" && source != "pipeline" && source != "event" {
+			if !knownMonitoringSource(source) && source != "" {
+				progress = true
+				continue
+			}
+			if id == "" || source == "" {
 				return invalidMonitoringTrace()
 			}
 			ref := monitoringTraceRef{source, id}
@@ -317,7 +321,7 @@ func (trace *monitoringTrace) collectExecution(request monitoringTraceRef) error
 				}
 			}
 			current := monitoringTraceRef{monitoringTraceID(row["source"]), monitoringTraceID(row["id"])}
-			if current.id == "" || current.source != "agent" && current.source != "pipeline" && current.source != "event" {
+			if current.id == "" || !knownMonitoringSource(current.source) {
 				trace.issue("invalid_execution_identity", request.source+"/"+request.id, nil)
 				return nil
 			}
@@ -387,7 +391,7 @@ func (trace *monitoringTrace) collectExecution(request monitoringTraceRef) error
 				if section == "related" {
 					if item["bot_id"] == trace.bot {
 						source := monitoringTraceID(item["source"])
-						if source == "agent" || source == "pipeline" || source == "event" {
+						if knownMonitoringSource(source) {
 							trace.enqueue(source, monitoringTraceID(item["id"]))
 						} else {
 							trace.issue("invalid_execution_identity", identity, nil)
@@ -671,8 +675,12 @@ func monitoringTraceNumber(value any) (int64, bool) {
 	return 0, false
 }
 
+func knownMonitoringSource(source string) bool {
+	return source == "agent" || source == "workflow" || source == "pipeline" || source == "event"
+}
+
 func monitoringTraceTime(item map[string]any) (int64, bool) {
-	for _, key := range []string{"timestamp_ms", "created_at_ms"} {
+	for _, key := range []string{"timestamp_ms", "created_at_ms", "started_at_ms"} {
 		if value, ok := monitoringTraceNumber(item[key]); ok {
 			return value, true
 		}
