@@ -193,6 +193,7 @@ func upgradeNative(ctx context.Context, dir string, current Record, version stri
 		return "", errors.New(i18n.T("target version must be newer"))
 	}
 	next := current
+	next.ApplyUpgradeIndexOverride()
 	next.CoreVersion = version
 	if err := operations.prepare(ctx, dir, &next, out); err != nil {
 		return "", err

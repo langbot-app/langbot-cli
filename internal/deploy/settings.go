@@ -61,6 +61,12 @@ func SetInstallDefaults(record *Record) {
 	}
 }
 
+func (record *Record) ApplyUpgradeIndexOverride() {
+	if index := os.Getenv("LANGBOT_PYPI_INDEX"); index != "" {
+		record.PyPIIndex, record.PyPIIndexSource = index, "explicit"
+	}
+}
+
 func ImageRepository(record Record) string {
 	if record.ImageRepository != "" {
 		return record.ImageRepository

@@ -390,6 +390,9 @@ func (s Store) Read() (Record, error) {
 	if record.Driver != DriverDockerCompose && record.Driver != DriverNativeProcess && record.Driver != DriverNative {
 		return Record{}, ErrCorrupt
 	}
+	if record.PyPIIndexSource == "" && record.Region == "cn" && record.PythonMirror == pythonMirror {
+		record.PythonMirror = ""
+	}
 	return record, nil
 }
 

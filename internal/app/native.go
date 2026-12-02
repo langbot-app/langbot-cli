@@ -185,7 +185,7 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 					if err != nil {
 						return err
 					}
-					if !changed && !boxChanged && !indexChanged {
+					if !changed && !boxChanged {
 						return nil
 					}
 					if err := deploy.NativeStop(ctx, dir, record); err != nil {

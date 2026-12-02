@@ -36,11 +36,12 @@ const (
 type sourceProbe struct {
 	source  string
 	rank    int
+	bytes   int64
 	elapsed time.Duration
 	err     error
 }
 
-func probeSources(ctx context.Context, budget time.Duration, sources []string, probe func(context.Context, string) (int, error)) []sourceProbe {
+func probeSources(ctx context.Context, budget time.Duration, sources []string, probe func(context.Context, string) sourceProbe) []sourceProbe {
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	results := make([]sourceProbe, len(sources))
@@ -48,11 +49,9 @@ func probeSources(ctx context.Context, budget time.Duration, sources []string, p
 	for index, source := range sources {
 		group.Go(func() {
 			start := time.Now()
-			rank, err := probe(ctx, source)
-			if ctx.Err() != nil {
-				rank, err = unavailable, ctx.Err()
-			}
-			results[index] = sourceProbe{source, rank, time.Since(start), err}
+			result := probe(ctx, source)
+			result.source, result.elapsed = source, time.Since(start)
+			results[index] = result
 		})
 	}
 	group.Wait()
@@ -61,30 +60,39 @@ func probeSources(ctx context.Context, budget time.Duration, sources []string, p
 		if a.rank != b.rank {
 			return a.rank < b.rank
 		}
+		if a.rank == listedOnly && a.bytes != b.bytes {
+			return a.bytes > b.bytes
+		}
 		return a.elapsed < b.elapsed
 	})
 	return results
 }
 
-func sampleAsset(ctx context.Context, client *http.Client, address string) error {
+func sampleAsset(ctx context.Context, client *http.Client, address string) sourceProbe {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return err
+		return sourceProbe{rank: unavailable, err: err}
 	}
 	req.Header.Set("Range", "bytes=0-1048575")
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		if errors.Is(err, context.DeadlineExceeded) {
+			return sourceProbe{rank: listedOnly, err: err}
+		}
+		return sourceProbe{rank: unavailable, err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 && resp.StatusCode != 206 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return sourceProbe{rank: unavailable, err: fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 	size, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if size == 0 && err == nil {
-		return io.ErrUnexpectedEOF
+		err = io.ErrUnexpectedEOF
 	}
-	return err
+	if err != nil {
+		return sourceProbe{rank: listedOnly, bytes: size, err: err}
+	}
+	return sourceProbe{rank: sampled, bytes: size}
 }
 
 func wheelAddress(ctx context.Context, client *http.Client, index, version string) (string, error) {
@@ -173,23 +181,17 @@ func SelectPackageIndex(ctx context.Context, client *http.Client, record *Record
 		client = http.DefaultClient
 	}
 	started := time.Now()
-	probes := probeSources(ctx, 4*time.Second, packageIndexes, func(ctx context.Context, index string) (int, error) {
+	probes := probeSources(ctx, 4*time.Second, packageIndexes, func(ctx context.Context, index string) sourceProbe {
 		asset, err := wheelAddress(ctx, client, index, version)
 		if err != nil {
-			return unavailable, err
+			return sourceProbe{rank: unavailable, err: err}
 		}
-		if err := sampleAsset(ctx, client, asset); err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return unavailable, err
-			}
-			return listedOnly, err
-		}
-		return sampled, nil
+		return sampleAsset(ctx, client, asset)
 	})
 	var indexes []string
 	var report strings.Builder
 	for _, probe := range probes {
-		fmt.Fprintf(&report, "PyPI %s: %d ms", probe.source, probe.elapsed.Milliseconds())
+		fmt.Fprintf(&report, "PyPI %s: %d ms, %d B", probe.source, probe.elapsed.Milliseconds(), probe.bytes)
 		if probe.err != nil {
 			fmt.Fprintf(&report, " (%v)", probe.err)
 		}
@@ -211,15 +213,12 @@ func SelectPackageIndex(ctx context.Context, client *http.Client, record *Record
 
 func rankedAssets(ctx context.Context, client *http.Client, addresses []string, kind string, out io.Writer) []string {
 	started := time.Now()
-	results := probeSources(ctx, 1800*time.Millisecond, addresses, func(ctx context.Context, address string) (int, error) {
-		if err := sampleAsset(ctx, client, address); err != nil {
-			return unavailable, err
-		}
-		return sampled, nil
+	results := probeSources(ctx, 1800*time.Millisecond, addresses, func(ctx context.Context, address string) sourceProbe {
+		return sampleAsset(ctx, client, address)
 	})
 	var ordered []string
 	for _, result := range results {
-		if result.rank == sampled {
+		if result.rank == sampled || (result.rank == listedOnly && result.bytes > 0) {
 			ordered = append(ordered, result.source)
 		}
 	}

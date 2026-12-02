@@ -234,6 +234,7 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 			return result.New("precondition", pullErr.Error())
 		}
 		targetSettings := current
+		targetSettings.ApplyUpgradeIndexOverride()
 		deploy.SelectPackageIndex(operationCtx, s.deps.LocalHTTP, &targetSettings, targetVersion, progress.Output(ctx, s.nativeOutput()))
 		compose, _, err = deploy.ComposeForUpgradeWithIndex(current, diagnostics.Dir, targetVersion, targetSettings.PyPIIndex)
 		if err != nil {

@@ -29,6 +29,9 @@ import (
 
 const UVVersion = "0.9.11"
 
+const pythonGitHub = "https://github.com/astral-sh/python-build-standalone/releases/download"
+const pythonMirror = "https://registry.npmmirror.com/-/binary/python-build-standalone"
+
 type UVAsset struct{ Name, SHA256 string }
 
 var UVAssets = map[string]UVAsset{
@@ -296,18 +299,22 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 	if pythonSource == "" {
 		pythonSource = os.Getenv("UV_PYTHON_INSTALL_MIRROR")
 	}
+	pythonSources := []string{pythonSource}
 	if pythonSource == "" {
-		const github = "https://github.com/astral-sh/python-build-standalone/releases/download"
-		const mirror = "https://registry.npmmirror.com/-/binary/python-build-standalone"
 		const asset = "/20251120/cpython-3.12.12%2B20251120-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-		selected := rankedAssets(ctx, http.DefaultClient, []string{github + asset, mirror + asset}, "Python", out)[0]
-		pythonSource = strings.TrimSuffix(selected, asset)
-		if pythonSource == mirror {
-			runtimeRecord.PythonMirror = mirror
+		pythonSources = rankedAssets(ctx, http.DefaultClient, []string{pythonGitHub + asset, pythonMirror + asset}, "Python", out)
+		for index, address := range pythonSources {
+			pythonSources[index] = strings.TrimSuffix(address, asset)
 		}
 	}
-	telemetry.RecordSource(ctx, pythonSource)
-	if err := run("python", "install", "3.12"); err != nil {
+	if err := installPython(ctx, pythonSources, func(source string) error {
+		runtimeRecord.PythonMirror = source
+		if source == pythonGitHub && pythonSource == "" {
+			runtimeRecord.PythonMirror = ""
+		}
+		telemetry.RecordSource(ctx, source)
+		return run("python", "install", "3.12")
+	}); err != nil {
 		return err
 	}
 	venv := filepath.Join(dir, "venvs", record.CoreVersion)
@@ -392,6 +399,21 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 }
 
 var nativeRetryDelay = 3 * time.Second
+
+func installPython(ctx context.Context, sources []string, install func(string) error) error {
+	var failures []error
+	for _, source := range sources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := install(source); err == nil {
+			return nil
+		} else {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
 
 const nativeLockAttempts = 4
 
