@@ -254,8 +254,12 @@ func NativeStop(ctx context.Context, dir string, record Record) error {
 	}
 	switch record.ServiceManager {
 	case "systemd", "systemd-user":
-		if err := nativeSystemctl(ctx, record, "stop", nativeServiceName(record)); err != nil {
-			return err
+		// An install that failed before install_service has no unit to stop;
+		// "systemctl stop" would fail and make the deployment impossible to uninstall.
+		if NativeRunning(dir) || nativeUnitInstalled(record) {
+			if err := nativeSystemctl(ctx, record, "stop", nativeServiceName(record)); err != nil {
+				return err
+			}
 		}
 	case "launchd":
 		current, err := user.Current()
@@ -286,11 +290,24 @@ func NativeStop(ctx context.Context, dir string, record Record) error {
 	return wait(ctx)
 }
 
+// nativeUnitInstalled reports false only when the unit file is confirmed absent.
+func nativeUnitInstalled(record Record) bool {
+	path, err := nativeServicePath(record)
+	if err != nil {
+		return true
+	}
+	_, err = os.Lstat(path)
+	return !os.IsNotExist(err)
+}
+
 func RemoveNativeService(ctx context.Context, record Record) error {
 	if record.ServiceManager == "windows-run" {
 		return removeNativeRun(record)
 	}
 	if strings.HasPrefix(record.ServiceManager, "systemd") {
+		if !nativeUnitInstalled(record) {
+			return nil
+		}
 		if err := nativeSystemctl(ctx, record, "disable", nativeServiceName(record)); err != nil {
 			return err
 		}

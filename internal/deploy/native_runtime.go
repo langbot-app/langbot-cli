@@ -171,6 +171,12 @@ func NativeEnvironment(record Record) []string {
 		}
 		env[name] = value
 	}
+	// lbctl may be launched from another Python application's shell (agents,
+	// activated virtualenvs). Its PYTHONPATH/PYTHONHOME would make the LangBot
+	// venv import that application's packages and crash at startup.
+	for _, name := range []string{"PYTHONPATH", "PYTHONHOME", "__PYVENV_LAUNCHER__"} {
+		delete(env, name)
+	}
 	env["UV_PYTHON_INSTALL_DIR"] = filepath.Join(record.ToolsDir, "python")
 	env["UV_PYTHON_PREFERENCE"] = "only-managed"
 	env["UV_CACHE_DIR"] = filepath.Join(record.ToolsDir, "cache")
@@ -284,6 +290,11 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 		}
 		command := exec.CommandContext(ctx, uv, args...)
 		command.Env = NativeEnvironment(runtimeRecord)
+		// uv reads [tool.uv] from the nearest pyproject.toml/uv.toml above its
+		// working directory. Run it from the tools directory so a project the
+		// user happens to be in cannot constrain LangBot's dependencies, while
+		// user-level uv settings still apply.
+		command.Dir = record.ToolsDir
 		var err error
 		lastOutput, err = runNativeCommand(ctx, command, out)
 		if err != nil {
@@ -417,9 +428,12 @@ func installPython(ctx context.Context, sources []string, install func(string) e
 
 const nativeLockAttempts = 4
 
+// transientFileLock recognizes Windows errors caused by a scanner holding a
+// freshly written file. 110 / -2147024786 (ERROR_OPEN_FAILED) is what uv reports
+// when a console-script launcher .exe is held while its resources are updated.
 func transientFileLock(output string) bool {
 	lower := strings.ToLower(output)
-	for _, marker := range []string{"os error 5)", "os error -2147024891", "access is denied", "being used by another process", "os error 32)"} {
+	for _, marker := range []string{"os error 5)", "os error -2147024891", "os error -2147024864)", "os error -2147024786)", "os error 110)", "access is denied", "being used by another process", "os error 32)"} {
 		if strings.Contains(lower, marker) {
 			return true
 		}
