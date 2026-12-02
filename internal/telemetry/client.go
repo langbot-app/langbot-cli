@@ -232,7 +232,7 @@ func (client *Client) Begin(ctx context.Context, command string) (context.Contex
 	op := &Operation{client: client, started: time.Now(), Event: Event{EventType: "cli_operation", InstanceID: identity,
 		AttemptID: newID(), PreviousFailures: client.failures(command, false),
 		Command: command, Outcome: "started", Step: "validation", LBCTLVersion: version, OS: runtime.GOOS, Arch: runtime.GOARCH,
-		Source: source, Locale: locale}}
+		Source: source, Locale: locale, Region: "auto"}}
 	client.send(op.Event)
 	return context.WithValue(ctx, operationKey{}, op), op
 }
@@ -270,9 +270,6 @@ func SetEnvironment(ctx context.Context, driver, manager, region, coreVersion st
 			driver = ""
 		}
 		op.Event.Driver, op.Event.ServiceManager = driver, Identifier(manager)
-		if region == "auto" || region == "cn" || region == "global" {
-			op.Event.Region = region
-		}
 		op.Event.CoreVersion = Identifier(coreVersion)
 	}
 }

@@ -133,15 +133,13 @@ func (s *Service) Install(ctx context.Context, options InstallOptions) (Result, 
 	assets.SetDeployIdentity(s.deps.Version)
 	settings := deploy.Record{Name: options.Name, Region: options.Region, PyPIIndex: options.PyPIIndex, PythonMirror: options.PythonMirror, ImageRepository: options.ImageRepository, ServiceManager: "docker_compose"}
 	settings.ImageRepositoryExplicit = options.ImageRepository != ""
-	if settings.Region != "" {
-		settings.Region, err = deploy.ResolveRegion(operationCtx, settings.Region, s.deps.LocalHTTP)
-		if err != nil {
-			return Result{}, err
-		}
+	settings.Region, err = deploy.ResolveRegion(settings.Region)
+	if err != nil {
+		return Result{}, err
 	}
-	deploy.ApplyRegion(&settings)
+	deploy.SetInstallDefaults(&settings)
 	settings.CoreVersion, settings.Driver, settings.Port = version, deploy.DriverDockerCompose, options.Port
-	s.deploymentContext(ctx, settings, dir, options.Region)
+	s.deploymentContext(ctx, settings, dir)
 	telemetry.SetEnvironment(ctx, "docker", settings.ServiceManager, settings.Region, version)
 	if err := assets.SetImageRepository(settings.ImageRepository); err != nil {
 		return Result{}, result.New("input", err.Error())
@@ -187,6 +185,7 @@ func (s *Service) Install(ctx context.Context, options InstallOptions) (Result, 
 			if pullErr != nil {
 				return result.New("precondition", pullErr.Error())
 			}
+			deploy.SelectPackageIndex(operationCtx, s.deps.LocalHTTP, &settings, version, progress.Output(ctx, s.nativeOutput()))
 			settings.ImageRepository = selection.Repository
 			assets.SetImageReference(selection.Reference)
 			assets.SetPackageIndex(settings.PyPIIndex)
@@ -197,6 +196,7 @@ func (s *Service) Install(ctx context.Context, options InstallOptions) (Result, 
 			}
 			record := assets.Record(deploymentID, imageDigest)
 			record.Name, record.Region, record.PyPIIndex, record.PythonMirror, record.ImageRepository, record.ServiceManager = settings.Name, settings.Region, settings.PyPIIndex, settings.PythonMirror, settings.ImageRepository, settings.ServiceManager
+			record.PyPIIndexSource = settings.PyPIIndexSource
 			record.ImageRepositoryExplicit = settings.ImageRepositoryExplicit
 			store := deploy.Store{Dir: assets.Dir}
 			telemetry.SetStep(ctx, "write_record")

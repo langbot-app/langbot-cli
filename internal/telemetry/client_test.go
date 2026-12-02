@@ -93,7 +93,7 @@ func TestRecoveredImagePullFailureIsReportedSeparately(t *testing.T) {
 	defer mutex.Unlock()
 	var failed, succeeded int
 	for _, event := range events {
-		if event.Command == "image_pull" && event.Step == "image_pull" && event.Outcome == "failed" && event.ErrorCode == "image_pull" && event.Region == "cn" {
+		if event.Command == "image_pull" && event.Step == "image_pull" && event.Outcome == "failed" && event.ErrorCode == "image_pull" && event.Region == "auto" {
 			failed++
 		}
 		if event.Command == "install" && event.Outcome == "succeeded" {

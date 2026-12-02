@@ -77,6 +77,10 @@ func CompareReleaseVersions(current, target string) (int, error) {
 }
 
 func ComposeForUpgrade(record Record, dir, version string) ([]byte, string, error) {
+	return ComposeForUpgradeWithIndex(record, dir, version, record.PyPIIndex)
+}
+
+func ComposeForUpgradeWithIndex(record Record, dir, version, index string) ([]byte, string, error) {
 	if err := validateUpgradeLayout(record, dir); err != nil {
 		return nil, "", err
 	}
@@ -89,7 +93,7 @@ func ComposeForUpgrade(record Record, dir, version string) ([]byte, string, erro
 			ports = *record.InstallPorts
 		}
 		updated := []byte(renderCompose(ImageRepository(record)+":"+version, record.Port, filepath.Join(dir, "data", "box"), ports))
-		updated = composePackageIndex(updated, record.PyPIIndex)
+		updated = composePackageIndex(updated, index)
 		updated = composeAutostart(updated, record.Autostart)
 		return updated, fileDigest(updated), nil
 	}

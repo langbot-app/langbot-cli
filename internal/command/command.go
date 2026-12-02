@@ -1366,6 +1366,7 @@ func newDoctorCommand(service *app.Service, deps Dependencies, flags *globalFlag
 			return emitCall(deps, flags, func() (app.Result, error) {
 				options := connectionOptions(flags)
 				options.LocalDir = dir
+				warnRegion(cmd, deps)
 				options.Region = region
 				return service.Doctor(cmd.Context(), options)
 			})
@@ -1409,6 +1410,10 @@ func newInstallCommand(service *app.Service, deps Dependencies, flags *globalFla
 				project = "langbot-" + strings.ToLower(name)
 			}
 			return emitCall(deps, flags, func() (app.Result, error) {
+				warnRegion(cmd, deps)
+				if pypiIndex == "" {
+					pypiIndex, _ = deps.LookupEnv("LANGBOT_PYPI_INDEX")
+				}
 				return service.Install(cmd.Context(), app.InstallOptions{
 					Driver: selected, Name: name, Region: region, PyPIIndex: pypiIndex, PythonMirror: pythonMirror, ImageRepository: imageRepository, Extras: extras,
 					Dir: dir, Version: version, Profile: profile, Port: selectedPort, DryRun: dryRun, BoxBackend: boxBackend,
@@ -2060,4 +2065,10 @@ func newSkillPushCommand(service *app.Service, deps Dependencies, flags *globalF
 	_ = command.MarkFlagRequired("dir")
 	_ = command.MarkFlagRequired("base-revision")
 	return command
+}
+
+func warnRegion(cmd *cobra.Command, deps Dependencies) {
+	if value, _ := deps.LookupEnv("LANGBOT_REGION"); value != "" || cmd.Flags().Changed("region") {
+		fmt.Fprintln(deps.Err, i18n.T("Region is deprecated; sources are now selected by speed"))
+	}
 }

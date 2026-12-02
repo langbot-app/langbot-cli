@@ -38,6 +38,7 @@ var (
 
 // Record 是本地部署的唯一持久化描述，不保存 Workspace API Key。
 type Record struct {
+	PyPIIndexSource         string        `yaml:"pypi_index_source,omitempty" json:"pypi_index_source,omitempty"`
 	Name                    string        `yaml:"name,omitempty" json:"name,omitempty"`
 	Region                  string        `yaml:"region,omitempty" json:"region,omitempty"`
 	PyPIIndex               string        `yaml:"pypi_index,omitempty" json:"pypi_index,omitempty"`
@@ -388,6 +389,9 @@ func (s Store) Read() (Record, error) {
 	}
 	if record.Driver != DriverDockerCompose && record.Driver != DriverNativeProcess && record.Driver != DriverNative {
 		return Record{}, ErrCorrupt
+	}
+	if record.PyPIIndexSource == "" && record.Region == "cn" && record.PythonMirror == pythonMirror {
+		record.PythonMirror = ""
 	}
 	return record, nil
 }

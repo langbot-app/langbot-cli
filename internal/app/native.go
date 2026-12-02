@@ -78,7 +78,7 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 	if err != nil {
 		return Result{}, err
 	}
-	region, err := deploy.ResolveRegion(ctx, options.Region, s.deps.LocalHTTP)
+	region, err := deploy.ResolveRegion(options.Region)
 	if err != nil {
 		return Result{}, err
 	}
@@ -89,8 +89,8 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 	record := deploy.Record{Driver: deploy.DriverNative, DeploymentID: id, Name: options.Name, CoreVersion: version, Port: options.Port,
 		DataDir: filepath.Join(dir, "data"), Endpoint: fmt.Sprintf("http://127.0.0.1:%d", options.Port), ToolsDir: filepath.Join(home, "tools"),
 		Region: region, PyPIIndex: options.PyPIIndex, PythonMirror: options.PythonMirror, Extras: options.Extras, ServiceManager: deploy.SelectNativeManager(ctx)}
-	deploy.ApplyRegion(&record)
-	s.deploymentContext(ctx, record, dir, options.Region)
+	deploy.SetInstallDefaults(&record)
+	s.deploymentContext(ctx, record, dir)
 	telemetry.SetEnvironment(ctx, record.Driver, record.ServiceManager, record.Region, record.CoreVersion)
 	telemetry.SetStep(ctx, "validate_target")
 	record.Autostart = new(record.ServiceManager != "process")
@@ -108,6 +108,13 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 			return Result{Data: data}, result.New("precondition", fmt.Sprintf(i18n.T("deployment already exists (%s, %s, port %d); reuse its installation options or use lbctl start --endpoint %s"), existing.Driver, existing.CoreVersion, existing.Port, nativeShellQuote(existing.Endpoint)))
 		}
 		record = existing
+		record.Region = region
+		if options.PyPIIndex != "" {
+			record.PyPIIndex, record.PyPIIndexSource = options.PyPIIndex, "explicit"
+		}
+		if options.PythonMirror != "" {
+			record.PythonMirror = options.PythonMirror
+		}
 		record.Uninstalled = false
 		if !deploy.NativeRunning(dir) {
 			record.ServiceManager = deploy.NativeInstallManager(record)
@@ -165,6 +172,14 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 					return result.New("precondition", i18n.T("deployment changed"))
 				}
 				if deploy.NativeRunning(dir) {
+					deploy.SelectPackageIndex(ctx, s.deps.LocalHTTP, &record, record.CoreVersion, progress.Output(ctx, s.nativeOutput()))
+					indexChanged := record.PyPIIndex != existing.PyPIIndex
+					if indexChanged || record.PyPIIndexSource != existing.PyPIIndexSource {
+						if err := (deploy.Store{Dir: dir}).Write(ctx, record); err != nil {
+							return err
+						}
+						data["record"] = record
+					}
 					changed := auth.configure(ctx, record)
 					boxChanged, err := deploy.SelectInstallBox(ctx, dir, record, s.localRunner(), options.BoxBackend)
 					if err != nil {
@@ -204,9 +219,13 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 			if logErr != nil {
 				return logErr
 			}
-			if err := deploy.PrepareNative(ctx, dir, record, io.MultiWriter(progress.Output(ctx, s.nativeOutput()), installLog)); err != nil {
+			if err := deploy.PrepareNative(ctx, dir, &record, io.MultiWriter(progress.Output(ctx, s.nativeOutput()), installLog)); err != nil {
 				return err
 			}
+			if err := (deploy.Store{Dir: dir}).Write(ctx, record); err != nil {
+				return err
+			}
+			data["record"] = record
 			auth.configure(ctx, record)
 			if _, err := deploy.SelectInstallBox(ctx, dir, record, s.localRunner(), options.BoxBackend); err != nil {
 				return err
@@ -263,7 +282,11 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 func nativeInstallRecovery(data map[string]any, dir string, record deploy.Record, rollback bool) {
 	command := fmt.Sprintf("lbctl install --driver native --dir %s --version %s --port %d --yes", nativeShellQuote(dir), record.CoreVersion, record.Port)
 	args := []string{"install", "--driver", "native", "--dir", dir, "--version", record.CoreVersion, "--port", fmt.Sprint(record.Port), "--yes"}
-	for _, option := range [][2]string{{"--name", record.Name}, {"--region", record.Region}, {"--pypi-index", record.PyPIIndex}, {"--python-mirror", record.PythonMirror}, {"--extra", strings.Join(record.Extras, ",")}} {
+	index := ""
+	if record.PyPIIndexSource == "explicit" {
+		index = record.PyPIIndex
+	}
+	for _, option := range [][2]string{{"--name", record.Name}, {"--pypi-index", index}, {"--python-mirror", record.PythonMirror}, {"--extra", strings.Join(record.Extras, ",")}} {
 		if option[1] != "" {
 			args = append(args, option[0], option[1])
 			command += " " + option[0] + " " + nativeShellQuote(option[1])

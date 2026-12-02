@@ -145,7 +145,7 @@ func TestNativeUpgradeRestoresVersionAndData(t *testing.T) {
 			}
 			calls := []string{}
 			operations := nativeUpgradeOperations{
-				prepare: func(context.Context, string, Record, io.Writer) error {
+				prepare: func(context.Context, string, *Record, io.Writer) error {
 					calls = append(calls, "prepare")
 					if failure == "prepare" {
 						return fmt.Errorf("download failed")

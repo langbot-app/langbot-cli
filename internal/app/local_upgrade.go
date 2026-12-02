@@ -106,7 +106,7 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 	var response Result
 	preview := record
 	preview.CoreVersion = targetVersion
-	s.deploymentContext(ctx, preview, diagnostics.Dir, "stored")
+	s.deploymentContext(ctx, preview, diagnostics.Dir)
 	if strings.TrimSpace(options.Version) == "" && record.CoreVersion != "" {
 		// Without an explicit --version, being on the latest stable release is
 		// a successful no-op rather than a failed precondition.
@@ -233,6 +233,13 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 		if pullErr != nil {
 			return result.New("precondition", pullErr.Error())
 		}
+		targetSettings := current
+		targetSettings.ApplyUpgradeIndexOverride()
+		deploy.SelectPackageIndex(operationCtx, s.deps.LocalHTTP, &targetSettings, targetVersion, progress.Output(ctx, s.nativeOutput()))
+		compose, _, err = deploy.ComposeForUpgradeWithIndex(current, diagnostics.Dir, targetVersion, targetSettings.PyPIIndex)
+		if err != nil {
+			return err
+		}
 		compose = deploy.PinComposeImage(compose, state.TargetImage, selection.Reference)
 		targetComposeDigest = composeDigest(compose)
 		state.TargetImage, state.TargetDigest, state.TargetCompose = selection.Reference, selection.Digest, targetComposeDigest
@@ -332,6 +339,7 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 		if finalErr != nil || finalStatus.Status != "running" {
 			return fail("service_health", i18n.T("Not all required target services are ready"))
 		}
+		current.PyPIIndex, current.PyPIIndexSource = targetSettings.PyPIIndex, targetSettings.PyPIIndexSource
 		current.CoreVersion = targetVersion
 		if deploy.IsAdoptedLayout(current) {
 			current.Asset.Digest = targetComposeDigest

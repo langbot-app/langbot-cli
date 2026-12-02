@@ -2,8 +2,12 @@ package i18n
 
 func init() {
 	for key, value := range map[string]string{
-		"Image repository %s (%s, digest verified)": "镜像源 %s（%s，摘要已校验）",
-		"Image digest verification or pull failed":  "镜像摘要校验或拉取失败",
+		"Target wheel missing":                                    "没有目标版本的 wheel",
+		"Selected PyPI index: %s":                                 "已选择 PyPI 源：%s",
+		"%s source probes: %d ms":                                 "%s 源测速：%d 毫秒",
+		"Region is deprecated; sources are now selected by speed": "地区参数已弃用，选源改为自动测速",
+		"Image repository %s (%s, digest verified)":               "镜像源 %s（%s，摘要已校验）",
+		"Image digest verification or pull failed":                "镜像摘要校验或拉取失败",
 		"%s (%d ms)":                           "%s（%d 毫秒）",
 		"Image registry authentication failed": "镜像源认证失败",
 		"Image registry unavailable":           "镜像源不可用",

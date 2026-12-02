@@ -201,7 +201,7 @@ func nativeAuthFailureFixture(t *testing.T, content string) (*Service, deploy.Re
 	record := deploy.Record{Driver: deploy.DriverNative, DeploymentID: "local-auth-failure", Name: "default", CoreVersion: "v4.11.7", Port: freeLifecyclePort(t),
 		DataDir: filepath.Join(dir, "data"), ToolsDir: filepath.Join(root, "tools"), ServiceManager: "systemd-user", Region: "global"}
 	record.Endpoint = fmt.Sprintf("http://127.0.0.1:%d", record.Port)
-	deploy.ApplyRegion(&record)
+	deploy.SetInstallDefaults(&record)
 	if err := (deploy.Store{Dir: dir}).Write(context.Background(), record); err != nil {
 		t.Fatal(err)
 	}

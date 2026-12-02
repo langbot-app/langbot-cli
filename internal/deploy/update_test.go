@@ -222,13 +222,13 @@ func TestLatestCoreSpaceAndGitHubFallback(t *testing.T) {
 
 func TestRegionEnvironmentAndInstancePaths(t *testing.T) {
 	t.Setenv("LANGBOT_REGION", "cn")
-	region, err := ResolveRegion(context.Background(), "auto", nil)
+	region, err := ResolveRegion("auto")
 	if err != nil || region != "cn" {
 		t.Fatalf("%s %v", region, err)
 	}
 	record := Record{Region: region}
-	ApplyRegion(&record)
-	if record.ImageRepository != CanonicalImageRepository || record.PythonMirror == "" || !strings.Contains(record.PyPIIndex, "aliyun") {
+	SetInstallDefaults(&record)
+	if record.ImageRepository != DefaultImageRepository || record.PythonMirror != "" || record.PyPIIndex != packageIndexes[0] {
 		t.Fatal(record)
 	}
 	t.Setenv("LANGBOT_HOME", t.TempDir())

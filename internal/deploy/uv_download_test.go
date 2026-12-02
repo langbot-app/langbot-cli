@@ -112,7 +112,7 @@ func TestEnsureUVCompletesSlowMirrorDownload(t *testing.T) {
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	defer github.Close()
 	withUVSources(t, github.URL, mirror.URL, archive)
-	uv, err := EnsureUV(context.Background(), t.TempDir(), "cn", io.Discard)
+	uv, err := EnsureUV(context.Background(), t.TempDir(), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestEnsureUVReportsEverySourceFailure(t *testing.T) {
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	defer github.Close()
 	withUVSources(t, github.URL, mirror.URL, fakeUVArchive(t))
-	_, err := EnsureUV(context.Background(), t.TempDir(), "cn", io.Discard)
+	_, err := EnsureUV(context.Background(), t.TempDir(), io.Discard)
 	if err == nil {
 		t.Fatal("expected failure")
 	}

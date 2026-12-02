@@ -142,7 +142,7 @@ lbctl context remove dev --yes
 
 ```sh
 lbctl install
-lbctl install --driver native --name mybot --port 5301 --region cn --yes
+lbctl install --driver native --name mybot --port 5301 --yes
 lbctl install --driver docker --name container --port 5302
 lbctl upgrade --yes
 lbctl update --check
@@ -161,7 +161,7 @@ Docker `uninstall --purge-data --yes` 先移除受管容器，再清理数据。
 
 Core 4.11.x 原生部署需要独占运行时端口 5401（插件调试）和 5410（Box）；安装和启动会拒绝端口冲突，包括 HTTP 端口与运行时端口重叠。多个实例同时运行请使用 Docker。HTTP 端口由 lbctl 管理：安装时通过 `--port` 指定；已有部署先执行 `lbctl stop`，修改 `deployment.yaml` 中的 `port` 和 `endpoint`，再执行 `lbctl start`。仅修改 Core 配置中的 `api.port` 不会改变受管端口。Webhook 地址只在首次生成 `data/config.yaml` 前初始化；之后启动保留用户配置的公网 `api.webhook_prefix`。
 
-`--region auto|cn|global` 优先读取 `LANGBOT_REGION`，否则进行两秒超时的地区探测。`cn` 使用 npmmirror 下载 Python、阿里云 PyPI（备用清华）、同一 PyPI 源安装插件依赖。Docker 在大陆模式或 Docker Hub 不可用时并发探测公共镜像站，选择可用且延迟最低的源，最终回退到 `docker.langbot.app/langbot-public/rockchin/langbot`。自动拉取使用官方摘要，校验后将不可变镜像引用写入 Compose。升级沿用已保存的源，失败时重新选源；`doctor` 列出镜像源可用性。显式指定 `--image-repository` 后不会自动选源或回退，详见[镜像源说明](dev-docs/docker-image-sources.md)。镜像缺少 LangBot wheel 时可单独从 PyPI 获取，依赖仍走配置的镜像。`--pypi-index`、`--python-mirror` 可覆盖默认值，设置随记录保存并用于后续升级。大陆模式优先 uv 镜像，失败回退 GitHub。
+安装、升级时并发检查 PyPI 源是否有目标 wheel，并从实际下载地址读取最多 1 MiB 测速；原生安装最多依次尝试三个源。两种驱动的插件依赖都使用选中的源。`--pypi-index` 或 `LANGBOT_PYPI_INDEX` 锁定单一源，不回退。uv 和托管 Python 也使用真实下载文件测速；`--python-mirror` 或 `UV_PYTHON_INSTALL_MIRROR` 可跳过 Python 测速。Docker Hub 和公共镜像站一起测速，仍校验官方摘要、沿用已保存源并保留官方兜底。参见[镜像源说明](dev-docs/docker-image-sources.md)。`doctor` 展示选源结果。`--region` 与 `LANGBOT_REGION` 已弃用，不影响选源。
 
 更新提示仅读取本地缓存，带超时的独立进程每日最多刷新一次；仅终端输出提示，JSON/YAML、`CI`、`LBCTL_NO_UPDATE_CHECK=1` 下不提示。`status` 使用缓存展示 lbctl/Core 当前及最新版本。`install --output json` 包含 `url`、`driver`、`instance_dir`、`version`、`name`、`region`、`service_manager`。
 
