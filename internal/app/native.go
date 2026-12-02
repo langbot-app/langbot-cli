@@ -134,6 +134,12 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 		return Result{Data: data}, err
 	}
 	if !deploy.NativeRunning(dir) {
+		telemetry.SetStep(ctx, "preflight")
+		if err := deploy.CheckNativeLibc(ctx); err != nil {
+			data["step"] = "preflight"
+			data["preflight"] = true
+			return Result{Data: data}, result.New("precondition", err.Error())
+		}
 		telemetry.SetStep(ctx, "check_ports")
 		if err := deploy.CheckNativePorts(record); err != nil {
 			data["step"] = "check_ports"
