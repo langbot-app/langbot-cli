@@ -1,8 +1,6 @@
 # Docker image sources
 
-Docker installs in `cn` probe the five public repositories below concurrently.
-Global installs prefer Docker Hub and enter the same mirror selection when Hub
-cannot serve the target tag or its pull fails. Each probe has one three-second
+Docker Hub and the three public mirrors are probed concurrently on every network. Each probe has one three-second
 deadline covering `GET /v2/`, anonymous Bearer authentication, and `HEAD` of the
 target tag. Available public repositories are tried in ascending probe latency;
 `docker.langbot.app/langbot-public/rockchin/langbot` is the final fallback.
@@ -22,14 +20,14 @@ existing backup and stop-before-switch safeguards remain in effect.
 
 `--image-repository` persists `image_repository_explicit: true`: no automatic
 selection or fallback takes place, including on upgrades. Explicitly selecting
-one of the five public mirrors still requires the official digest and inspection
+one of the three public mirrors still requires the official digest and inspection
 check. Other explicitly selected repositories are trusted as user-selected
 sources: lbctl pulls their tag, inspects the digest, and pins the managed Compose
 reference to that digest without contacting another registry. Existing custom repository
 records are also treated as explicit. Adopted external Compose layouts retain
 their existing image handling rather than being rewritten into managed layouts.
 
-`lbctl doctor` lists all five candidates, Docker Hub, the canonical fallback,
+`lbctl doctor` lists the three public mirrors, Docker Hub, the canonical fallback,
 their probe results and elapsed time, and the source it would use. A working
 saved source takes precedence. These are network checks, not image pulls or
 digest verification; before an installation exists the probed tag is `latest`.
@@ -46,7 +44,7 @@ are unchanged. Terminal install/upgrade failures also retain `step=image_pull`.
 
 ## Candidate provenance and network check
 
-The allowlist is the five candidates supplied in LANG-522; it is not populated
+The allowlist comes from the candidates evaluated in LANG-522; it is not populated
 from remote lists. Change `PublicImageRepositories` in
 `internal/deploy/image_sources.go` to maintain it.
 

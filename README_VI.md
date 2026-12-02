@@ -2,6 +2,8 @@
 
 `lbctl install` tự cấu hình Python; dùng `--driver docker` để chọn Docker. Xem [hướng dẫn triển khai và cập nhật](README.md#deployment).
 
+Khi cài đặt và nâng cấp, nguồn tải được chọn theo tốc độ đo được. `--region` đã lỗi thời và không ảnh hưởng đến lựa chọn.
+
 <a href="https://langbot.app">
 <img src="https://raw.githubusercontent.com/langbot-app/LangBot/master/res/logo-blue.png" width="96" alt="LangBot"/>
 </a>

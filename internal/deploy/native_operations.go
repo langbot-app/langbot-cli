@@ -177,7 +177,7 @@ func UpgradeNative(ctx context.Context, dir string, current Record, version stri
 }
 
 type nativeUpgradeOperations struct {
-	prepare     func(context.Context, string, Record, io.Writer) error
+	prepare     func(context.Context, string, *Record, io.Writer) error
 	start       func(context.Context, string, Record) error
 	stop        func(context.Context, string, Record) error
 	health      func(context.Context, Record, *http.Client) error
@@ -194,7 +194,7 @@ func upgradeNative(ctx context.Context, dir string, current Record, version stri
 	}
 	next := current
 	next.CoreVersion = version
-	if err := operations.prepare(ctx, dir, next, out); err != nil {
+	if err := operations.prepare(ctx, dir, &next, out); err != nil {
 		return "", err
 	}
 	telemetry.SetStep(ctx, "stop_service")

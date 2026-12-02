@@ -38,6 +38,7 @@ var (
 
 // Record 是本地部署的唯一持久化描述，不保存 Workspace API Key。
 type Record struct {
+	PyPIIndexSource         string        `yaml:"pypi_index_source,omitempty" json:"pypi_index_source,omitempty"`
 	Name                    string        `yaml:"name,omitempty" json:"name,omitempty"`
 	Region                  string        `yaml:"region,omitempty" json:"region,omitempty"`
 	PyPIIndex               string        `yaml:"pypi_index,omitempty" json:"pypi_index,omitempty"`

@@ -2,6 +2,8 @@
 
 `lbctl install`은 Python 환경을 자동으로 구성합니다. Docker는 `--driver docker`로 선택합니다. [배포 및 업데이트 안내](README.md#deployment).
 
+설치와 업그레이드는 다운로드 속도를 측정해 소스를 선택합니다. `--region`은 더 이상 소스 선택에 영향을 주지 않습니다.
+
 <a href="https://langbot.app">
 <img src="https://raw.githubusercontent.com/langbot-app/LangBot/master/res/logo-blue.png" width="96" alt="LangBot"/>
 </a>

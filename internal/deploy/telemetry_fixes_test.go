@@ -3,8 +3,6 @@ package deploy
 import (
 	"context"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,51 +10,6 @@ import (
 	"testing"
 	"time"
 )
-
-func TestResolveRegionFallsBackToLocaleWhenProbeUnreachable(t *testing.T) {
-	block := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-block:
-		case <-r.Context().Done():
-		}
-	}))
-	defer server.Close()
-	defer close(block)
-	oldURL, oldTimeout, oldSystem := regionTraceURL, regionProbeTimeout, regionSystemLocale
-	defer func() { regionTraceURL, regionProbeTimeout, regionSystemLocale = oldURL, oldTimeout, oldSystem }()
-	regionTraceURL, regionProbeTimeout = server.URL, 50*time.Millisecond
-	t.Setenv("LANGBOT_REGION", "")
-	for _, key := range []string{"LBCTL_LANG", "LANGBOT_LANG", "LC_ALL", "LC_MESSAGES"} {
-		t.Setenv(key, "")
-	}
-	cases := []struct{ lang, system, want string }{
-		{"zh_CN.UTF-8", "en-US", "cn"},
-		{"C.UTF-8", "zh-Hans-CN", "cn"},
-		{"C.UTF-8", "zh-CN", "cn"},
-		{"zh_TW.UTF-8", "zh-CN", "global"},
-		{"C.UTF-8", "zh-Hant-TW", "global"},
-		{"en_US.UTF-8", "zh-CN", "global"},
-		{"", "", "global"},
-	}
-	for _, item := range cases {
-		t.Setenv("LANG", item.lang)
-		system := item.system
-		regionSystemLocale = func() string { return system }
-		region, err := ResolveRegion(context.Background(), "auto", server.Client())
-		if err != nil || region != item.want {
-			t.Fatalf("LANG=%q system=%q: got %q %v, want %q", item.lang, item.system, region, err, item.want)
-		}
-	}
-	// A reachable probe still wins over the locale.
-	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ip=1.2.3.4\nloc=US\n") }))
-	defer ok.Close()
-	regionTraceURL = ok.URL
-	t.Setenv("LANG", "zh_CN.UTF-8")
-	if region, _ := ResolveRegion(context.Background(), "auto", ok.Client()); region != "global" {
-		t.Fatalf("probe result ignored: %s", region)
-	}
-}
 
 func fakeUVInstall(t *testing.T, script string) (string, Record) {
 	t.Helper()
@@ -73,7 +26,7 @@ func fakeUVInstall(t *testing.T, script string) (string, Record) {
 	if err := os.WriteFile(filepath.Join(uvDir, "uv"), []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	record := Record{CoreVersion: "v4.11.8", Region: "cn", PyPIIndex: "https://mirrors.aliyun.com/pypi/simple", ToolsDir: tools}
+	record := Record{CoreVersion: "v4.11.8", PyPIIndexSource: "explicit", PythonMirror: "https://example.test/python", PyPIIndex: "https://mirrors.aliyun.com/pypi/simple", ToolsDir: tools}
 	return root, record
 }
 
@@ -86,7 +39,7 @@ func TestPrepareNativeRetriesTransientWindowsFileLock(t *testing.T) {
 esac
 exit 0
 `)
-	if err := PrepareNative(context.Background(), root, record, io.Discard); err != nil {
+	if err := PrepareNative(context.Background(), root, &record, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(root, "calls.log"))
@@ -105,7 +58,7 @@ func TestPrepareNativeRetriesWhenEachAttemptLocksAnotherFile(t *testing.T) {
 esac
 exit 0
 `)
-	if err := PrepareNative(context.Background(), root, record, io.Discard); err != nil {
+	if err := PrepareNative(context.Background(), root, &record, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(root, "calls.log"))
@@ -121,12 +74,12 @@ func TestPrepareNativeReportsPrimaryIndexFailure(t *testing.T) {
 esac
 exit 0
 `)
-	err := PrepareNative(context.Background(), root, record, io.Discard)
+	err := PrepareNative(context.Background(), root, &record, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "primary index broke") || strings.Contains(err.Error(), "403") {
 		t.Fatalf("want primary error, got %v", err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(root, "calls.log"))
-	if strings.Count(string(calls), "mirrors.aliyun.com") != 1 || !strings.Contains(string(calls), "tuna") {
-		t.Fatalf("non-lock failure must not retry, but must still try fallback:\n%s", calls)
+	if strings.Count(string(calls), "mirrors.aliyun.com") != 1 || strings.Contains(string(calls), "tuna") {
+		t.Fatalf("explicit index failure must not try fallback:\n%s", calls)
 	}
 }

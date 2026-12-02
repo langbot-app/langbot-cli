@@ -2,6 +2,8 @@
 
 `lbctl install` 預設自動配置 Python 原生部署，也可使用 `--driver docker`。部署、升級及自更新說明見 [中文指南](README_CN.md#deployment)。
 
+安裝和升級會實測下載來源，自動選擇較快者；`--region` 已棄用，不再影響選擇。
+
 <a href="https://langbot.app">
 <img src="https://raw.githubusercontent.com/langbot-app/LangBot/master/res/logo-blue.png" width="96" alt="LangBot"/>
 </a>

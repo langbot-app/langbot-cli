@@ -134,7 +134,7 @@ func (d Diagnostics) Status(ctx context.Context) (StatusResult, error) {
 
 func (d Diagnostics) Doctor(ctx context.Context) ([]Check, error) {
 	if record, err := d.Store.Read(); err == nil && record.Driver == DriverNative {
-		checks := NativeCapabilities()
+		checks := append(NativeCapabilities(), d.packageCheck(ctx, record))
 		if box, ok := NativeBoxSettings(record); ok && (!box.Enabled || box.Unsafe) {
 			for index := range checks {
 				if checks[index].Name == "box_sandbox" {
@@ -155,13 +155,7 @@ func (d Diagnostics) Doctor(ctx context.Context) ([]Check, error) {
 	}
 	checks := make([]Check, 0, 12)
 	imageRecord, _ := d.Store.Read()
-	if imageRecord.Region == "" {
-		region, err := ResolveRegion(ctx, d.Region, d.HTTP)
-		if err != nil {
-			return nil, err
-		}
-		imageRecord.Region = region
-	}
+	checks = append(checks, d.packageCheck(ctx, imageRecord))
 	tag := imageRecord.CoreVersion
 	if tag == "" {
 		tag = "latest"
@@ -175,14 +169,11 @@ func (d Diagnostics) Doctor(ctx context.Context) ([]Check, error) {
 		status := "warn"
 		if probe.Available {
 			status = "ok"
-			if probe.Repository != DefaultImageRepository && probe.Repository != CanonicalImageRepository && probe.LatencyMS < bestLatency {
+			if probe.Repository != CanonicalImageRepository && probe.LatencyMS < bestLatency {
 				selected, bestLatency = probe.Repository, probe.LatencyMS
 			}
 		}
 		checks = append(checks, Check{Name: probe.Repository, Status: status, Reason: fmt.Sprintf(i18n.T("%s (%d ms)"), probe.Reason, probe.LatencyMS), Detail: probe})
-	}
-	if imageRecord.Region != "cn" && probes[0].Available {
-		selected = DefaultImageRepository
 	}
 	for _, probe := range probes {
 		if probe.Repository == imageRecord.ImageRepository && probe.Available {
@@ -342,6 +333,19 @@ func findComposeAsset(dir string) string {
 		}
 	}
 	return ""
+}
+
+func (d Diagnostics) packageCheck(ctx context.Context, record Record) Check {
+	if record.CoreVersion == "" {
+		version, err := LatestCore(ctx, d.HTTP)
+		if err != nil {
+			return Check{Name: "pypi_index", Status: "warn", Reason: err.Error()}
+		}
+		record.CoreVersion = version
+	}
+	var report strings.Builder
+	SelectPackageIndex(ctx, d.HTTP, &record, record.CoreVersion, &report)
+	return Check{Name: "pypi_index", Status: "info", Reason: record.PyPIIndex, Detail: report.String()}
 }
 
 func regularFile(path string) bool {

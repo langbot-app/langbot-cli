@@ -190,7 +190,7 @@ func TestImageSourcesReuseAndReselect(t *testing.T) {
 	}
 	runner.fail = map[string]bool{record.ImageRepository: true}
 	selection, err = sources.Pull(context.Background(), runner, record, "v4.10.11", true, nil)
-	if err != nil || selection.Repository != "docker.1ms.run/rockchin/langbot" || probes.Load() != int32(len(PublicImageRepositories())) {
+	if err != nil || selection.Repository != "docker.1ms.run/rockchin/langbot" || probes.Load() != int32(1+len(PublicImageRepositories())) {
 		t.Fatalf("%+v %v probes=%d", selection, err, probes.Load())
 	}
 }
@@ -199,6 +199,9 @@ func TestImageSourcesGlobalHubAndFallback(t *testing.T) {
 	for _, hubAvailable := range []bool{true, false} {
 		sources := testImageSources(t, func(writer http.ResponseWriter, request *http.Request) {
 			host := request.Header.Get("X-Registry")
+			if host == "docker.1ms.run" {
+				time.Sleep(30 * time.Millisecond)
+			}
 			if host == "registry-1.docker.io" && !hubAvailable || host != "registry-1.docker.io" && host != "docker.langbot.app" && host != "docker.1ms.run" {
 				writer.WriteHeader(503)
 				return

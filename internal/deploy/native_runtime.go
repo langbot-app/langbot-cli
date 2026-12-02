@@ -23,6 +23,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/langbot-app/langbot-cli/internal/i18n"
+	"github.com/langbot-app/langbot-cli/internal/progress"
 	"github.com/langbot-app/langbot-cli/internal/telemetry"
 )
 
@@ -46,7 +47,7 @@ var (
 	uvDownloadMaxDuration  = 15 * time.Minute
 )
 
-func EnsureUV(ctx context.Context, tools, region string, out io.Writer) (string, error) {
+func EnsureUV(ctx context.Context, tools string, out io.Writer) (string, error) {
 	asset, ok := UVAssets[CurrentPlatform()]
 	if !ok {
 		return "", fmt.Errorf(i18n.T("unsupported platform %s"), CurrentPlatform())
@@ -81,9 +82,7 @@ func EnsureUV(ctx context.Context, tools, region string, out io.Writer) (string,
 		uvGitHubBase + "/" + UVVersion + "/" + asset.Name,
 		uvMirrorBase + "/" + UVVersion + "/" + asset.Name,
 	}
-	if region == "cn" {
-		addresses[0], addresses[1] = addresses[1], addresses[0]
-	}
+	addresses = rankedAssets(ctx, client, addresses, "uv", out)
 	var failures []error
 	for _, address := range addresses {
 		fmt.Fprintln(out, i18n.Human("Downloading"), address)
@@ -259,7 +258,7 @@ func probeNativePort(port int) error {
 	return nil
 }
 
-func PrepareNative(ctx context.Context, dir string, record Record, out io.Writer) error {
+func PrepareNative(ctx context.Context, dir string, record *Record, out io.Writer) error {
 	if !releaseVersionPattern.MatchString(record.CoreVersion) {
 		return errors.New(i18n.T("invalid stable version"))
 	}
@@ -269,18 +268,19 @@ func PrepareNative(ctx context.Context, dir string, record Record, out io.Writer
 		}
 	}
 	telemetry.SetStep(ctx, "download_uv")
-	uv, err := EnsureUV(ctx, record.ToolsDir, record.Region, out)
+	uv, err := EnsureUV(ctx, record.ToolsDir, out)
 	if err != nil {
 		return err
 	}
 	telemetry.SetTools(ctx, uv, NativePython(dir, record.CoreVersion))
 	var lastOutput string
+	runtimeRecord := *record
 	run := func(args ...string) error {
 		for _, arg := range args {
 			telemetry.RecordSource(ctx, arg)
 		}
 		command := exec.CommandContext(ctx, uv, args...)
-		command.Env = NativeEnvironment(record)
+		command.Env = NativeEnvironment(runtimeRecord)
 		var err error
 		lastOutput, err = runNativeCommand(ctx, command, out)
 		if err != nil {
@@ -297,7 +297,14 @@ func PrepareNative(ctx context.Context, dir string, record Record, out io.Writer
 		pythonSource = os.Getenv("UV_PYTHON_INSTALL_MIRROR")
 	}
 	if pythonSource == "" {
-		pythonSource = "https://github.com/astral-sh/python-build-standalone/releases"
+		const github = "https://github.com/astral-sh/python-build-standalone/releases/download"
+		const mirror = "https://registry.npmmirror.com/-/binary/python-build-standalone"
+		const asset = "/20251120/cpython-3.12.12%2B20251120-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+		selected := rankedAssets(ctx, http.DefaultClient, []string{github + asset, mirror + asset}, "Python", out)[0]
+		pythonSource = strings.TrimSuffix(selected, asset)
+		if pythonSource == mirror {
+			runtimeRecord.PythonMirror = mirror
+		}
 	}
 	telemetry.RecordSource(ctx, pythonSource)
 	if err := run("python", "install", "3.12"); err != nil {
@@ -313,17 +320,21 @@ func PrepareNative(ctx context.Context, dir string, record Record, out io.Writer
 		packageName += "[" + strings.Join(record.Extras, ",") + "]"
 	}
 	packageName += "==" + strings.TrimPrefix(record.CoreVersion, "v")
-	indexes := []string{record.PyPIIndex}
-	if record.Region == "cn" && record.PyPIIndex == "https://mirrors.aliyun.com/pypi/simple" {
-		indexes = append(indexes, "https://pypi.tuna.tsinghua.edu.cn/simple")
-	}
+	indexes := SelectPackageIndex(ctx, nil, record, record.CoreVersion, out)
 	var primaryErr error
+	missingWheelIndex := ""
 	for _, index := range indexes {
 		telemetry.SetStep(ctx, "install_package")
 		for attempt := 0; attempt < nativeLockAttempts; attempt++ {
 			fmt.Fprintln(out, i18n.Human("Installing"), packageName, i18n.Human("from"), index)
 			err = run("pip", "install", "--python", NativePython(dir, record.CoreVersion), "--index-url", index, packageName)
 			if err == nil {
+				if index != record.PyPIIndex {
+					message := fmt.Sprintf(i18n.Human("Selected PyPI index: %s"), index)
+					fmt.Fprintln(out, message)
+					progress.Info(ctx, []string{message})
+				}
+				record.PyPIIndex = index
 				return nil
 			}
 			if ctx.Err() != nil {
@@ -343,11 +354,17 @@ func PrepareNative(ctx context.Context, dir string, record Record, out io.Writer
 			case <-time.After(nativeRetryDelay << attempt):
 			}
 		}
+		if transientFileLock(lastOutput) {
+			return err
+		}
+		if missingWheelIndex == "" && missingLangBotVersion(lastOutput) {
+			missingWheelIndex = index
+		}
 		if primaryErr == nil {
 			primaryErr = err
 		}
 	}
-	if record.Region != "cn" || !missingLangBotVersion(lastOutput) {
+	if record.PyPIIndexSource == "explicit" || missingWheelIndex == "" {
 		// Report the configured index's failure; a fallback mirror's error
 		// (e.g. a 403 from a secondary mirror) would hide the real cause.
 		if primaryErr != nil {
@@ -366,8 +383,12 @@ func PrepareNative(ctx context.Context, dir string, record Record, out io.Writer
 	if len(record.Extras) > 0 {
 		wheel += "[" + strings.Join(record.Extras, ",") + "]"
 	}
-	fmt.Fprintln(out, i18n.Human("Retrying LangBot wheel from PyPI; dependencies use"), record.PyPIIndex)
-	return run("pip", "install", "--python", NativePython(dir, record.CoreVersion), "--index-url", record.PyPIIndex, wheel)
+	fmt.Fprintln(out, i18n.Human("Retrying LangBot wheel from PyPI; dependencies use"), missingWheelIndex)
+	if err := run("pip", "install", "--python", NativePython(dir, record.CoreVersion), "--index-url", missingWheelIndex, wheel); err != nil {
+		return err
+	}
+	record.PyPIIndex = missingWheelIndex
+	return nil
 }
 
 var nativeRetryDelay = 3 * time.Second

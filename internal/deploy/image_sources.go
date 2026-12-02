@@ -326,15 +326,7 @@ func (sources ImageSources) Pull(ctx context.Context, runner Runner, record Reco
 			return selection, nil
 		}
 	}
-	if record.Region != "cn" && !attempted[DefaultImageRepository] {
-		probe := sources.Probe(ctx, DefaultImageRepository, tag)
-		if probe.Available {
-			if selection, ok := try(DefaultImageRepository, i18n.T("Docker Hub available"), probe.LatencyMS); ok {
-				return selection, nil
-			}
-		}
-	}
-	probes := sources.ProbeAll(ctx, PublicImageRepositories(), tag)
+	probes := sources.ProbeAll(ctx, append([]string{DefaultImageRepository}, PublicImageRepositories()...), tag)
 	sort.SliceStable(probes, func(left, right int) bool { return probes[left].LatencyMS < probes[right].LatencyMS })
 	for _, probe := range probes {
 		if !probe.Available {

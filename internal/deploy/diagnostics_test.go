@@ -23,18 +23,23 @@ type fakeRunner struct {
 func TestDoctorRegionWithoutDeployment(t *testing.T) {
 	for _, test := range []struct {
 		name, flag, env string
-		canonical       bool
 	}{
-		{"environment", "", "cn", false}, {"flag", "cn", "global", false},
-		{"override", "global", "cn", true},
+		{"environment", "", "cn"}, {"flag", "cn", "global"}, {"override", "global", "cn"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("LANGBOT_REGION", test.env)
 			dir := t.TempDir()
-			checks, _ := (Diagnostics{Dir: dir, Store: Store{Dir: dir}, Runner: &fakeRunner{}, Region: test.flag, HTTP: testImageSources(t, registryResponse).HTTP}).Doctor(t.Context())
+			sources := testImageSources(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Registry") != "docker.1ms.run" {
+					w.WriteHeader(503)
+					return
+				}
+				registryResponse(w, r)
+			})
+			checks, _ := (Diagnostics{Dir: dir, Store: Store{Dir: dir}, Runner: &fakeRunner{}, Region: test.flag, HTTP: sources.HTTP}).Doctor(t.Context())
 			for _, check := range checks {
 				if detail, ok := check.Detail.(map[string]any); ok && detail["selected"] != nil {
-					if (detail["selected"] == DefaultImageRepository) != test.canonical {
+					if detail["selected"] != "docker.1ms.run/rockchin/langbot" {
 						t.Fatalf("selected: %v", detail["selected"])
 					}
 					return

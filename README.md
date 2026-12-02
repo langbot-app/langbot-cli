@@ -157,7 +157,7 @@ Install the latest stable Core with an isolated, automatically provisioned Pytho
 
 ```sh
 lbctl install
-lbctl install --driver native --name mybot --port 5301 --region cn --yes
+lbctl install --driver native --name mybot --port 5301 --yes
 lbctl install --driver docker --name container --port 5302
 lbctl upgrade --yes
 lbctl update --check
@@ -184,7 +184,7 @@ New Docker installations use `restart: unless-stopped`. For lbctl-generated Comp
 
 Core 4.11.x native deployments require exclusive runtime ports 5401 (plugin debugging) and 5410 (Box). Installation and startup reject occupied ports, including an HTTP port overlapping either runtime port. Use Docker for concurrently running multiple instances. The HTTP port is managed by lbctl: select `--port` during installation; for an existing deployment, stop it, update `port` and `endpoint` in `deployment.yaml`, then run `lbctl start`. Editing `api.port` in Core's config alone does not change the managed port. The webhook URL is initialized only before the first `data/config.yaml` exists; subsequent starts preserve a public `api.webhook_prefix` configured by the user.
 
-`--region auto|cn|global` uses `LANGBOT_REGION` first, then a two-second country probe. `cn` selects npmmirror for Python, Aliyun PyPI (Tsinghua fallback), and the same index for plugin dependencies. Docker selects the fastest available public mirror in `cn`, or when Docker Hub is unavailable, with `docker.langbot.app/langbot-public/rockchin/langbot` as its final fallback. Automatic pulls use an official digest and verify it before saving immutable Compose references. Upgrade reuses the saved source, reselecting on failure; `doctor` lists source availability. An explicit `--image-repository` disables selection and fallback. See [Docker image sources](dev-docs/docker-image-sources.md). A missing LangBot wheel can be obtained from PyPI while dependencies keep the configured mirror. Override Python sources with `--pypi-index` or `--python-mirror`; settings persist for upgrades. The uv mirror is preferred in `cn`, with GitHub fallback.
+Install and upgrade probe PyPI indexes concurrently, check for the requested wheel, and sample up to 1 MiB from its download URL. Native installs try up to three indexes. Plugin dependencies use the selected index on both drivers. `--pypi-index` (or `LANGBOT_PYPI_INDEX`) pins one index without fallback. uv and managed Python downloads also sample real assets; `--python-mirror` or `UV_PYTHON_INSTALL_MIRROR` bypasses Python probing. Docker Hub competes with public mirrors; digest verification, saved sources and the official fallback are unchanged. See [Docker image sources](dev-docs/docker-image-sources.md). `doctor` reports source availability. `--region` and `LANGBOT_REGION` are deprecated and do not affect selection.
 
 Update notices read a local cache only; a timeout-bounded detached check refreshes it at most daily. Notices appear only on a terminal, never for JSON/YAML, `CI`, or `LBCTL_NO_UPDATE_CHECK=1`. `status` includes current/latest lbctl and Core versions when cached. `install --output json` includes `url`, `driver`, `instance_dir`, `version`, `name`, `region`, and `service_manager`.
 
