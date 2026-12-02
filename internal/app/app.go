@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -2096,6 +2097,36 @@ func validateRegularFile(filename string) error {
 	return nil
 }
 
+func exactTaskTimestamp(value json.Number) (*big.Rat, bool) {
+	// Bound the work to parse alternate decimal spellings. Core emits Unix seconds from time.time().
+	raw := value.String()
+	if len(raw) > 128 {
+		return nil, false
+	}
+	if i := strings.IndexAny(raw, "eE"); i >= 0 && len(strings.TrimLeft(raw[i+1:], "+-0")) > 3 {
+		return nil, false
+	}
+	return new(big.Rat).SetString(raw)
+}
+
+// Core reuses numeric task IDs after a restart. Compare the immutable fields from consecutive reads.
+func checkTaskIdentity(previous, current api.Task) error {
+	if previous.TaskType == current.TaskType && previous.Kind == current.Kind {
+		if previous.CreatedAt == current.CreatedAt {
+			return nil
+		}
+		previousTime, previousOK := exactTaskTimestamp(previous.CreatedAt)
+		currentTime, currentOK := exactTaskTimestamp(current.CreatedAt)
+		if !previousOK || !currentOK {
+			return result.New("incompatible", i18n.T("Cannot compare the task creation times returned by Core. The original outcome is unknown."))
+		}
+		if previousTime.Cmp(currentTime) == 0 {
+			return nil
+		}
+	}
+	return taskStatusError("task_identity_changed", i18n.T("This task ID now refers to a different task. The original outcome is unknown. Check the affected resource before retrying."))
+}
+
 func waitForTask(ctx context.Context, client api.Client, target api.Target, identifier string, options WaitOptions) (*api.Task, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -2126,6 +2157,11 @@ func waitForTask(ctx context.Context, client api.Client, target api.Target, iden
 				failure.Message = i18n.T("Asynchronous task record does not exist or was removed")
 			}
 			return nil, err
+		}
+		if lastTask != nil {
+			if err := checkTaskIdentity(*lastTask, task); err != nil {
+				return lastTask, err
+			}
 		}
 		taskValue := &task
 		lastTask = taskValue

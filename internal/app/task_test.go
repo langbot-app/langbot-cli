@@ -587,7 +587,7 @@ func TestWaitForTaskPollsUntilSuccess(t *testing.T) {
 	var calls atomic.Int32
 	client := api.Client{Transport: taskRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		if calls.Add(1) == 1 {
-			return taskResponse(`{"code":0,"data":{"id":1,"task_type":"user","kind":"knowledge_base.store","status":"running","error":null,"result":null,"created_at":1.0}}`), nil
+			return taskResponse(`{"code":0,"data":{"id":1,"task_type":"user","kind":"knowledge_base.store","status":"running","error":null,"result":null,"created_at":1}}`), nil
 		}
 		return taskResponse(`{"code":0,"data":{"id":1,"task_type":"user","kind":"knowledge_base.store","status":"succeeded","error":null,"result":{"file_id":"file-a"},"created_at":1.0}}`), nil
 	})}
@@ -597,6 +597,29 @@ func TestWaitForTaskPollsUntilSuccess(t *testing.T) {
 	})
 	if err != nil || task.Status != "succeeded" || calls.Load() != 2 {
 		t.Fatalf("waitForTask() = %#v, error = %v, calls = %d", task, err, calls.Load())
+	}
+}
+
+func TestTaskIdentityUsesExactCreationTimeAndKind(t *testing.T) {
+	first := api.Task{TaskType: "user", Kind: "plugin-operation", CreatedAt: "1700000000.00000001"}
+	for _, tc := range []struct {
+		taskType, kind, timestamp, errorType string
+	}{
+		{"user", "plugin-operation", "1.70000000000000001e9", ""},
+		{"user", "plugin-operation", "1700000000.00000002", "task_identity_changed"},
+		{"user", "knowledge-operation", "1700000000.00000001", "task_identity_changed"},
+		{"system", "plugin-operation", "1700000000.00000001", "task_identity_changed"},
+		{"user", "plugin-operation", "1e-1000000", "incompatible"},
+		{"user", "plugin-operation", "1." + strings.Repeat("0", 256), "incompatible"},
+	} {
+		current := api.Task{TaskType: tc.taskType, Kind: tc.kind, CreatedAt: json.Number(tc.timestamp)}
+		var errorType string
+		if err := checkTaskIdentity(first, current); err != nil {
+			errorType = result.AsError(err).Type
+		}
+		if errorType != tc.errorType {
+			t.Errorf("checking task %+v: got %q, want %q", current, errorType, tc.errorType)
+		}
 	}
 }
 

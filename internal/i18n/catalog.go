@@ -1095,6 +1095,9 @@ var chinese = map[string]string{
 	"Wait for installation, confirm all declared permissions and enable": "等待安装完成，确认全部声明权限并启用",
 	"Wait cancelled; server task was not cancelled":                      "等待已取消，服务端任务未被取消",
 	"Timed out waiting for asynchronous task":                            "等待异步任务超时",
+
+	"This task ID now refers to a different task. The original outcome is unknown. Check the affected resource before retrying.": "此任务编号已用于另一项任务。原任务结果未知，请先核对相关资源的状态，再决定是否重试。",
+	"Cannot compare the task creation times returned by Core. The original outcome is unknown.":                                  "无法比对 Core 返回的任务创建时间，原任务结果未知。",
 	"Pending": "等待未完成",
 	"Failed to acquire local deployment lock: %w":                   "等待本地部署锁失败：%w",
 	"Failed to acquire local deployment locator lock: %w":           "等待本机部署定位锁失败：%w",
