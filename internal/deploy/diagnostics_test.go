@@ -208,8 +208,13 @@ func TestDoctorOnCleanNestedDirIsReadOnly(t *testing.T) {
 	}
 	found := false
 	for _, check := range checks {
-		if detail, ok := check.Detail.(map[string]any); ok && detail["selected"] == DefaultImageRepository {
-			found = len(detail["probes"].([]ImageProbe)) == len(PublicImageRepositories())+2
+		if detail, ok := check.Detail.(map[string]any); ok && detail["selected"] != nil {
+			probes := detail["probes"].([]ImageProbe)
+			for _, probe := range probes {
+				if probe.Repository == detail["selected"] && probe.Available {
+					found = len(probes) == len(PublicImageRepositories())+2
+				}
+			}
 		}
 	}
 	if !found {
