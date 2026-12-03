@@ -399,9 +399,10 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 		if transientFileLock(lastOutput) {
 			return err
 		}
-		if buildErr != nil {
+		if buildErr != nil && (failedSourceBuild(lastOutput) != "" || noUsableWheelPattern.MatchString(lastOutput)) {
 			// Another index serves the same files; report the build failure
 			// (it names the missing compiler) with what to do about it.
+			// Unrelated final errors (e.g. network) fall through to other indexes.
 			return fmt.Errorf("%w\n%s", buildErr, fmt.Sprintf(i18n.T("%s has no prebuilt wheel for this system and building it from source failed (it may need a Rust or C compiler). Install the build tools and rerun, or use --driver docker"), buildPackage))
 		}
 		if missingWheelIndex == "" && missingLangBotVersion(lastOutput) {
@@ -479,6 +480,7 @@ var (
 	// The build log is long, so the captured output tail often keeps only uv's
 	// closing "help: `pkg` (v1.0) was included because ..." line.
 	buildProblemPattern    = regexp.MustCompile(`build\s+(?:environment|backend)`)
+	noUsableWheelPattern   = regexp.MustCompile(`no\s+usable\s+wheels|Wheels\s+are\s+required\s+for`)
 	includedPackagePattern = regexp.MustCompile("help: `([A-Za-z0-9][A-Za-z0-9._-]*)` \\(v[^)]*\\) was included because")
 )
 
