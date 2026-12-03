@@ -17,7 +17,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -341,11 +343,24 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 	indexes := SelectPackageIndex(ctx, nil, record, record.CoreVersion, out)
 	var primaryErr error
 	missingWheelIndex := ""
+	// Packages whose newest release had to be built from source and failed
+	// (typically because it ships no wheel for this OS/arch/libc). They are
+	// resolved from wheels only, which makes uv pick an older compatible release.
+	var onlyBinary []string
+	var buildErr error
+	buildPackage := ""
+	pipInstall := func(index, target string) error {
+		args := []string{"pip", "install", "--python", NativePython(dir, record.CoreVersion), "--index-url", index}
+		for _, name := range onlyBinary {
+			args = append(args, "--only-binary", name)
+		}
+		return run(append(args, target)...)
+	}
 	for _, index := range indexes {
 		telemetry.SetStep(ctx, "install_package")
 		for attempt := 0; attempt < nativeLockAttempts; attempt++ {
 			fmt.Fprintln(out, i18n.Human("Installing"), packageName, i18n.Human("from"), index)
-			err = run("pip", "install", "--python", NativePython(dir, record.CoreVersion), "--index-url", index, packageName)
+			err = pipInstall(index, packageName)
 			if err == nil {
 				if index != record.PyPIIndex {
 					message := fmt.Sprintf(i18n.Human("Selected PyPI index: %s"), index)
@@ -357,6 +372,15 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 			}
 			if ctx.Err() != nil {
 				return err
+			}
+			if name := failedSourceBuild(lastOutput); name != "" && !slices.Contains(onlyBinary, name) && len(onlyBinary) < maxWheelFallbacks {
+				// Keep the latest one: if no release of it has a wheel either,
+				// it is the package that blocks the install.
+				buildErr, buildPackage = err, name
+				onlyBinary = append(onlyBinary, name)
+				fmt.Fprintf(out, i18n.Human("%s could not be built from source; retrying with a prebuilt wheel")+"\n", name)
+				attempt-- // not a file-lock retry; bounded by maxWheelFallbacks
+				continue
 			}
 			if attempt+1 >= nativeLockAttempts || !transientFileLock(lastOutput) {
 				break
@@ -374,6 +398,11 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 		}
 		if transientFileLock(lastOutput) {
 			return err
+		}
+		if buildErr != nil {
+			// Another index serves the same files; report the build failure
+			// (it names the missing compiler) with what to do about it.
+			return fmt.Errorf("%w\n%s", buildErr, fmt.Sprintf(i18n.T("%s has no prebuilt wheel for this system and building it from source failed (it may need a Rust or C compiler). Install the build tools and rerun, or use --driver docker"), buildPackage))
 		}
 		if missingWheelIndex == "" && missingLangBotVersion(lastOutput) {
 			missingWheelIndex = index
@@ -402,7 +431,7 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 		wheel += "[" + strings.Join(record.Extras, ",") + "]"
 	}
 	fmt.Fprintln(out, i18n.Human("Retrying LangBot wheel from PyPI; dependencies use"), missingWheelIndex)
-	if err := run("pip", "install", "--python", NativePython(dir, record.CoreVersion), "--index-url", missingWheelIndex, wheel); err != nil {
+	if err := pipInstall(missingWheelIndex, wheel); err != nil {
 		return err
 	}
 	record.PyPIIndex = missingWheelIndex
@@ -439,6 +468,36 @@ func transientFileLock(output string) bool {
 		}
 	}
 	return false
+}
+
+// maxWheelFallbacks bounds how many packages are switched to wheel-only
+// resolution before the install gives up.
+const maxWheelFallbacks = 8
+
+var (
+	sourceBuildFailurePattern = regexp.MustCompile("Failed to (?:download and )?build `([A-Za-z0-9][A-Za-z0-9._-]*)(?:==|@| |`)")
+	// The build log is long, so the captured output tail often keeps only uv's
+	// closing "help: `pkg` (v1.0) was included because ..." line.
+	buildProblemPattern    = regexp.MustCompile(`build\s+(?:environment|backend)`)
+	includedPackagePattern = regexp.MustCompile("help: `([A-Za-z0-9][A-Za-z0-9._-]*)` \\(v[^)]*\\) was included because")
+)
+
+// failedSourceBuild returns the package uv failed to build from a source
+// distribution, e.g. "Failed to build `bcrypt==5.1.0`" when a new release
+// dropped the wheel for this platform and no compiler is installed.
+func failedSourceBuild(output string) string {
+	match := sourceBuildFailurePattern.FindStringSubmatch(output)
+	if match == nil && buildProblemPattern.MatchString(output) {
+		match = includedPackagePattern.FindStringSubmatch(output)
+	}
+	if match == nil {
+		return ""
+	}
+	name := strings.ToLower(match[1])
+	if name == "langbot" {
+		return ""
+	}
+	return name
 }
 
 func missingLangBotVersion(output string) bool {
