@@ -119,6 +119,28 @@ func TestPrepareNativeTriesThreeIndexes(t *testing.T) {
 	}
 }
 
+// A wheel fallback followed by an unrelated failure (a mirror outage) must
+// keep the normal index fallback, with the wheel restriction, instead of
+// blaming the build.
+func TestPrepareNativeWheelFallbackKeepsIndexFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
+	defer server.Close()
+	indexes := fixtureIndexes(t, server.URL, "one", "two", "three", "four")
+	root, record := fakeUVInstall(t, `case "$*" in
+  pip*two*--only-binary\ bcrypt*) exit 0;;
+  pip*--only-binary*) echo 'error: HTTP status server error (502 Bad Gateway)' >&2; exit 2;;
+  pip*) echo '  × Failed to build `+"`bcrypt==5.1.0`"+`' >&2; exit 1;;
+esac`)
+	record.PyPIIndex, record.PyPIIndexSource = "", "auto"
+	if err := PrepareNative(t.Context(), root, &record, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(filepath.Join(root, "calls.log"))
+	if err != nil || strings.Count(string(calls), "pip install") != 3 || record.PyPIIndex != indexes[1] {
+		t.Fatalf("%s %v %s", calls, err, record.PyPIIndex)
+	}
+}
+
 func TestPythonAssetRanking(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Range") == "" {

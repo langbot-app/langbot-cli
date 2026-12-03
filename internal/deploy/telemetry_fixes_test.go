@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -81,5 +82,65 @@ exit 0
 	calls, _ := os.ReadFile(filepath.Join(root, "calls.log"))
 	if strings.Count(string(calls), "mirrors.aliyun.com") != 1 || strings.Contains(string(calls), "tuna") {
 		t.Fatalf("explicit index failure must not try fallback:\n%s", calls)
+	}
+}
+
+func TestFailedSourceBuild(t *testing.T) {
+	for output, want := range map[string]string{
+		"  × Failed to build `bcrypt==5.1.0`\n  ├─▶ The build backend returned an error": "bcrypt",
+		"  × Failed to download and build `argon2-cffi-bindings==26.2.0`":                "argon2-cffi-bindings",
+		"  × Failed to build `Tiktoken @ https://example.test/tiktoken-0.14.0.tar.gz`":   "tiktoken",
+		"  × Failed to build `langbot==4.11.9`":                                          "",
+		"error: HTTP status client error (403 Forbidden)":                                "",
+		// Only the tail of a long build log is captured; uv's closing help line names the package.
+		"      hint: This usually indicates a problem with the package or the build\n      environment.\n  help: `tiktoken` (v0.14.0) was included because `langbot` (v4.11.9) depends\n        on `tiktoken`": "tiktoken",
+		"  help: `httpx` (v0.28.1) was included because `langbot` (v4.11.9) depends on `httpx`\n  Caused by: connection reset":                                                                                 "",
+	} {
+		if got := failedSourceBuild(output); got != want {
+			t.Errorf("failedSourceBuild(%q) = %q, want %q", output, got, want)
+		}
+	}
+}
+
+// A dependency's newest release ships no wheel for this platform (bcrypt 5.1.0
+// on Intel macOS, tiktoken 0.14.0 below glibc 2.28) and uv cannot build it.
+// The install must retry with that package restricted to wheels.
+func TestPrepareNativeFallsBackToWheelsWhenSourceBuildFails(t *testing.T) {
+	root, record := fakeUVInstall(t, `case "$*" in
+  pip*--only-binary\ tiktoken*) exit 0;;
+  pip*--only-binary\ bcrypt*) echo '  × Failed to build `+"`tiktoken==0.14.0`"+`' >&2; echo '      error: can'"'"'t find Rust compiler' >&2; exit 1;;
+  pip*) echo '  × Failed to build `+"`bcrypt==5.1.0`"+`' >&2; echo '      error: can'"'"'t find Rust compiler' >&2; exit 1;;
+esac
+exit 0
+`)
+	if err := PrepareNative(context.Background(), root, &record, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(root, "calls.log"))
+	log := string(calls)
+	if strings.Count(log, "pip install") != 3 || !strings.Contains(log, "--only-binary bcrypt --only-binary tiktoken langbot==4.11.8") || strings.Contains(log, "tuna") {
+		t.Fatalf("expected wheel-only retries on the same index:\n%s", log)
+	}
+}
+
+// When no release has a wheel for this platform (cryptography>=50 on Intel
+// macOS), report the build failure with what to do instead of uv's resolver
+// error, and do not repeat the doomed build on other indexes.
+func TestPrepareNativeExplainsUnbuildableDependency(t *testing.T) {
+	root, record := fakeUVInstall(t, `case "$*" in
+  pip*--only-binary\ bcrypt\ --only-binary\ cryptography*) echo '  × No solution found when resolving dependencies:' >&2; echo '      and cryptography>=50.0.0 has no usable wheels' >&2; exit 1;;
+  pip*--only-binary\ bcrypt*) echo '  × Failed to build `+"`cryptography==51.0.0`"+`' >&2; echo '      error: can'"'"'t find Rust compiler' >&2; exit 1;;
+  pip*) echo '  × Failed to build `+"`bcrypt==5.1.0`"+`' >&2; echo '      error: can'"'"'t find Rust compiler' >&2; exit 1;;
+esac
+exit 0
+`)
+	record.PyPIIndexSource = ""
+	err := PrepareNative(context.Background(), root, &record, io.Discard)
+	if err == nil || !errors.Is(err, ErrNativeDependency) || !strings.Contains(err.Error(), "find Rust compiler") || !strings.Contains(err.Error(), "cryptography has no prebuilt wheel") || !strings.Contains(err.Error(), "--driver docker") {
+		t.Fatalf("want build error with guidance, got %v", err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(root, "calls.log"))
+	if strings.Count(string(calls), "pip install") != 3 {
+		t.Fatalf("a build failure must not be retried on other indexes:\n%s", calls)
 	}
 }
