@@ -725,18 +725,19 @@ func (s *Service) KnowledgeBaseIngest(
 func (s *Service) ingestKnowledgeBaseFile(ctx context.Context, identifier, filename string, size int64, parserPluginID string, dryRun bool, wait WaitOptions, preflight WritePreflight, base map[string]any) (Result, error) {
 	client, target := s.writeClient(preflight)
 	if dryRun {
+		err := api.ValidateDocumentUpload(filepath.Base(filename), size)
 		return Result{Data: map[string]any{
 			"operation":               "knowledge_base.ingest",
 			"dry_run":                 true,
 			"server_write":            false,
-			"preconditions_confirmed": true,
+			"preconditions_confirmed": err == nil,
 			"business_validation":     "not_run",
 			"knowledge_base":          base,
 			"file": map[string]any{
 				"name":       filepath.Base(filename),
 				"size_bytes": size,
 			},
-		}, Meta: preflight.Meta()}, nil
+		}, Meta: preflight.Meta()}, err
 	}
 	content, err := readIngestContent(filename, size)
 	if err != nil {

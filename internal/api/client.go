@@ -500,33 +500,56 @@ type replayableBody struct {
 	newReader func() io.Reader
 }
 
-// UploadDocument uploads one immutable document snapshot and returns its server file ID.
-func (c Client) UploadDocument(ctx context.Context, target Target, filename string, content []byte) (string, error) {
-	if strings.TrimSpace(filename) == "" || content == nil {
-		return "", result.New("input", i18n.T("Upload file must not be empty"))
+type documentUploadForm struct {
+	header, trailer []byte
+	contentType     string
+	length          int64
+}
+
+func prepareDocumentUpload(filename string, size int64) (documentUploadForm, error) {
+	if strings.TrimSpace(filename) == "" || size < 0 {
+		return documentUploadForm{}, result.New("input", i18n.T("Upload file must not be empty"))
 	}
-	if len(content) > maxUploadBytes {
-		return "", result.New("input", i18n.T("Upload file exceeds the 10MB limit"))
+	if size > maxUploadBytes {
+		return documentUploadForm{}, result.New("input", i18n.T("Upload file exceeds the 10MB limit"))
 	}
 	var framing bytes.Buffer
 	writer := multipart.NewWriter(&framing)
 	if _, err := writer.CreateFormFile("file", filename); err != nil {
-		return "", result.New("input", i18n.T("Unable to construct upload request"))
+		return documentUploadForm{}, result.New("input", i18n.T("Unable to construct upload request"))
 	}
 	headerLength := framing.Len()
 	if err := writer.Close(); err != nil {
-		return "", result.New("input", i18n.T("Unable to construct upload request"))
+		return documentUploadForm{}, result.New("input", i18n.T("Unable to construct upload request"))
 	}
-	length := int64(framing.Len() + len(content))
+	length := size + int64(framing.Len())
 	if length > maxUploadBytes {
-		return "", result.New("input", i18n.T("Upload file and request metadata exceed the 10MB limit"))
+		return documentUploadForm{}, result.New("input", i18n.T("Upload file and request metadata exceed the 10MB limit"))
 	}
-	header, trailer := framing.Bytes()[:headerLength], framing.Bytes()[headerLength:]
+	return documentUploadForm{header: framing.Bytes()[:headerLength], trailer: framing.Bytes()[headerLength:],
+		contentType: writer.FormDataContentType(), length: length}, nil
+}
+
+// ValidateDocumentUpload checks the complete multipart size without reading the document.
+func ValidateDocumentUpload(filename string, size int64) error {
+	_, err := prepareDocumentUpload(filename, size)
+	return err
+}
+
+// UploadDocument uploads one immutable document snapshot and returns its server file ID.
+func (c Client) UploadDocument(ctx context.Context, target Target, filename string, content []byte) (string, error) {
+	if content == nil {
+		return "", result.New("input", i18n.T("Upload file must not be empty"))
+	}
+	form, err := prepareDocumentUpload(filename, int64(len(content)))
+	if err != nil {
+		return "", err
+	}
 	newReader := func() io.Reader {
-		return io.MultiReader(bytes.NewReader(header), bytes.NewReader(content), bytes.NewReader(trailer))
+		return io.MultiReader(bytes.NewReader(form.header), bytes.NewReader(content), bytes.NewReader(form.trailer))
 	}
-	body := replayableBody{Reader: newReader(), length: length, newReader: newReader}
-	resp, err := c.writeMultipart(ctx, target, documentUploadPath, body, writer.FormDataContentType())
+	body := replayableBody{Reader: newReader(), length: form.length, newReader: newReader}
+	resp, err := c.writeMultipart(ctx, target, documentUploadPath, body, form.contentType)
 	if err != nil {
 		return "", err
 	}
@@ -1439,10 +1462,6 @@ func (c Client) doWithContentType(ctx context.Context, target Target, method, pa
 	if err != nil {
 		return response{}, result.New("input", i18n.T("Unable to construct HTTP request"))
 	}
-	if body, ok := requestBody.(replayableBody); ok {
-		request.ContentLength = body.length
-		request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(body.newReader()), nil }
-	}
 	if target.UserToken != "" {
 		request.Header.Set("Authorization", "Bearer "+target.UserToken)
 	} else if target.APIKey != "" {
@@ -1453,6 +1472,10 @@ func (c Client) doWithContentType(ctx context.Context, target Target, method, pa
 		request.Header.Set("Content-Type", contentType)
 	}
 
+	if body, ok := requestBody.(replayableBody); ok {
+		request.ContentLength = body.length
+		request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(body.newReader()), nil }
+	}
 	transport := c.Transport
 	if transport == nil {
 		transport = http.DefaultTransport

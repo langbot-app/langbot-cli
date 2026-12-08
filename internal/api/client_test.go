@@ -342,6 +342,7 @@ func TestCapabilitiesUsesPrefixAndKeepsMissingOperationsUnknown(t *testing.T) {
 func TestDocumentUploadMultipartLengthAndReplay(t *testing.T) {
 	target := Target{Endpoint: "https://fixture.invalid"}
 	document := []byte{0, 1, 255}
+	const filename = `文"本.txt`
 	var overhead, calls int
 	client := Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls++
@@ -378,7 +379,7 @@ func TestDocumentUploadMultipartLengthAndReplay(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := io.ReadAll(part)
-			if err != nil || part.FormName() != "file" || part.FileName() != "note.txt" || !bytes.Equal(got, document) {
+			if err != nil || part.FormName() != "file" || part.FileName() != filename || !bytes.Equal(got, document) {
 				t.Fatalf("incorrect multipart document: %v", err)
 			}
 			if _, err := mr.NextPart(); err != io.EOF {
@@ -390,17 +391,23 @@ func TestDocumentUploadMultipartLengthAndReplay(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"file_id":"file-a"}}`))}, nil
 	})}
 	upload := func() error {
-		_, err := client.UploadDocument(context.Background(), target, "note.txt", document)
+		_, err := client.UploadDocument(context.Background(), target, filename, document)
 		return err
 	}
 	if err := upload(); err != nil {
 		t.Fatal(err)
 	}
 	document = make([]byte, maxUploadBytes-overhead+1)
+	if err := ValidateDocumentUpload(filename, int64(len(document))); err == nil {
+		t.Fatal("preview accepted oversized multipart")
+	}
 	if err := upload(); err == nil || result.AsError(err).Type != "input" || calls != 1 {
 		t.Fatalf("oversized multipart = %v, calls = %d", err, calls)
 	}
 	document = document[:len(document)-1]
+	if err := ValidateDocumentUpload(filename, int64(len(document))); err != nil {
+		t.Fatalf("preview rejected exact boundary: %v", err)
+	}
 	if err := upload(); err != nil || calls != 2 {
 		t.Fatalf("exactly-full multipart = %v, calls = %d", err, calls)
 	}

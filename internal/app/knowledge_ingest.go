@@ -184,10 +184,19 @@ func (s *Service) KnowledgeBaseIngestJournal(ctx context.Context, identifier str
 		data["server_write"] = "unknown"
 	}
 	counts := map[string]int{"total": len(run.journal.Files), "planned": 0, "uploaded": 0, "submitted": 0, "completed": 0, "failed": 0, "unresolved": 0}
-	for _, row := range run.journal.Files {
+	for i := range run.journal.Files {
+		row := &run.journal.Files[i]
 		state := row.Phase
 		if row.Problem != "" || state == "upload_intent" || state == "store_intent" {
 			state = "unresolved"
+		}
+		if dryRun && row.Phase == "planned" {
+			if err := api.ValidateDocumentUpload(filepath.Base(row.Path), row.Size); err != nil {
+				state, row.Phase, row.Problem = "failed", "failed", "upload_preflight_failed"
+				if firstError == nil {
+					firstError = err
+				}
+			}
 		}
 		counts[state]++
 	}

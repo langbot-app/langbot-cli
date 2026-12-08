@@ -505,6 +505,51 @@ func TestKnowledgeJournalDryRunAndDirectoryJournalExclusion(t *testing.T) {
 	}
 }
 
+func TestKnowledgeJournalPreviewChecksOnlyPendingUploadSizes(t *testing.T) {
+	fixture := newKnowledgeJournalFixture(t)
+	large := filepath.Join(filepath.Dir(fixture.file), "large.txt")
+	if err := os.WriteFile(large, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(large, maxExtensionUploadBytes); err != nil {
+		t.Fatal(err)
+	}
+	preview := func(resume bool) (Result, error) {
+		return fixture.service.KnowledgeBaseIngestJournal(context.Background(), "kb-a", nil, filepath.Dir(fixture.file), "parser-a", fixture.path, resume, true, WaitOptions{}, CheckOptions{ContextSet: true, Context: "production"})
+	}
+	value, err := preview(false)
+	if err == nil || result.AsError(err).Kind != "input" {
+		t.Fatalf("initial preview error = %v", err)
+	}
+	data := value.Data.(map[string]any)
+	counts := data["summary"].(map[string]int)
+	rows := data["files"].([]ingestJournalFile)
+	if counts["planned"] != 1 || counts["failed"] != 1 || rows[1].Phase != "failed" || rows[1].Problem != "upload_preflight_failed" {
+		t.Fatalf("mixed preview = %+v, %+v", counts, rows)
+	}
+	if _, err := os.Stat(fixture.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preview changed journal: %v", err)
+	}
+	rows[1].Phase, rows[1].Problem, rows[1].FileID = "uploaded", "", "previously-confirmed"
+	prior := ingestJournal{Version: 1, InstanceUUID: fixture.instance, WorkspaceUUID: fixture.workspace,
+		KnowledgeBase: "kb-a", Parser: "parser-a", Files: rows}
+	saved, err := json.Marshal(prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fixture.path, saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	value, err = preview(true)
+	if err != nil || value.Data.(map[string]any)["summary"].(map[string]int)["uploaded"] != 1 {
+		t.Fatalf("already-uploaded document revalidated: %v, %+v", err, value)
+	}
+	after, err := os.ReadFile(fixture.path)
+	if err != nil || string(after) != string(saved) || fixture.uploads != 0 || fixture.stores != 0 {
+		t.Fatalf("preview changed existing journal or server: %v", err)
+	}
+}
+
 func TestKnowledgeJournalRejectsZipAndMalformedJournal(t *testing.T) {
 	fixture := newKnowledgeJournalFixture(t)
 	zip := filepath.Join(filepath.Dir(fixture.file), "archive.zip")
