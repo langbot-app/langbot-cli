@@ -570,6 +570,13 @@ var chinese = map[string]string{
 	"Failed": "失败",
 	"To replace a Key, create a Workspace API Key in the target LangBot admin page and supply it through the original credential source; do not print or log the Key.": "如需更换 Key，请在目标 LangBot 管理页面的 API Key 管理中创建 Workspace API Key；通过原凭据来源提供，不要打印或记录 Key。",
 	"Multiple matches": "存在多个匹配",
+	"Backup retry requires all Compose services stopped and the instance endpoint refusing connections": "重试备份前，所有 Compose 服务均须停止，且实例地址应明确拒绝连接",
+	"After fixing the backup, check whether this upgrade can continue":                                  "修复备份问题后，检查此次升级是否可以继续",
+	"The source Compose configuration changed since the failed backup":                                  "源 Compose 配置已在备份失败后发生变化",
+	"The verified target image or Compose configuration changed since the failed backup":                "已验证的目标镜像或 Compose 配置已在备份失败后发生变化",
+	"Retry the failed backup using the original explicit --version":                                     "请使用失败升级原先指定的 --version 重试备份",
+	"The saved backup failure does not match this deployment or image":                                  "保存的备份失败记录与当前部署或镜像不匹配",
+
 	"An upgrade is unfinished; run status and doctor first":     "存在未完成的升级，请先运行 status 和 doctor 诊断",
 	"An upgrade is unfinished; inspect recovery state manually": "存在未完成的升级，需要人工检查恢复现场",
 	"Safety prerequisites or resource state not satisfied":      "安全前置或资源状态不满足",

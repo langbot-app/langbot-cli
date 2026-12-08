@@ -112,7 +112,7 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 	if strings.TrimSpace(options.Version) == "" && record.CoreVersion != "" {
 		// Without an explicit --version, being on the latest stable release is
 		// a successful no-op rather than a failed precondition.
-		if comparison, compareErr := deploy.CompareReleaseVersions(record.CoreVersion, targetVersion); compareErr == nil && comparison >= 0 {
+		if comparison, compareErr := deploy.CompareReleaseVersions(record.CoreVersion, targetVersion); compareErr == nil && comparison >= 0 && (record.Driver == deploy.DriverNative || deploy.CheckUpgradeInterrupted(diagnostics.Dir) == nil) {
 			return Result{Data: map[string]any{"action": "upgrade", "driver": record.Driver, "dry_run": options.DryRun, "up_to_date": true, "changed": false,
 				"source_version": record.CoreVersion, "target_version": record.CoreVersion, "latest_version": targetVersion}}, nil
 		}
@@ -144,13 +144,14 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 		return Result{Data: data}, nativeMutationError(err)
 	}
 	err = deploy.WithMutationLock(operationCtx, diagnostics.Dir, func() error {
-		if err := deploy.CheckUpgradeInterrupted(diagnostics.Dir); err != nil {
-			telemetry.SetStep(operationCtx, "interrupted")
-			return result.New("recovery_required", err.Error())
-		}
 		current, readErr := diagnostics.Store.Read()
 		if readErr != nil || current.DeploymentID != record.DeploymentID {
 			return result.New("precondition", i18n.T("Local deployment binding changed"))
+		}
+		retry, err := backupRetryState(diagnostics.Dir, current, strings.TrimSpace(options.Version))
+		if err != nil {
+			telemetry.SetStep(operationCtx, "interrupted")
+			return err
 		}
 		comparison, compareErr := deploy.CompareReleaseVersions(current.CoreVersion, targetVersion)
 		if compareErr != nil {
@@ -173,6 +174,9 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 			}
 		}
 		before, statusErr := diagnostics.Status(operationCtx)
+		if retry != nil && (statusErr != nil || !backupRetryStopped(before)) {
+			return result.New("recovery_required", i18n.T("Backup retry requires all Compose services stopped and the instance endpoint refusing connections"))
+		}
 		if statusErr != nil || (before.Status != "running" && before.Status != "stopped") {
 			return result.New("precondition", i18n.T("Unable to confirm local deployment is running normally or stopped"))
 		}
@@ -183,11 +187,6 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 			}
 		} else if before.HTTP["reachable"] == true {
 			return result.New("precondition", i18n.T("Deployment stopped but endpoint is occupied by another service"))
-		}
-		telemetry.SetStep(operationCtx, "backup_preflight")
-		dataBytes, freeBytes, dataErr := deploy.InspectDockerUpgradeData(operationCtx, diagnostics.Runner, current)
-		if dataErr != nil {
-			return result.New("precondition", dataErr.Error())
 		}
 		oldCompose, readErr := os.ReadFile(current.ComposeFile)
 		if readErr != nil {
@@ -200,20 +199,37 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 		if deploy.IsAdoptedLayout(current) && composeDigest(oldCompose) != current.Asset.Digest {
 			return result.New("precondition", i18n.T("Adopted Compose assets changed; run adopt again before upgrading"))
 		}
-		sum := sha256.Sum256(oldCompose)
+		sourceCompose := composeDigest(oldCompose)
+		if retry != nil && (retry.SourceCompose != sourceCompose || retry.SourceImage != sourceImage) {
+			return result.New("recovery_required", i18n.T("The source Compose configuration changed since the failed backup"))
+		}
+		telemetry.SetStep(operationCtx, "backup_preflight")
+		dataBytes, freeBytes, dataErr := deploy.InspectDockerUpgradeData(operationCtx, diagnostics.Runner, current)
+		if dataErr != nil {
+			return result.New("precondition", dataErr.Error())
+		}
 		state := deploy.UpgradeState{
 			DeploymentID: current.DeploymentID, SourceVersion: current.CoreVersion, TargetVersion: targetVersion,
 			SourceImage: sourceImage, TargetImage: deploy.ImageRepository(current) + ":" + targetVersion,
-			SourceCompose: "sha256:" + hex.EncodeToString(sum[:]), TargetCompose: targetComposeDigest,
+			SourceCompose: sourceCompose, TargetCompose: targetComposeDigest,
 			Profile: current.Profile, Database: "sqlite", DataDir: current.DataDir, BeforeContainers: before.Containers,
 			DiskFreeBytes: freeBytes, DataBytes: dataBytes, BeforeStatus: before.Status,
+		}
+		if retry != nil {
+			state.BeforeStatus, state.BeforeContainers = retry.BeforeStatus, retry.BeforeContainers
+			state.RetriedAfter = retry.FailureStep
 		}
 		plan := map[string]any{
 			"action": "upgrade", "source_version": state.SourceVersion, "target_version": targetVersion,
 			"target_image": state.TargetImage, "image_verification": "pending_pull",
-			"dir": diagnostics.Dir, "endpoint": current.Endpoint, "before_status": before.Status,
+			"dir": diagnostics.Dir, "endpoint": current.Endpoint, "before_status": state.BeforeStatus,
 			"source_compose_digest": state.SourceCompose, "target_compose_digest": state.TargetCompose,
 			"data_bytes": dataBytes, "disk_free_bytes": freeBytes, "database": state.Database, "profile": state.Profile,
+		}
+		if retry != nil {
+			plan["retried_after"] = state.RetriedAfter
+			plan["expected_target_digest"] = retry.TargetDigest
+			plan["target_image"], plan["target_compose_digest"] = retry.TargetImage, retry.TargetCompose
 		}
 		response = Result{Data: plan}
 		if options.DryRun {
@@ -248,6 +264,9 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 		compose = deploy.PinComposeImage(compose, state.TargetImage, selection.Reference)
 		targetComposeDigest = composeDigest(compose)
 		state.TargetImage, state.TargetDigest, state.TargetCompose = selection.Reference, selection.Digest, targetComposeDigest
+		if retry != nil && (state.TargetImage != retry.TargetImage || state.TargetDigest != retry.TargetDigest || state.TargetCompose != retry.TargetCompose) {
+			return result.New("recovery_required", i18n.T("The verified target image or Compose configuration changed since the failed backup"))
+		}
 		current.ImageRepository = selection.Repository
 		plan["target_image"], plan["target_compose_digest"] = state.TargetImage, state.TargetCompose
 		if !imageDigestPattern.MatchString(state.TargetDigest) {
@@ -258,10 +277,6 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 		latestCompose, err := os.ReadFile(current.ComposeFile)
 		if err != nil || composeDigest(latestCompose) != state.SourceCompose {
 			return result.New("precondition", i18n.T("Compose assets changed while pulling images; deployment unchanged"))
-		}
-		state.Phase = "image_verified"
-		if err := deploy.WriteUpgradeState(diagnostics.Dir, state); err != nil {
-			return result.New("server", i18n.T("Unable to record upgrade state; deployment unchanged"))
 		}
 		update := func(phase string) error {
 			telemetry.SetStep(operationCtx, phase)
@@ -275,24 +290,35 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 			telemetry.SetStep(ctx, step)
 			state.Phase = "recovery_required"
 			state.FailureStep = step
-			_ = deploy.WriteUpgradeState(diagnostics.Dir, state)
+			if err := deploy.WriteUpgradeState(diagnostics.Dir, state); err == nil && (step == "backup_preflight" || step == "backup") {
+				plan["retry_argv"] = []string{"upgrade", "--dir", diagnostics.Dir, "--version", state.TargetVersion, "--dry-run"}
+			}
 			plan["upgrade"] = state
 			return result.New("recovery_required", message+i18n.T("; run status and doctor to inspect deployment state"))
 		}
-		if err := update("stopping"); err != nil {
-			return err
-		}
-		if before.Status == "running" {
-			stopped, stopErr := diagnostics.Runner.Compose(operationCtx, current, "stop")
-			if stopErr != nil {
-				_ = stopped
-				return fail("stop", i18n.T("Unable to confirm services stopped"))
+		if retry == nil {
+			state.Phase = "image_verified"
+			if err := deploy.WriteUpgradeState(diagnostics.Dir, state); err != nil {
+				return result.New("server", i18n.T("Unable to record upgrade state; deployment unchanged"))
+			}
+			if err := update("stopping"); err != nil {
+				return err
+			}
+			if before.Status == "running" {
+				stopped, stopErr := diagnostics.Runner.Compose(operationCtx, current, "stop")
+				if stopErr != nil {
+					_ = stopped
+					return fail("stop", i18n.T("Unable to confirm services stopped"))
+				}
+			}
+			if err := update("stopped"); err != nil {
+				return err
 			}
 		}
-		if err := update("stopped"); err != nil {
-			return err
-		}
 		stoppedStatus, stoppedErr := diagnostics.Status(operationCtx)
+		if retry != nil && (stoppedErr != nil || !backupRetryStopped(stoppedStatus)) {
+			return result.New("recovery_required", i18n.T("Backup retry requires all Compose services stopped and the instance endpoint refusing connections"))
+		}
 		if stoppedErr != nil || stoppedStatus.Status != "stopped" {
 			return fail("stop_readback", i18n.T("Unable to confirm all required services stopped"))
 		}
@@ -370,6 +396,45 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 		auth.bind(operationCtx, preview)
 	}
 	return response, normalizeLocalMutationError(err)
+}
+
+// Only failures reported by the backup stage prove the target was never started.
+func backupRetryState(dir string, current deploy.Record, explicitVersion string) (*deploy.UpgradeState, error) {
+	state, err := deploy.ReadUpgradeState(dir)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && state.Phase == "completed") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, result.New("recovery_required", err.Error())
+	}
+	if state.Phase != "recovery_required" || (state.FailureStep != "backup" && state.FailureStep != "backup_preflight") {
+		return nil, result.New("recovery_required", i18n.T("An upgrade is unfinished; run status and doctor first"))
+	}
+	if explicitVersion == "" || explicitVersion != state.TargetVersion {
+		return nil, result.New("recovery_required", i18n.T("Retry the failed backup using the original explicit --version"))
+	}
+	if state.DeploymentID != current.DeploymentID || state.SourceVersion != current.CoreVersion ||
+		state.Profile != current.Profile || state.DataDir != current.DataDir || state.Database != "sqlite" ||
+		state.BackupDir != "" || (state.BeforeStatus != "running" && state.BeforeStatus != "stopped") ||
+		!imageDigestPattern.MatchString(state.SourceCompose) || !imageDigestPattern.MatchString(state.TargetCompose) ||
+		!imageDigestPattern.MatchString(state.TargetDigest) || state.TargetImage == "" {
+		return nil, result.New("recovery_required", i18n.T("The saved backup failure does not match this deployment or image"))
+	}
+	return &state, nil
+}
+
+func backupRetryStopped(status deploy.StatusResult) bool {
+	if status.Status != "stopped" || !status.EndpointRefused {
+		return false
+	}
+	for _, container := range status.Containers {
+		switch strings.ToLower(container.State) {
+		case "exited", "stopped":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func composeDigest(content []byte) string {

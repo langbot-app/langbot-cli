@@ -43,6 +43,7 @@ type UpgradeState struct {
 	BeforeContainers []Container `json:"before_containers,omitempty" yaml:"before_containers,omitempty"`
 	Phase            string      `json:"phase" yaml:"phase"`
 	FailureStep      string      `json:"failure_step,omitempty" yaml:"failure_step,omitempty"`
+	RetriedAfter     string      `json:"retried_after,omitempty" yaml:"retried_after,omitempty"`
 	UpdatedAt        time.Time   `json:"updated_at" yaml:"updated_at"`
 }
 
