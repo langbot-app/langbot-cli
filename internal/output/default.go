@@ -1413,7 +1413,7 @@ func renderExperienceFooter(w io.Writer, value any, command string) error {
 			argv, _ := item["argv"].([]any)
 			parts := []string{}
 			for _, arg := range argv {
-				parts = append(parts, quoteCommandArg(formatCell(arg)))
+				parts = append(parts, QuoteCommandArg(formatCell(arg)))
 			}
 			if _, err := fmt.Fprintln(w, i18n.T("Next steps (")+displayCell(item["description"])+i18n.Punct("）：")+strings.Join(parts, " ")); err != nil {
 				return err
@@ -1423,14 +1423,15 @@ func renderExperienceFooter(w io.Writer, value any, command string) error {
 	return nil
 }
 
-func quoteCommandArg(value string) string {
+// QuoteCommandArg renders one argument for a copyable POSIX shell or PowerShell command.
+func QuoteCommandArg(value string) string {
 	if value != "" && strings.IndexFunc(value, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_=./:\\", r))
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_=./:", r) || runtime.GOOS == "windows" && r == '\\')
 	}) < 0 {
 		return value
 	}
 	if runtime.GOOS == "windows" {
-		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+		return "'" + strings.NewReplacer("'", "''", "‘", "'‘", "’", "'’", "‚", "'‚", "‛", "'‛").Replace(value) + "'"
 	}
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
