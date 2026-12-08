@@ -4,10 +4,6 @@ import "github.com/langbot-app/langbot-cli/internal/i18n"
 
 // Labels apply only to human rendering. Protocol keys and resource names stay unchanged.
 var humanFieldLabels = map[string]string{
-	"source_version": i18n.Source("Source version"),
-	"backup_root":    i18n.Source("Backup root"), "manifest_payload_bytes": i18n.Source("Manifest-listed payload bytes"),
-	"metadata_status": i18n.Source("Metadata status"), "current_state_referenced": i18n.Source("Referenced by current upgrade state"),
-	"current_state": i18n.Source("Current upgrade state"), "data_present": i18n.Source("Data directory present"), "failed_data_present": i18n.Source("Failed-data directory present"),
 	"handling":                  i18n.Source("Handling"),
 	"policy_layer":              i18n.Source("Policy layer"),
 	"policy_item":               i18n.Source("Policy item"),
@@ -49,6 +45,12 @@ var humanFieldLabels = map[string]string{
 	"compose_project": i18n.Source("Compose project"), "plugin_debug_port": i18n.Source("Runtime debug host port (0 disables publishing)"), "adapter_ports": i18n.Source("Adapter host mappings"),
 	"deployments": i18n.Source("Local deployment"), "discovered_deployments": i18n.Source("Discovered deployments"), "deployment_id": i18n.Source("Deployment ID"),
 	"project": i18n.Source("Compose project"), "binding": i18n.Source("Registration status"), "compose_file": i18n.Source("Compose file"), "skipped_projects": i18n.Source("Skipped items"),
+
+	"source_version": i18n.Source("Source version"),
+	"backup_root":    i18n.Source("Backup root"), "manifest_payload_bytes": i18n.Source("Manifest-listed payload bytes"),
+	"metadata_status": i18n.Source("Metadata status"), "current_state_referenced": i18n.Source("Referenced by current upgrade state"),
+	"current_state": i18n.Source("Current upgrade state"), "data_present": i18n.Source("Data directory present"), "failed_data_present": i18n.Source("Failed-data directory present"),
+
 	"local_error":              i18n.Source("Failed to read local deployment registration"),
 	"unconfigured_deployments": i18n.Source("Local deployments without an associated context"),
 	"uuid":                     "ID", "id": "ID", "context": i18n.Source("Environment"), "contexts": i18n.Source("Environments"),

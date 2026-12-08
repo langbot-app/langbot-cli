@@ -321,10 +321,10 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			}
 			return nil
 		}
-	case "upgrade.backups":
-		return renderUpgradeBackups(w, data)
 	case "install", "adopt", "start", "stop", "restart", "upgrade", "uninstall":
 		return renderLocalAction(w, data)
+	case "upgrade.backups":
+		return renderUpgradeBackups(w, data)
 	case "autostart.status", "autostart.enable", "autostart.disable":
 		if data["mechanism"] == "HKCU Run" && data["autostart"] == false {
 			if _, err := fmt.Fprintln(w, i18n.T("Windows temporarily removes the startup entry while an instance is stopped. If startup is enabled in the deployment settings, starting the instance restores it.")); err != nil {
