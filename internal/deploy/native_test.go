@@ -315,6 +315,89 @@ func TestNativeLogRotationAndFollowCancellation(t *testing.T) {
 	}
 }
 
+func TestNativeLogTailBoundaries(t *testing.T) {
+	long := strings.Repeat("x", 70<<10)
+	blockLine := strings.Repeat("y", (32<<10)-1) + "\n"
+	for _, tc := range []struct {
+		name, content, want string
+		tail                int
+	}{
+		{"empty", "", "", 3},
+		{"empty last lines", "a\n\n\n", "\n\n", 2},
+		{"only newline", "\n", "\n", 1},
+		{"CRLF", "a\r\nb\r\n", "b\r\n", 1},
+		{"unterminated", "a\nb", "b\n", 1},
+		{"preserve long line", "before\n" + long + "\nafter\n", long + "\nafter\n", 2},
+		{"skip long line", long + "\nafter", "after\n", 1},
+		{"newline before block", "skip\n" + blockLine, blockLine, 1},
+		{"newline at block boundary", "skip\n" + blockLine[1:], blockLine[1:], 1},
+		{"last line spans blocks", "skip\n" + long, long + "\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "logs", "langbot.log"), []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := NativeLogs(t.Context(), dir, &out, tc.tail, false); err != nil || out.String() != tc.want {
+				t.Fatalf("tail = %d bytes, want %d, error %v", out.Len(), len(tc.want), err)
+			}
+		})
+	}
+}
+
+func TestNativeLogFollowPartialLines(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "logs", "langbot.log")
+	if err := os.WriteFile(path, []byte("older\nfirst"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := io.Pipe()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		writer.CloseWithError(NativeLogs(ctx, dir, writer, 1, true))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		reader.Close()
+		<-done
+	})
+	expect := func(want string) {
+		t.Helper()
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(reader, got); err != nil || string(got) != want {
+			t.Fatalf("got %q, want %q: %v", got, want, err)
+		}
+	}
+	expect("first")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString(" continued\nunfinished")
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(" continued\nunfinished")
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	expect("\n")
+	if err := os.WriteFile(path, []byte("new log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expect("new log\n")
+}
+
 func TestNativeHealthUsesHealthz(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/healthz" {

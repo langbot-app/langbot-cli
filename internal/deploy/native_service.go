@@ -445,29 +445,89 @@ func NativeServe(ctx context.Context, dir string) error {
 	}
 }
 
+// nativeLogTailStart finds the first requested line in the opened file's snapshot.
+func nativeLogTailStart(ctx context.Context, file *os.File, size int64, tail int) (int64, error) {
+	var block [32 << 10]byte
+	for end := size; end > 0; {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		start := max(0, end-int64(len(block)))
+		part := block[:end-start]
+		if _, err := file.ReadAt(part, start); err != nil {
+			return 0, err
+		}
+		// A final newline terminates the last line; it does not start another line.
+		if end == size && part[len(part)-1] == '\n' {
+			part = part[:len(part)-1]
+		}
+		for i := len(part) - 1; i >= 0; i-- {
+			if part[i] == '\n' {
+				tail--
+				if tail == 0 {
+					return start + int64(i) + 1, nil
+				}
+			}
+		}
+		end = start
+	}
+	return 0, nil
+}
+
 func NativeLogs(ctx context.Context, dir string, out io.Writer, tail int, follow bool) error {
 	path := filepath.Join(dir, "logs", "langbot.log")
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		data, err = nil, nil
-	}
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	if len(lines) > tail {
-		lines = lines[len(lines)-tail:]
-	}
-	if len(data) > 0 {
-		if _, err := fmt.Fprintln(out, strings.Join(lines, "\n")); err != nil {
+	var info os.FileInfo
+	var offset int64
+	var partial bool
+	read := func(initial bool) error {
+		file, err := os.Open(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
+		defer file.Close()
+		current, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		size := current.Size()
+		if initial {
+			offset, err = nativeLogTailStart(ctx, file, size, tail)
+			if err != nil {
+				return err
+			}
+		} else if info == nil || !os.SameFile(info, current) || size < offset {
+			// A partial record belongs to its old file, even if its replacement is empty.
+			if partial {
+				if _, err := io.Copy(out, strings.NewReader("\n")); err != nil {
+					return err
+				}
+				partial = false
+			}
+			offset = 0
+		}
+		info = current
+		if size == offset {
+			return nil
+		}
+		var last [1]byte
+		if _, err := file.ReadAt(last[:], size-1); err != nil {
+			return err
+		}
+		partial = last[0] != '\n'
+		var source io.Reader = io.NewSectionReader(file, offset, size-offset)
+		if !follow && partial {
+			source = io.MultiReader(source, strings.NewReader("\n"))
+		}
+		count, err := io.Copy(out, contextReader{ctx: ctx, Reader: source})
+		offset += count
+		return err
 	}
-	if !follow {
-		return nil
+	if err := read(true); err != nil || !follow {
+		return err
 	}
-	offset := int64(len(data))
-	info, _ := os.Stat(path)
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -475,32 +535,9 @@ func NativeLogs(ctx context.Context, dir string, out io.Writer, tail int, follow
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-		}
-		file, err := os.Open(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		current, err := file.Stat()
-		if err != nil {
-			file.Close()
-			return err
-		}
-		if info == nil || !os.SameFile(info, current) || current.Size() < offset {
-			offset = 0
-		}
-		info = current
-		_, err = file.Seek(offset, io.SeekStart)
-		if err == nil {
-			var count int64
-			count, err = io.Copy(out, file)
-			offset += count
-		}
-		file.Close()
-		if err != nil {
-			return err
+			if err := read(false); err != nil {
+				return err
+			}
 		}
 	}
 }
