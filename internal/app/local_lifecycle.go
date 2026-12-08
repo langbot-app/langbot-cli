@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -484,15 +485,16 @@ func (s *Service) FollowLocalLogs(ctx context.Context, options LocalLogsOptions)
 	if !ok && record.Driver != deploy.DriverNative {
 		return result.New("incompatible", i18n.T("Current Docker runner does not support log following"))
 	}
-	out := s.deps.LocalLogOut
-	if out == nil {
-		out = io.Discard
+	dest := s.deps.LocalLogOut
+	if dest == nil {
+		dest = io.Discard
 	}
 	secrets := readLogSecrets(record, diagnostics.Dir)
+	var out *logLineWriter
 	if options.Format == "json" {
-		out = newJSONLineWriter(out, selectedLogService(options.Service), secrets)
+		out = newJSONLineWriter(dest, selectedLogService(options.Service), secrets)
 	} else {
-		out = newSanitizedLineWriter(out, secrets)
+		out = newSanitizedLineWriter(dest, secrets)
 	}
 	errOut := s.deps.LocalLogErr
 	if errOut == nil {
@@ -515,13 +517,7 @@ func (s *Service) FollowLocalLogs(ctx context.Context, options LocalLogsOptions)
 		}
 		return result.New("server", i18n.T("Log following failed"))
 	}
-	switch writer := out.(type) {
-	case *jsonLineWriter:
-		return writer.Flush()
-	case *sanitizedLineWriter:
-		return writer.Flush()
-	}
-	return nil
+	return out.Flush()
 }
 
 func (s *Service) runLifecycle(ctx context.Context, action string, options LifecycleOptions) (Result, error) {
@@ -919,97 +915,59 @@ func splitLogLines(value string, secrets []string) []string {
 	return lines
 }
 
-type jsonLineWriter struct {
+type logLineWriter struct {
 	mu      sync.Mutex
-	out     io.Writer
-	service string
-	secrets []string
-	buffer  strings.Builder
+	partial strings.Builder
+	emit    func(string) error
 }
 
-func newJSONLineWriter(out io.Writer, service string, secrets []string) *jsonLineWriter {
-	return &jsonLineWriter{out: out, service: service, secrets: secrets}
+func newJSONLineWriter(out io.Writer, service string, secrets []string) *logLineWriter {
+	encoder := json.NewEncoder(out)
+	return &logLineWriter{emit: func(line string) error {
+		return encoder.Encode(map[string]any{"service": service, "line": sanitizeLogLine(line, secrets)})
+	}}
 }
 
-func (w *jsonLineWriter) Write(data []byte) (int, error) {
+func newSanitizedLineWriter(out io.Writer, secrets []string) *logLineWriter {
+	return &logLineWriter{emit: func(line string) error {
+		_, err := fmt.Fprintln(out, sanitizeLogLine(line, secrets))
+		return err
+	}}
+}
+
+func (w *logLineWriter) Write(data []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.buffer.Write(data)
-	for {
-		value := w.buffer.String()
-		index := strings.IndexByte(value, '\n')
-		if index < 0 {
+	for rest := data; len(rest) > 0; {
+		end := bytes.IndexByte(rest, '\n')
+		if end < 0 {
+			w.partial.Write(rest)
 			break
 		}
-		if err := w.writeLine(value[:index]); err != nil {
-			return 0, err
+		line := string(rest[:end])
+		if w.partial.Len() > 0 {
+			line = w.partial.String() + line
 		}
-		w.buffer.Reset()
-		w.buffer.WriteString(value[index+1:])
+		if err := w.emit(strings.TrimSuffix(line, "\r")); err != nil {
+			return len(data) - len(rest), err
+		}
+		w.partial.Reset()
+		rest = rest[end+1:]
 	}
 	return len(data), nil
 }
 
-func (w *jsonLineWriter) Flush() error {
+func (w *logLineWriter) Flush() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.buffer.Len() == 0 {
+	if w.partial.Len() == 0 {
 		return nil
 	}
-	line := w.buffer.String()
-	w.buffer.Reset()
-	return w.writeLine(line)
-}
-
-func (w *jsonLineWriter) writeLine(line string) error {
-	data, err := json.Marshal(map[string]any{"service": w.service, "line": sanitizeLogLine(line, w.secrets)})
-	if err != nil {
+	if err := w.emit(w.partial.String()); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(w.out, string(data))
-	return err
-}
-
-type sanitizedLineWriter struct {
-	mu      sync.Mutex
-	out     io.Writer
-	secrets []string
-	buffer  strings.Builder
-}
-
-func newSanitizedLineWriter(out io.Writer, secrets []string) *sanitizedLineWriter {
-	return &sanitizedLineWriter{out: out, secrets: secrets}
-}
-
-func (w *sanitizedLineWriter) Write(data []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.buffer.Write(data)
-	for {
-		value := w.buffer.String()
-		index := strings.IndexByte(value, '\n')
-		if index < 0 {
-			break
-		}
-		if _, err := fmt.Fprintln(w.out, sanitizeLogLine(value[:index], w.secrets)); err != nil {
-			return 0, err
-		}
-		w.buffer.Reset()
-		w.buffer.WriteString(value[index+1:])
-	}
-	return len(data), nil
-}
-
-func (w *sanitizedLineWriter) Flush() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.buffer.Len() == 0 {
-		return nil
-	}
-	line := sanitizeLogLine(w.buffer.String(), w.secrets)
-	w.buffer.Reset()
-	_, err := fmt.Fprintln(w.out, line)
-	return err
+	w.partial.Reset()
+	return nil
 }
 
 func sanitizeLogLine(line string, secrets []string) string {

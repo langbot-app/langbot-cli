@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -462,6 +463,44 @@ func TestFollowLogsUsesJSONLines(t *testing.T) {
 	err := service.FollowLocalLogs(context.Background(), LocalLogsOptions{CheckOptions: CheckOptions{Endpoint: record.Endpoint, EndpointSet: true}, Tail: 20, Follow: true, Format: "json"})
 	if err != nil || strings.Count(strings.TrimSpace(out.String()), "\n") != 1 || !strings.Contains(out.String(), `"line":"first"`) {
 		t.Fatalf("FollowLocalLogs() output = %q, err = %v", out.String(), err)
+	}
+}
+
+func TestFollowLogLinesJoinFragmentsBeforeRedacting(t *testing.T) {
+	for _, format := range []string{"human", "json"} {
+		t.Run(format, func(t *testing.T) {
+			var dest bytes.Buffer
+			secrets := []string{"fixture-token"}
+			writer := newSanitizedLineWriter(&dest, secrets)
+			if format == "json" {
+				writer = newJSONLineWriter(&dest, "langbot", secrets)
+			}
+			for _, block := range []string{"first\r", "\n\nsecond fixture-", "token\nlast\r"} {
+				if n, err := writer.Write([]byte(block)); err != nil || n != len(block) {
+					t.Fatalf("write returned %d, %v", n, err)
+				}
+			}
+			if err := writer.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Split(strings.TrimSuffix(dest.String(), "\n"), "\n")
+			if format == "json" {
+				for i, entry := range got {
+					var event struct{ Service, Line string }
+					if err := json.Unmarshal([]byte(entry), &event); err != nil || event.Service != "langbot" {
+						t.Fatalf("invalid log event %q: %v", entry, err)
+					}
+					got[i] = event.Line
+				}
+			}
+			want := []string{"first", "", "second [REDACTED]", "last\r"}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("lines = %#v, want %#v", got, want)
+			}
+		})
 	}
 }
 
