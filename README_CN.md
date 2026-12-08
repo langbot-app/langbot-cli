@@ -235,6 +235,15 @@ lbctl upgrade --version <newer-vX.Y.Z> --dry-run -o json
 lbctl upgrade --version <newer-vX.Y.Z> --yes -o json
 ```
 
+可只读列出一个受管本机实例留下的备份，不连接 Docker 或 Core，不启动后台更新检查，也不更改文件：
+
+```sh
+lbctl upgrade backups --dir ./langbot
+lbctl upgrade backups --name my-instance -o json
+```
+
+省略 `--dir` 和 `--name` 时，只用本地记录匹配所选 context；未选 context 则使用已登记的默认实例。Docker 条目按快照的部署身份归属，源版本来自 manifest。`manifest_payload_bytes` 仅合计清单所列文件的声明字节数，不含 manifest 自身和未列入的文件，不代表磁盘占用或完整性核验。元数据不可读、相互矛盾或超过 1 MiB 时，会在 `issues` 和 `partial` 明示，未知大小不显示为零。Native 条目仅报告实际观察到的 `data`、`failed-data` 目录；无 manifest 时版本、大小保持未知。只有匹配的当前升级状态才提供阶段、失败步骤和目标版本，不推断历史升级是否成功、是否可安全恢复或清理。
+
 接管部署升级仅替换 `langbot`、`langbot_plugin_runtime` 和已有 `langbot_box` 的镜像；保留 Compose 的其他内容，包括端口、挂载、环境配置、注释和其他服务。升级先拉取并验证目标镜像，再停服，备份数据、Compose、存在的项目 `.env` 和实际部署记录，最后启动并验证版本。失败后的备份和升级现场会保留，可通过 `status`、`doctor` 检查。
 
 自动升级支持直接声明 `rockchin/langbot:<tag>` 的服务，数据完整位于 Compose 目录的 `data` 绑定目录，且使用本地 SQLite、Chroma 和 local storage。升级前会校验 Compose 配置、备份范围和版本；目标版本高于当前版本。`--dry-run` 显示升级计划，执行升级时验证目标镜像。接管后手动改变 Compose，需要再次执行相同目标的 `adopt`，明确确认新的资产摘要。

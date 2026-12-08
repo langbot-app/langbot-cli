@@ -262,6 +262,15 @@ lbctl upgrade --version <newer-vX.Y.Z> --dry-run -o json
 lbctl upgrade --version <newer-vX.Y.Z> --yes -o json
 ```
 
+List the recorded backups for one managed local instance without contacting Docker or Core, starting background update checks, or changing files:
+
+```sh
+lbctl upgrade backups --dir ./langbot
+lbctl upgrade backups --name my-instance -o json
+```
+
+Without `--dir` or `--name`, the command matches the selected context to local records, or uses the recorded default when no context is selected. Docker entries use the snapshot's deployment identity and manifest source version. `manifest_payload_bytes` is the sum declared by the manifest, excluding the manifest and unlisted files; it is not disk usage or an integrity check. Unreadable, conflicting or over-1-MiB metadata remains explicit in `issues` and `partial`, with unknown sizes omitted. Native entries report only the observed `data` and `failed-data` directories; without a manifest, source version and size remain unknown. Only the matching current upgrade state supplies a phase, failure step or target version. Historical success, rollback safety and cleanup eligibility are not inferred.
+
 Adopted upgrades replace the images for `langbot`, `langbot_plugin_runtime`, and an existing `langbot_box`, preserving other Compose content, including ports, mounts, environment configuration, comments, and other services. An upgrade pulls and verifies the target image, stops the deployment, backs up data, Compose, the project `.env` when present, and the deployment record, then starts and verifies the target version. Backups and recovery state remain available after failures for inspection with `status` and `doctor`.
 
 Automatic upgrades support services declaring `rockchin/langbot:<tag>` directly, with all data under the Compose directory's `data` bind mount and local SQLite, Chroma, and local storage. Compose configuration, backup scope, and versions are checked before upgrading; the target version is newer than the current version. `--dry-run` shows the plan, and execution verifies the target image. After manually editing adopted Compose content, run `adopt` again for the same target to confirm its updated asset digest.
