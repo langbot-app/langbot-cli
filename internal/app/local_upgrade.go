@@ -120,7 +120,7 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 		data := map[string]any{"action": "upgrade", "version": targetVersion, "driver": record.Driver, "dry_run": options.DryRun,
 			"source_version": record.CoreVersion, "target_version": targetVersion}
 		if options.DryRun {
-			return Result{Data: data}, nil
+			return Result{Data: data}, nativeMutationError(deploy.CheckNativeUpgradeTarget(record.CoreVersion, targetVersion))
 		}
 		err := deploy.WithMutationLock(operationCtx, diagnostics.Dir, func() error {
 			current, err := diagnostics.Store.Read()

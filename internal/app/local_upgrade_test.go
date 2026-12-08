@@ -268,6 +268,31 @@ func TestUpgradeDryRunDoesNotStopOrPull(t *testing.T) {
 	}
 }
 
+func TestNativeUpgradeRejectsStaleTargetsInPreviewAndExecution(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	record := deploy.Record{DeploymentID: "preview", Driver: deploy.DriverNative, CoreVersion: "v4.11.7"}
+	if err := (deploy.Store{Dir: dir}).Write(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Dependencies{LatestRelease: func(context.Context) (string, error) { return record.CoreVersion, nil }})
+	for _, target := range []string{"v4.11.7", "v4.11.6"} {
+		for _, preview := range []bool{true, false} {
+			value, err := service.Upgrade(ctx, UpgradeOptions{CheckOptions: CheckOptions{LocalDir: dir}, Version: target, DryRun: preview, Yes: !preview})
+			if err == nil || result.AsError(err).Kind != "precondition" {
+				t.Fatalf("target=%s, preview=%v: %v, %v", target, preview, value, err)
+			}
+		}
+	}
+	for _, target := range []string{"", "v4.11.8"} {
+		value, err := service.Upgrade(ctx, UpgradeOptions{CheckOptions: CheckOptions{LocalDir: dir}, Version: target, DryRun: true})
+		data, _ := value.Data.(map[string]any)
+		if err != nil || data["dry_run"] != true || (target == "" && data["up_to_date"] != true) || (target != "" && data["target_version"] != target) {
+			t.Fatalf("target=%q: %v, %v", target, data, err)
+		}
+	}
+}
+
 func TestUpgradeResolvesLatestStableWhenVersionIsOmitted(t *testing.T) {
 	service, _, record, _ := upgradeServiceFixture(t, false)
 	called := false

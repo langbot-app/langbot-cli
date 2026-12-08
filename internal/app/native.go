@@ -382,6 +382,10 @@ func nativeMutationError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, deploy.ErrNativeInterrupted) {
 		return result.New("interrupted", err.Error())
 	}
+	var problem deploy.Problem
+	if errors.As(err, &problem) {
+		return result.New(problem.Kind, problem.Msg)
+	}
 	if errors.Is(err, deploy.ErrNativeDependency) {
 		return result.New("dependency", err.Error())
 	}
