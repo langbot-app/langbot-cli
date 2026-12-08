@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -335,6 +336,73 @@ func TestCapabilitiesUsesPrefixAndKeepsMissingOperationsUnknown(t *testing.T) {
 	}
 	if _, ok := capabilities.Operations["ignored-secret-operation"]; ok {
 		t.Fatal("unknown operation was exposed")
+	}
+}
+
+func TestDocumentUploadMultipartLengthAndReplay(t *testing.T) {
+	target := Target{Endpoint: "https://fixture.invalid"}
+	document := []byte{0, 1, 255}
+	var overhead, calls int
+	client := Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.GetBody == nil || req.ContentLength <= int64(len(document)) {
+			t.Fatalf("multipart length = %d, replayable = %v", req.ContentLength, req.GetBody != nil)
+		}
+		if calls == 1 {
+			overhead = int(req.ContentLength) - len(document)
+			// Open an independent copy after consuming part of the original request.
+			first := make([]byte, 1)
+			if _, err := io.ReadFull(req.Body, first); err != nil {
+				t.Fatal(err)
+			}
+			replay, err := req.GetBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replay.Close()
+			replica, err := io.ReadAll(replay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rest, err := io.ReadAll(req.Body)
+			if err != nil || !bytes.Equal(append(first, rest...), replica) || int64(len(replica)) != req.ContentLength {
+				t.Fatalf("replayed multipart differs or length is incorrect: %v", err)
+			}
+			req.Body = io.NopCloser(bytes.NewReader(replica))
+			mr, err := req.MultipartReader()
+			if err != nil {
+				t.Fatal(err)
+			}
+			part, err := mr.NextPart()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(part)
+			if err != nil || part.FormName() != "file" || part.FileName() != "note.txt" || !bytes.Equal(got, document) {
+				t.Fatalf("incorrect multipart document: %v", err)
+			}
+			if _, err := mr.NextPart(); err != io.EOF {
+				t.Fatalf("trailing multipart part: %v", err)
+			}
+		} else if req.ContentLength != maxUploadBytes {
+			t.Fatalf("exact boundary sent %d bytes", req.ContentLength)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"file_id":"file-a"}}`))}, nil
+	})}
+	upload := func() error {
+		_, err := client.UploadDocument(context.Background(), target, "note.txt", document)
+		return err
+	}
+	if err := upload(); err != nil {
+		t.Fatal(err)
+	}
+	document = make([]byte, maxUploadBytes-overhead+1)
+	if err := upload(); err == nil || result.AsError(err).Type != "input" || calls != 1 {
+		t.Fatalf("oversized multipart = %v, calls = %d", err, calls)
+	}
+	document = document[:len(document)-1]
+	if err := upload(); err != nil || calls != 2 {
+		t.Fatalf("exactly-full multipart = %v, calls = %d", err, calls)
 	}
 }
 

@@ -679,6 +679,30 @@ func TestWaitForTaskTimeoutIncludesInFlightRequest(t *testing.T) {
 	}
 }
 
+func TestIngestSnapshotBoundedWhenInputSizeChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "document.txt")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int64{0, 3, 8, 12} {
+		content, err := readIngestContent(path, size)
+		if err != nil || string(content) != "original" {
+			t.Fatalf("size hint %d, snapshot = %q, error = %v", size, content, err)
+		}
+	}
+	original, err := readIngestContent(path, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxExtensionUploadBytes+100); err != nil {
+		t.Fatal(err)
+	}
+	content, err := readIngestContent(path, 8)
+	if err != nil || int64(len(content)) != maxExtensionUploadBytes+1 || string(original) != "original" {
+		t.Fatalf("growth after inspection: buffered %d, original %q, error %v", len(content), original, err)
+	}
+}
+
 func TestKnowledgeBaseIngestRunsUploadAndStoreOnce(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	filePath := filepath.Join(t.TempDir(), "document.txt")
