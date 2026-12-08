@@ -1981,17 +1981,21 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 		}
 		if flags.commandPath == "upgrade" {
 			steps = nil
-			step, _ := data["step"].(string)
-			label, command := upgradeRecovery(step)
-			args := []string{command}
-			prefix := base
-			if endpoint, ok := data["recovery_endpoint"].(string); ok && endpoint != "" && command != "upgrade" {
-				prefix = append(append([]string(nil), base...), "--endpoint", endpoint)
+			if retry, ok := data["retry_argv"].([]string); ok {
+				add(i18n.T("After fixing the backup, check whether this upgrade can continue"), base, retry...)
+			} else {
+				step, _ := data["step"].(string)
+				label, command := upgradeRecovery(step)
+				args := []string{command}
+				prefix := base
+				if endpoint, ok := data["recovery_endpoint"].(string); ok && endpoint != "" && command != "upgrade" {
+					prefix = append(append([]string(nil), base...), "--endpoint", endpoint)
+				}
+				if command == "upgrade" {
+					args = append(args, "--help")
+				}
+				add(i18n.T(label), prefix, args...)
 			}
-			if command == "upgrade" {
-				args = append(args, "--help")
-			}
-			add(i18n.T(label), prefix, args...)
 		}
 	} else {
 		switch flags.commandPath {

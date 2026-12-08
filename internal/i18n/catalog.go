@@ -577,6 +577,8 @@ var chinese = map[string]string{
 	"Retry the failed backup using the original explicit --version":                                     "请使用失败升级原先指定的 --version 重试备份",
 	"The saved backup failure does not match this deployment or image":                                  "保存的备份失败记录与当前部署或镜像不匹配",
 
+	"Target version": "目标版本",
+
 	"An upgrade is unfinished; run status and doctor first":     "存在未完成的升级，请先运行 status 和 doctor 诊断",
 	"An upgrade is unfinished; inspect recovery state manually": "存在未完成的升级，需要人工检查恢复现场",
 	"Safety prerequisites or resource state not satisfied":      "安全前置或资源状态不满足",

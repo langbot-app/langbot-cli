@@ -273,6 +273,8 @@ Without `--dir` or `--name`, the command matches the selected context to local r
 
 Adopted upgrades replace the images for `langbot`, `langbot_plugin_runtime`, and an existing `langbot_box`, preserving other Compose content, including ports, mounts, environment configuration, comments, and other services. An upgrade pulls and verifies the target image, stops the deployment, backs up data, Compose, the project `.env` when present, and the deployment record, then starts and verifies the target version. Backups and recovery state remain available after failures for inspection with `status` and `doctor`.
 
+If a Docker upgrade stops before switching versions because backup preparation or copying failed, fix the backup problem and rerun `lbctl upgrade --dir DIR --version ORIGINAL_TARGET --dry-run`. Find the original target in `data.runtime.details.upgrade.target_version` from `lbctl status --dir DIR -o json`. Use `--yes` to retry once the plan confirms the same deployment. Failures after the version switch require manual inspection.
+
 Automatic upgrades support services declaring `rockchin/langbot:<tag>` directly, with all data under the Compose directory's `data` bind mount and local SQLite, Chroma, and local storage. Compose configuration, backup scope, and versions are checked before upgrading; the target version is newer than the current version. `--dry-run` shows the plan, and execution verifies the target image. After manually editing adopted Compose content, run `adopt` again for the same target to confirm its updated asset digest.
 
 Local lifecycle commands target deployment instances. Resources such as Bots, Chats, and Skills use the same commands below to manage the context's Workspace.

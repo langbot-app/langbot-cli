@@ -246,6 +246,8 @@ lbctl upgrade backups --name my-instance -o json
 
 接管部署升级仅替换 `langbot`、`langbot_plugin_runtime` 和已有 `langbot_box` 的镜像；保留 Compose 的其他内容，包括端口、挂载、环境配置、注释和其他服务。升级先拉取并验证目标镜像，再停服，备份数据、Compose、存在的项目 `.env` 和实际部署记录，最后启动并验证版本。失败后的备份和升级现场会保留，可通过 `status`、`doctor` 检查。
 
+如果 Docker 升级在切换版本前因备份检查或复制失败而停止，先解决备份问题，再用 `lbctl upgrade --dir DIR --version 原目标版本 --dry-run` 检查。原目标版本可从 `lbctl status --dir DIR -o json` 的 `data.runtime.details.upgrade.target_version` 查到。确认是同一部署后，用 `--yes` 重试。版本切换后的失败需要人工检查。
+
 自动升级支持直接声明 `rockchin/langbot:<tag>` 的服务，数据完整位于 Compose 目录的 `data` 绑定目录，且使用本地 SQLite、Chroma 和 local storage。升级前会校验 Compose 配置、备份范围和版本；目标版本高于当前版本。`--dry-run` 显示升级计划，执行升级时验证目标镜像。接管后手动改变 Compose，需要再次执行相同目标的 `adopt`，明确确认新的资产摘要。
 
 本机生命周期作用于部署实例；Bot、聊天、Skill 等资源仍通过下面同一套命令管理 context 对应的 Workspace。

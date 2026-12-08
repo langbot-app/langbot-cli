@@ -767,6 +767,9 @@ func renderActiveEnvironment(w io.Writer, environment map[string]any) error {
 					label += " (" + step + ")"
 				}
 			}
+			if target, ok := upgrade["target_version"].(string); ok && target != "" {
+				label += " · " + i18n.T("Target version") + " " + formatCell(target)
+			}
 			if err := line(i18n.T("Upgrade"), label); err != nil {
 				return err
 			}
