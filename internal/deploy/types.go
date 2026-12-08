@@ -387,7 +387,7 @@ func (s Store) Read() (Record, error) {
 	}
 	markerPath := filepath.Join(s.Dir, markerFileName)
 	markerInfo, err := os.Lstat(markerPath)
-	if err == nil && markerInfo.Mode()&os.ModeSymlink != 0 {
+	if err == nil && !markerInfo.Mode().IsRegular() {
 		return Record{}, ErrNotManaged
 	}
 	marker, err := os.ReadFile(markerPath)
@@ -399,7 +399,7 @@ func (s Store) Read() (Record, error) {
 	}
 	recordPath := filepath.Join(s.Dir, recordFileName)
 	recordInfo, err := os.Lstat(recordPath)
-	if err == nil && recordInfo.Mode()&os.ModeSymlink != 0 {
+	if err == nil && !recordInfo.Mode().IsRegular() {
 		return Record{}, ErrCorrupt
 	}
 	data, err := os.ReadFile(recordPath)
