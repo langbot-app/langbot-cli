@@ -465,6 +465,21 @@ func TestFollowLogsUsesJSONLines(t *testing.T) {
 	}
 }
 
+func TestSplitLogLinesKeepsEntriesAfterLongRecords(t *testing.T) {
+	prefix := strings.Repeat("x", 70<<10)
+	log := "first\r\n" + prefix + " fixture-token\r\n\n\x1b[31mfailed\x1b[0m"
+	want := []string{"first", prefix + " [REDACTED]", "", "failed"}
+	got := splitLogLines(log, []string{"fixture-token"})
+	if len(got) != len(want) {
+		t.Fatalf("splitLogLines returned %d lines, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("unexpected contents on line %d", i+1)
+		}
+	}
+}
+
 func TestLogSanitizationRemovesANSIAndKnownTokens(t *testing.T) {
 	line := sanitizeLogLine(`\u001b[31mfailed secret-token\u001b[0m`, []string{"secret-token"})
 	if line != "failed [REDACTED]" {

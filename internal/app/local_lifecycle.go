@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -912,10 +911,10 @@ func selectedLogService(service string) string {
 }
 
 func splitLogLines(value string, secrets []string) []string {
-	scanner := bufio.NewScanner(strings.NewReader(value))
 	lines := make([]string, 0)
-	for scanner.Scan() {
-		lines = append(lines, sanitizeLogLine(scanner.Text(), secrets))
+	for line := range strings.Lines(value) {
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		lines = append(lines, sanitizeLogLine(line, secrets))
 	}
 	return lines
 }
