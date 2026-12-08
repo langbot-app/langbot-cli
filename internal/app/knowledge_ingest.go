@@ -203,7 +203,7 @@ func (run *ingestJournalRun) advance(ctx context.Context, row *ingestJournalFile
 		return journalUnresolved(i18n.T("A previous upload has no confirmed file ID. Preserve this journal for reconciliation"))
 	}
 	if row.Phase == "planned" {
-		content, err := readIngestContent(file.path)
+		content, err := readIngestContent(file.path, file.size)
 		if err != nil || int64(len(content)) != row.Size || ingestContentHash(content) != row.SHA256 {
 			return result.New("precondition", i18n.T("An ingestion input changed before upload"))
 		}
@@ -214,7 +214,7 @@ func (run *ingestJournalRun) advance(ctx context.Context, row *ingestJournalFile
 		if err := run.save(); err != nil {
 			return err
 		}
-		fileID, err := run.client.UploadDocument(ctx, run.target, filepath.Base(file.path), bytes.NewReader(content))
+		fileID, err := run.client.UploadDocument(ctx, run.target, filepath.Base(file.path), content)
 		if err != nil {
 			row.Problem = "upload_unresolved"
 			if knownIngestRejection(err) {
@@ -390,13 +390,20 @@ func hashIngestFile(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func readIngestContent(path string) ([]byte, error) {
+func readIngestContent(path string, size int64) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, result.New("input", i18n.T("Unable to read upload file"))
 	}
 	defer file.Close()
-	return io.ReadAll(io.LimitReader(file, maxExtensionUploadBytes+1))
+	snapshot := bytes.NewBuffer(make([]byte, 0, min(max(size, 0), maxExtensionUploadBytes)))
+	// The observed size is a capacity hint. Keep the actual read bounded if the file grows.
+	// Hide Buffer.ReadFrom so its EOF probe does not double a full snapshot.
+	_, err = io.Copy(struct{ io.Writer }{snapshot}, io.LimitReader(file, maxExtensionUploadBytes+1))
+	if err != nil {
+		return nil, result.New("input", i18n.T("Failed to read upload file"))
+	}
+	return snapshot.Bytes(), nil
 }
 
 func ingestContentHash(content []byte) string {

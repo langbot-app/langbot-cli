@@ -493,34 +493,40 @@ func (c Client) CheckDocumentUpload(ctx context.Context, target Target) error {
 	return result.New("precondition", i18n.T("Server has not explicitly confirmed support for this operation"))
 }
 
-// UploadDocument 上传文件并返回服务端文件 ID。
-func (c Client) UploadDocument(ctx context.Context, target Target, filename string, file io.Reader) (string, error) {
-	if strings.TrimSpace(filename) == "" || file == nil {
+// replayableBody supplies the HTTP metadata that net/http cannot infer from an io.MultiReader.
+type replayableBody struct {
+	io.Reader
+	length    int64
+	newReader func() io.Reader
+}
+
+// UploadDocument uploads one immutable document snapshot and returns its server file ID.
+func (c Client) UploadDocument(ctx context.Context, target Target, filename string, content []byte) (string, error) {
+	if strings.TrimSpace(filename) == "" || content == nil {
 		return "", result.New("input", i18n.T("Upload file must not be empty"))
-	}
-	content, err := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
-	if err != nil {
-		return "", result.New("input", i18n.T("Failed to read upload file"))
 	}
 	if len(content) > maxUploadBytes {
 		return "", result.New("input", i18n.T("Upload file exceeds the 10MB limit"))
 	}
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	part, err := writer.CreateFormFile("file", filename)
-	if err != nil {
+	var framing bytes.Buffer
+	writer := multipart.NewWriter(&framing)
+	if _, err := writer.CreateFormFile("file", filename); err != nil {
 		return "", result.New("input", i18n.T("Unable to construct upload request"))
 	}
-	if _, err = part.Write(content); err != nil {
+	headerLength := framing.Len()
+	if err := writer.Close(); err != nil {
 		return "", result.New("input", i18n.T("Unable to construct upload request"))
 	}
-	if err = writer.Close(); err != nil {
-		return "", result.New("input", i18n.T("Unable to construct upload request"))
-	}
-	if body.Len() > maxUploadBytes {
+	length := int64(framing.Len() + len(content))
+	if length > maxUploadBytes {
 		return "", result.New("input", i18n.T("Upload file and request metadata exceed the 10MB limit"))
 	}
-	resp, err := c.writeMultipart(ctx, target, documentUploadPath, body.Bytes(), writer.FormDataContentType())
+	header, trailer := framing.Bytes()[:headerLength], framing.Bytes()[headerLength:]
+	newReader := func() io.Reader {
+		return io.MultiReader(bytes.NewReader(header), bytes.NewReader(content), bytes.NewReader(trailer))
+	}
+	body := replayableBody{Reader: newReader(), length: length, newReader: newReader}
+	resp, err := c.writeMultipart(ctx, target, documentUploadPath, body, writer.FormDataContentType())
 	if err != nil {
 		return "", err
 	}
@@ -568,7 +574,7 @@ func (c Client) PluginInstallLocal(ctx context.Context, target Target, filename 
 	if err != nil {
 		return "", err
 	}
-	resp, err := c.writeMultipart(ctx, target, pluginsPath+"/install/local", body, contentType)
+	resp, err := c.writeMultipart(ctx, target, pluginsPath+"/install/local", bytes.NewReader(body), contentType)
 	if err != nil {
 		return "", err
 	}
@@ -1306,11 +1312,11 @@ func (c Client) write(ctx context.Context, target Target, method, path string, b
 	return response, nil
 }
 
-func (c Client) writeMultipart(ctx context.Context, target Target, path string, body []byte, contentType string) (response, error) {
+func (c Client) writeMultipart(ctx context.Context, target Target, path string, body io.Reader, contentType string) (response, error) {
 	if !knownWritePath(http.MethodPost, path) {
 		return response{}, result.New("incompatible", i18n.T("Only confirmed resource writes are allowed"))
 	}
-	response, err := c.doWithContentType(ctx, target, http.MethodPost, path, bytes.NewReader(body), true, contentType)
+	response, err := c.doWithContentType(ctx, target, http.MethodPost, path, body, true, contentType)
 	if err != nil {
 		return response, classifyWriteError(err)
 	}
@@ -1349,7 +1355,7 @@ func (c Client) skillMultipart(ctx context.Context, target Target, suffix, filen
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.writeMultipart(ctx, target, skillsPath+suffix, body, contentType)
+	resp, err := c.writeMultipart(ctx, target, skillsPath+suffix, bytes.NewReader(body), contentType)
 	if err != nil {
 		return nil, err
 	}
@@ -1432,6 +1438,10 @@ func (c Client) doWithContentType(ctx context.Context, target Target, method, pa
 	request, err := http.NewRequestWithContext(ctx, method, requestURL, requestBody)
 	if err != nil {
 		return response{}, result.New("input", i18n.T("Unable to construct HTTP request"))
+	}
+	if body, ok := requestBody.(replayableBody); ok {
+		request.ContentLength = body.length
+		request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(body.newReader()), nil }
 	}
 	if target.UserToken != "" {
 		request.Header.Set("Authorization", "Bearer "+target.UserToken)
@@ -2497,7 +2507,7 @@ func (c Client) SkillPackageUpdate(ctx context.Context, target Target, name, rev
 	if preview {
 		resp, err = c.previewMultipart(ctx, target, path+"/preview", body, contentType)
 	} else {
-		resp, err = c.writeMultipart(ctx, target, path, body, contentType)
+		resp, err = c.writeMultipart(ctx, target, path, bytes.NewReader(body), contentType)
 	}
 	if err != nil {
 		return nil, skillRevisionError(err)

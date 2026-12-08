@@ -738,12 +738,11 @@ func (s *Service) ingestKnowledgeBaseFile(ctx context.Context, identifier, filen
 			},
 		}, Meta: preflight.Meta()}, nil
 	}
-	file, err := os.Open(filename)
+	content, err := readIngestContent(filename, size)
 	if err != nil {
-		return Result{Data: map[string]any{"step": "validated", "knowledge_base": base}, Meta: preflight.Meta()}, result.New("input", i18n.T("Unable to read upload file"))
+		return Result{Data: map[string]any{"step": "validated", "knowledge_base": base}, Meta: preflight.Meta()}, err
 	}
-	defer file.Close()
-	fileID, err := client.UploadDocument(ctx, target, filepath.Base(filename), file)
+	fileID, err := client.UploadDocument(ctx, target, filepath.Base(filename), content)
 	if err != nil {
 		data := map[string]any{"step": "validated", "knowledge_base": base}
 		if result.AsError(err).Type == "result_unknown" {
