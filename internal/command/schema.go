@@ -196,6 +196,10 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 			"context": {Status: "rejected", Reason: i18n.Source("adopt uses an explicit endpoint")},
 		},
 	},
+	"upgrade.backups": {FlagApplicability: map[string]schemaFlagApplicability{
+		"endpoint":      {Status: "rejected", Reason: "Backup inventory reads local records"},
+		"api-key-stdin": {Status: "rejected", Reason: "Backup inventory reads local records"},
+	}, InputConflicts: []schemaConflict{{Operands: []schemaOperand{{Flag: "name", Present: true}, {Flag: "dir", Present: true}}, Reason: "--name and --dir are mutually exclusive"}}},
 	"start":             {Mutating: true},
 	"sysconfig.path":    {},
 	"sysconfig.get":     {},

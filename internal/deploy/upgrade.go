@@ -535,10 +535,12 @@ type UpgradeBackupIssue struct {
 }
 
 type UpgradeBackupInventory struct {
-	Root    string               `json:"backup_root" yaml:"backup_root"`
-	Backups []UpgradeBackup      `json:"backups" yaml:"backups"`
-	Issues  []UpgradeBackupIssue `json:"issues" yaml:"issues"`
-	Partial bool                 `json:"partial" yaml:"partial"`
+	DeploymentID string               `json:"deployment_id" yaml:"deployment_id"`
+	Driver       string               `json:"driver" yaml:"driver"`
+	Root         string               `json:"backup_root" yaml:"backup_root"`
+	Backups      []UpgradeBackup      `json:"backups" yaml:"backups"`
+	Issues       []UpgradeBackupIssue `json:"issues" yaml:"issues"`
+	Partial      bool                 `json:"partial" yaml:"partial"`
 }
 
 const upgradeMetadataLimit = 1 << 20
@@ -558,6 +560,7 @@ func ListUpgradeBackups(ctx context.Context, dir string) (UpgradeBackupInventory
 	if record.DeploymentID == "" || (record.Driver != DriverDockerCompose && record.Driver != DriverNative) {
 		return inventory, ErrNotManaged
 	}
+	inventory.DeploymentID, inventory.Driver = record.DeploymentID, record.Driver
 	rootPath := filepath.Join(dir, "backups")
 	prefix := "native-"
 	if record.Driver == DriverDockerCompose {
@@ -673,6 +676,8 @@ func ListUpgradeBackups(ctx context.Context, dir string) (UpgradeBackupInventory
 				var manifest BackupManifest
 				if readUpgradeMetadata(root, filepath.Join(name, "manifest.yaml"), &manifest) != nil {
 					issue(backupPath, "manifest_unavailable_or_too_large")
+				} else if snapshot.CoreVersion != "" && manifest.SourceVersion != "" && snapshot.CoreVersion != manifest.SourceVersion {
+					issue(backupPath, "manifest_source_mismatch")
 				} else if total, valid := upgradeManifestBytes(manifest); valid {
 					item.SourceVersion, item.ManifestPayloadBytes, item.MetadataStatus = manifest.SourceVersion, &total, "recorded"
 				} else {

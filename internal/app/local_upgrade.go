@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -390,4 +392,86 @@ func (s *Service) waitForLocalVersion(ctx context.Context, record deploy.Record,
 		case <-ticker.C:
 		}
 	}
+}
+
+// UpgradeBackups resolves local records without probing Core or a deployment runtime.
+func (s *Service) UpgradeBackups(ctx context.Context, options CheckOptions) (Result, error) {
+	if options.EndpointSet || options.APIKeyStdin {
+		return Result{}, result.New("input", i18n.T("Backup inventory reads local records; endpoint and API key overrides are not supported"))
+	}
+	if (options.LocalName != "" || options.LocalDir != "") && options.ContextSet {
+		return Result{}, result.New("input", i18n.T("--name/--dir cannot be combined with connection flags"))
+	}
+	timeout, err := operationTimeout(options.Timeout, options.TimeoutSet, 30*time.Second)
+	if err != nil {
+		return Result{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	dir, expectedID := "", ""
+	if options.LocalName != "" || options.LocalDir != "" || s.deps.LocalDir != "" {
+		dir, err = s.namedLocalDir(options.LocalName, options.LocalDir)
+	} else {
+		file, loadErr := s.load()
+		if loadErr != nil {
+			return Result{}, loadErr
+		}
+		selected := file.CurrentContext
+		if name, exists := s.deps.LookupEnv("LANGBOT_CONTEXT"); exists && strings.TrimSpace(name) != "" {
+			selected = name
+		}
+		if options.ContextSet {
+			selected = options.Context
+		}
+		if selected != "" {
+			connection, exists := file.Contexts[selected]
+			if !exists {
+				return Result{}, result.New("input", i18n.T("Selected context does not exist"))
+			}
+			dirs, listErr := s.deploymentDirs()
+			if listErr != nil {
+				return Result{}, listErr
+			}
+			for _, candidate := range dirs {
+				record, readErr := (deploy.Store{Dir: candidate}).Read()
+				if readErr != nil || !sameLocalEndpoint(record.Endpoint, connection.Endpoint) {
+					continue
+				}
+				if connection.Credential != nil && connection.Credential.Type == "local_deployment" {
+					if record.DeploymentID != selected || filepath.Clean(connection.Credential.Name) != filepath.Clean(deploy.LocalKeyPath(candidate)) {
+						continue
+					}
+					expectedID = record.DeploymentID
+				}
+				if dir != "" && dir != candidate {
+					return Result{}, result.New("precondition", i18n.T("Multiple local deployments match this context; use --dir"))
+				}
+				dir = candidate
+			}
+			if dir == "" {
+				return Result{}, result.New("precondition", i18n.T("Selected context does not match a recorded local deployment; use --dir or --name"))
+			}
+		} else {
+			dir, err = s.namedLocalDir("", "")
+		}
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return Result{}, result.New("input", i18n.T("Unable to resolve deployment directory"))
+	}
+	inventory, err := deploy.ListUpgradeBackups(ctx, dir)
+	if expectedID != "" && inventory.DeploymentID != expectedID {
+		return Result{}, result.New("precondition", i18n.T("Local deployment identity changed while reading backup inventory"))
+	}
+	data := map[string]any{"dir": dir, "deployment_id": inventory.DeploymentID, "driver": inventory.Driver, "backup_root": inventory.Root, "backups": inventory.Backups, "issues": inventory.Issues, "partial": inventory.Partial}
+	if err != nil {
+		if errors.Is(err, deploy.ErrNotManaged) || errors.Is(err, deploy.ErrNotInstalled) || errors.Is(err, deploy.ErrCorrupt) {
+			return Result{Data: data}, result.New("precondition", err.Error())
+		}
+		return Result{Data: data}, nativeMutationError(err)
+	}
+	return Result{Data: data}, nil
 }

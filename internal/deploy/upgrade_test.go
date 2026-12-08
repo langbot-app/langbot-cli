@@ -257,8 +257,10 @@ func TestUpgradeBackupInventoryIsolatesInvalidForeignAndLargeMetadata(t *testing
 	foreign.DeploymentID = "another-instance"
 	write("upgrade-20260101T000000.000000005", foreign, nil)
 	write(".upgrade-in-progress", record, valid)
+	mixed := strings.Replace(string(valid), record.CoreVersion, "v4.99.99", 1)
+	write("upgrade-20260101T000000.000000007", record, []byte(mixed))
 	got, err := ListUpgradeBackups(context.Background(), dir)
-	if err != nil || !got.Partial || len(got.Backups) != 4 || len(got.Issues) != 3 {
+	if err != nil || !got.Partial || len(got.Backups) != 5 || len(got.Issues) != 4 {
 		t.Fatalf("inventory=%+v err=%v", got, err)
 	}
 	for _, row := range got.Backups {
@@ -273,7 +275,7 @@ func TestUpgradeBackupInventoryIsolatesInvalidForeignAndLargeMetadata(t *testing
 	link := filepath.Join(root, "upgrade-20260101T000000.000000006")
 	if err := os.Symlink(t.TempDir(), link); err == nil {
 		got, err := ListUpgradeBackups(context.Background(), dir)
-		if err != nil || len(got.Backups) != 4 || len(got.Issues) != 4 {
+		if err != nil || len(got.Backups) != 5 || len(got.Issues) != 5 {
 			t.Fatalf("followed link: %+v %v", got, err)
 		}
 	}

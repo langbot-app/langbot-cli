@@ -4,6 +4,10 @@ import "github.com/langbot-app/langbot-cli/internal/i18n"
 
 // Labels apply only to human rendering. Protocol keys and resource names stay unchanged.
 var humanFieldLabels = map[string]string{
+	"source_version": i18n.Source("Source version"),
+	"backup_root":    i18n.Source("Backup root"), "manifest_payload_bytes": i18n.Source("Manifest-listed payload bytes"),
+	"metadata_status": i18n.Source("Metadata status"), "current_state_referenced": i18n.Source("Referenced by current upgrade state"),
+	"current_state": i18n.Source("Current upgrade state"), "data_present": i18n.Source("Data directory present"), "failed_data_present": i18n.Source("Failed-data directory present"),
 	"handling":                  i18n.Source("Handling"),
 	"policy_layer":              i18n.Source("Policy layer"),
 	"policy_item":               i18n.Source("Policy item"),

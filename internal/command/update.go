@@ -37,7 +37,7 @@ func newUpdateCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 }
 
 func passiveUpdateNotice(deps Dependencies, flags *globalFlags) {
-	if flags.commandPath == "status" {
+	if flags.commandPath == "status" || flags.commandPath == "upgrade.backups" {
 		return
 	}
 	file, ok := deps.Err.(*os.File)
