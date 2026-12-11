@@ -9,11 +9,12 @@ import (
 )
 
 type LocalInstance struct {
-	Name      string `json:"name"`
-	Dir       string `json:"dir"`
-	Port      int    `json:"port"`
-	Status    string `json:"status"`
-	Autostart *bool  `json:"autostart"`
+	Name       string `json:"name"`
+	Dir        string `json:"dir"`
+	Port       int    `json:"port"`
+	Status     string `json:"status"`
+	Autostart  *bool  `json:"autostart"`
+	MigratedTo string `json:"migrated_to,omitempty"`
 }
 
 func (s *Service) ListInstances(ctx context.Context, timeout string) (Result, error) {
@@ -37,6 +38,7 @@ func (s *Service) ListInstances(ctx context.Context, timeout string) (Result, er
 				item.Name = record.Name
 			}
 			item.Port = record.Port
+			item.MigratedTo = record.MigratedTo
 			if item.Port == 0 {
 				item.Port = endpointPort(record.Endpoint)
 			}

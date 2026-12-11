@@ -971,7 +971,7 @@ func resourceFields(key string) []string {
 	case "timeline":
 		return []string{"time", "stage", "record_source", "id", "status", "error"}
 	case "instances":
-		return []string{"name", "dir", "port", "status", "autostart"}
+		return []string{"name", "dir", "port", "status", "autostart", "migrated_to"}
 	case "deployments":
 		return []string{"deployment_id", "endpoint", "project", "binding", "dir"}
 	case "unconfigured_deployments":

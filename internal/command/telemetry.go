@@ -5,7 +5,7 @@ import "github.com/spf13/cobra"
 func lifecycleTelemetryCommand(root, selected *cobra.Command) string {
 	if selected.Parent() == root {
 		switch selected.Name() {
-		case "install", "upgrade", "uninstall", "start", "stop", "restart", "update":
+		case "install", "upgrade", "uninstall", "start", "stop", "restart", "update", "migrate":
 			return selected.Name()
 		}
 	}

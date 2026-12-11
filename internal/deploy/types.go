@@ -66,9 +66,11 @@ type Record struct {
 	InstallPorts            *InstallPorts `yaml:"install_ports,omitempty" json:"install_ports,omitempty"`
 	// NativeDebugPort is the Plugin Runtime debug port of a native instance.
 	// Zero means the Core default 5401.
-	NativeDebugPort int       `yaml:"native_debug_port,omitempty" json:"native_debug_port,omitempty"`
-	Asset           AssetInfo `yaml:"asset" json:"asset"`
-	UpdatedAt       time.Time `yaml:"updated_at" json:"updated_at"`
+	NativeDebugPort int        `yaml:"native_debug_port,omitempty" json:"native_debug_port,omitempty"`
+	Asset           AssetInfo  `yaml:"asset" json:"asset"`
+	UpdatedAt       time.Time  `yaml:"updated_at" json:"updated_at"`
+	MigratedTo      string     `yaml:"migrated_to,omitempty" json:"migrated_to,omitempty"`
+	MigratedAt      *time.Time `yaml:"migrated_at,omitempty" json:"migrated_at,omitempty"`
 }
 
 type AssetInfo struct {
