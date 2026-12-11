@@ -31,6 +31,11 @@ jobs:
         run: go test -v ./internal/deploy -run '^TestProbeNativePortRejectsListeningSockets$'
       - run: go test -race ./...
       - run: go build ./cmd/lbctl
+      - name: Verify uv proxy inheritance and desktop opt-out
+        if: runner.os != 'Linux'
+        run: |
+          python -m pip install uv==0.9.11
+          python scripts/test-system-proxy.py
       - name: Validate PowerShell installer
         if: runner.os == 'Windows'
         shell: pwsh

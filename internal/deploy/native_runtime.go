@@ -171,8 +171,12 @@ func NativePython(dir, version string) string {
 
 func NativeEnvironment(record Record) []string {
 	env := map[string]string{}
+	direct := systemProxyOff()
 	for _, item := range os.Environ() {
 		name, value, _ := strings.Cut(item, "=")
+		if direct && proxyVariable(name) {
+			continue
+		}
 		if runtime.GOOS == "windows" {
 			name = strings.ToUpper(name)
 		}

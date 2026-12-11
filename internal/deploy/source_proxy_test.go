@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/langbot-app/langbot-cli/internal/i18n"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,6 +70,31 @@ func TestPartialThroughputBeatsCompletedSample(t *testing.T) {
 	partial.err = io.ErrUnexpectedEOF
 	if partial.throughput() != 0 {
 		t.Fatal("broken transfer ranked as usable")
+	}
+}
+
+func TestDesktopProxyModes(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://desktop.test:7890")
+	t.Setenv("NO_PROXY", "localhost,127.0.0.1,::1")
+	t.Setenv("LBCTL_SYSTEM_PROXY", "")
+	explicit := detectSourceProxy(t.Context(), io.Discard)
+	if explicit.http != "http://desktop.test:7890" || explicit.bypass != "localhost,127.0.0.1,::1" {
+		t.Fatal("explicit proxy not retained")
+	}
+	t.Setenv("LBCTL_SYSTEM_PROXY", "off")
+	direct := detectSourceProxy(t.Context(), io.Discard)
+	if direct != (sourceProxy{bypass: "*"}) {
+		t.Fatal("off must override explicit settings")
+	}
+	core := NativeEnvironment(Record{})
+	for _, entry := range core {
+		name, _, _ := strings.Cut(entry, "=")
+		if proxyVariable(name) {
+			t.Fatal("Core inherited " + name)
+		}
+	}
+	if !strings.Contains(strings.Join(direct.childEnv(core), "\n"), "NO_PROXY=*") {
+		t.Fatal("missing uv bypass")
 	}
 }
 
@@ -158,4 +184,63 @@ func TestSourceProxyE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log(report.String())
+}
+
+func TestHostedSystemProxy(t *testing.T) {
+	endpoint := os.Getenv("LBCTL_TEST_PROXY")
+	if endpoint == "" {
+		t.Skip("requires system proxy fixture")
+	}
+	listener, err := net.Listen("tcp", endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); http.NotFound(w, r) })}
+	go server.Serve(listener)
+	defer server.Close()
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "UV_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "LBCTL_SYSTEM_PROXY"} {
+		t.Setenv(key, "")
+		t.Setenv(strings.ToLower(key), "")
+	}
+	t.Setenv("UV_HTTP_RETRIES", "0")
+	t.Setenv("UV_HTTP_TIMEOUT", "4")
+	t.Setenv("UV_NO_CONFIG", "1")
+	address := "http://lbctl-test.invalid/simple"
+	run := func(env []string, index string) {
+		command := exec.Command("uv", "--no-cache", "pip", "compile", "--python", os.Getenv("LBCTL_TEST_PYTHON"), "--index-url", index, "-")
+		command.Stdin = strings.NewReader("lbctl-test-missing\n")
+		command.Env = env
+		if output, err := command.CombinedOutput(); err == nil {
+			t.Fatalf("missing package resolved: %s", output)
+		} else {
+			t.Logf("uv: %s", output)
+		}
+	}
+	// The baseline distinguishes a genuine OS proxy from an unused fixture.
+	run(os.Environ(), address)
+	if hits.Load() == 0 {
+		t.Fatal("uv did not consult OS proxy")
+	}
+	config := detectSourceProxy(t.Context(), io.Discard)
+	if config.http != "http://"+endpoint {
+		t.Fatalf("system HTTP proxy not detected: %q", config.http)
+	}
+	before := hits.Load()
+	run(config.childEnv(NativeEnvironment(Record{})), address)
+	if hits.Load() == before {
+		t.Fatal("uv did not use resolved proxy")
+	}
+	t.Setenv("LBCTL_SYSTEM_PROXY", "off")
+	before = hits.Load()
+	config = detectSourceProxy(t.Context(), io.Discard)
+	env := config.childEnv(NativeEnvironment(Record{}))
+	run(env, address)
+	var directHits atomic.Int32
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { directHits.Add(1); http.NotFound(w, r) }))
+	defer direct.Close()
+	run(env, direct.URL)
+	if hits.Load() != before || directHits.Load() == 0 {
+		t.Fatalf("off: proxy requests=%d, direct requests=%d", hits.Load()-before, directHits.Load())
+	}
 }

@@ -101,6 +101,9 @@ func parseInternetSettings(text string) sourceProxy {
 }
 
 func detectSourceProxy(ctx context.Context, out io.Writer) sourceProxy {
+	if systemProxyOff() {
+		return sourceProxy{bypass: "*"}
+	}
 	env := func(key string) string {
 		if value := os.Getenv(key); value != "" {
 			return value
@@ -123,6 +126,16 @@ func detectSourceProxy(ctx context.Context, out io.Writer) sourceProxy {
 		return config
 	}
 	return system.available(ctx, config.bypass, out)
+}
+
+func systemProxyOff() bool { return strings.EqualFold(os.Getenv("LBCTL_SYSTEM_PROXY"), "off") }
+
+func proxyVariable(name string) bool {
+	switch strings.ToUpper(name) {
+	case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+		return true
+	}
+	return false
 }
 
 func (config sourceProxy) available(ctx context.Context, bypass string, out io.Writer) sourceProxy {
