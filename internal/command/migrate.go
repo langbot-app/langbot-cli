@@ -13,7 +13,7 @@ func newMigrateCommand(service *app.Service, deps Dependencies, flags *globalFla
 	cmd := &cobra.Command{Use: "migrate", Short: i18n.T("Migrate data to an installed native instance"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return emitCall(deps, flags, func() (app.Result, error) {
 			if !yes && !dry {
-				return app.Result{}, result.New("precondition", i18n.T("Migration stops both instances; explicitly pass --yes"))
+				return app.Result{Data: map[string]any{"failed_step": "migrate_preflight", "rolled_back": false}}, result.New("precondition", i18n.T("Migration stops both instances; explicitly pass --yes"))
 			}
 			return service.Migrate(cmd.Context(), from, to, dry)
 		})

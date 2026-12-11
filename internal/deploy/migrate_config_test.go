@@ -34,6 +34,20 @@ func TestMigrationPreservesPublicWebhook(t *testing.T) {
 	}
 }
 
+func TestMigrationComposePublishedPort(t *testing.T) {
+	for _, fields := range []string{"port: 5300, ", ""} {
+		config, err := ParseSystemConfig([]byte("api: {" + fields + "webhook_prefix: 'http://127.0.0.1:5300'}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := Record{Port: 38987, Endpoint: "http://127.0.0.1:38987"}
+		warning, err := SetMigrationAddress(config, Record{Driver: DriverDockerCompose, Port: 38989}, target)
+		if err != nil || warning != "" || config.Node("api.webhook_prefix").Value != target.Endpoint || config.Node("api.port").Value != "38987" {
+			t.Fatal(fields, warning, err)
+		}
+	}
+}
+
 func TestMigrationPersistence(t *testing.T) {
 	for _, tc := range []struct {
 		backend, target string

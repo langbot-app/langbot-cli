@@ -53,6 +53,8 @@ type EnvironmentCapabilities struct {
 }
 
 type EnvironmentRuntime struct {
+	MigratedTo   string               `json:"migrated_to,omitempty" yaml:"migrated_to,omitempty"`
+	MigratedAt   *time.Time           `json:"migrated_at,omitempty" yaml:"migrated_at,omitempty"`
 	Location     string               `json:"location" yaml:"location"`
 	HostPlatform string               `json:"host_platform,omitempty" yaml:"host_platform,omitempty"`
 	Driver       string               `json:"driver" yaml:"driver"`
@@ -401,6 +403,7 @@ func (s *Service) resolveRuntime(ctx context.Context, environment ActiveEnvironm
 	runtimeInfo.Driver = record.Driver
 	runtimeInfo.Binding = "verified"
 	runtimeInfo.DeploymentID = record.DeploymentID
+	runtimeInfo.MigratedTo, runtimeInfo.MigratedAt = record.MigratedTo, record.MigratedAt
 	runtimeInfo.Dir = diagnostics.Dir
 	if record.Driver != deploy.DriverDockerCompose && record.Driver != deploy.DriverNative {
 		runtimeInfo.Management = "unavailable"

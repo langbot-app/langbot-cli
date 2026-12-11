@@ -5,3 +5,5 @@ The command stops the instances, moves the target's original data to `backups/pr
 The native target retains its port. Local default webhook URLs follow the new port; public callback URLs are kept. Point any reverse proxy at the target before resuming traffic. Plugin `.venv` directories are not portable; the OSS runtime reconciles installed plugin requirements before launching workers. Dependency installation may need network access.
 
 To return traffic to the old instance, stop the target before starting the source. To also recover the target's pre-migration contents, keep it stopped, move its current `data` directory aside, then move `backup_dir/data` back into place.
+
+`rollback_command` also re-enables source autostart if it was enabled. After success, the source's `status` includes `runtime.migrated_to` and `runtime.migrated_at`. On failure, `data.failed_step` identifies the phase; `data.rolled_back` is true only when changes were reverted successfully. Preflight failures do not require rollback. The error message reports the cause and recovery outcome. Copying has no built-in time limit and can be cancelled independently of the stop and start deadlines.

@@ -10,13 +10,19 @@ import (
 )
 
 func SetMigrationAddress(config *SystemConfig, source, target Record) (string, error) {
+	configPort := strconv.Itoa(defaultPort)
+	if port := config.Node("api.port"); port != nil {
+		configPort = port.Value
+	}
 	if err := config.Set("api.port", strconv.Itoa(target.Port)); err != nil {
 		return "", err
 	}
 	prefix := config.Node("api.webhook_prefix")
 	if prefix != nil {
 		for _, host := range []string{"localhost", "127.0.0.1", "[::1]"} {
-			if strings.EqualFold(strings.TrimSuffix(prefix.Value, "/"), fmt.Sprintf("http://%s:%d", host, source.Port)) {
+			base := "http://" + host + ":"
+			address := strings.TrimSuffix(prefix.Value, "/")
+			if strings.EqualFold(address, base+strconv.Itoa(source.Port)) || strings.EqualFold(address, base+configPort) {
 				return "", config.Set("api.webhook_prefix", target.Endpoint)
 			}
 		}

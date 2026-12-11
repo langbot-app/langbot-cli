@@ -2,9 +2,12 @@ package app
 
 import (
 	"github.com/langbot-app/langbot-cli/internal/deploy"
+	"github.com/langbot-app/langbot-cli/internal/result"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +48,10 @@ func TestMigrationRestoresTargetOnPortConflict(t *testing.T) {
 	}
 	if response.Data == nil || response.Data.(map[string]any)["backup_dir"] == "" {
 		t.Fatal("did not reach startup", err)
+	}
+	data := response.Data.(map[string]any)
+	if data["failed_step"] != "migrate_start" || data["rolled_back"] != true || !strings.Contains(result.AsError(err).Message, strconv.Itoa(targetPort)) {
+		t.Fatalf("unexpected rollback report: %+v: %v", data, err)
 	}
 	for _, dir := range []string{source, target} {
 		marker, err := os.ReadFile(filepath.Join(dir, "data", "marker"))
