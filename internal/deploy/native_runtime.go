@@ -191,6 +191,12 @@ func NativeEnvironment(record Record) []string {
 	env["LANGBOT_DATA_ROOT"] = record.DataDir
 	env["LANGBOT_PLUGIN_PYPI_INDEX_URL"] = record.PyPIIndex
 	env["API__PORT"] = fmt.Sprint(record.Port)
+	// Core >= 4.11.5 launches its stdio Plugin Runtime on the port named by
+	// plugin.display_plugin_debug_url, which lets a second native instance
+	// leave 5401 to the first one.
+	if port := NativePluginDebugPort(record); port != DefaultPluginDebugPort {
+		env["PLUGIN__DISPLAY_PLUGIN_DEBUG_URL"] = fmt.Sprintf("ws://localhost:%d/plugin/debug/ws", port)
+	}
 	// Native deployments may themselves run inside a container (CI, devcontainers,
 	// NAS images) where /.dockerenv exists. Tell Core explicitly that this is not
 	// the Docker Compose layout so it launches its own Plugin Runtime and Box
@@ -222,11 +228,61 @@ type NativePortError struct {
 
 func (err *NativePortError) Error() string { return err.Message }
 
+const (
+	DefaultPluginDebugPort = 5401
+	nativeBoxRelayPort     = 5410
+	// First Core whose stdio Plugin Runtime follows display_plugin_debug_url.
+	nativeDebugPortMinCore = "v4.11.5"
+)
+
+// NativePluginDebugPort returns the Plugin Runtime debug port of a native record.
+func NativePluginDebugPort(record Record) int {
+	if record.NativeDebugPort > 0 {
+		return record.NativeDebugPort
+	}
+	return DefaultPluginDebugPort
+}
+
+// ValidateNativeDebugPort rejects a custom debug port on Core that cannot use it.
+func ValidateNativeDebugPort(record Record) error {
+	port := NativePluginDebugPort(record)
+	if port == DefaultPluginDebugPort {
+		return nil
+	}
+	if port < 1 || port > 65535 {
+		return errors.New(i18n.T("Host ports must be 1-65535; plugin-debug-port accepts 0 to disable publishing"))
+	}
+	if order, err := CompareReleaseVersions(record.CoreVersion, nativeDebugPortMinCore); err == nil && order < 0 {
+		return fmt.Errorf(i18n.T("native --plugin-debug-port requires Core %s or later"), nativeDebugPortMinCore)
+	}
+	return nil
+}
+
+// nativeSharesBoxRelay reports whether the instance opted into running next
+// to another native instance. Core binds the Box relay on 5410 without a way
+// to move it in stdio mode; when 5410 is taken it keeps running and only
+// stdio MCP servers inside Box lose their relay, so a busy 5410 is a warning
+// instead of a hard failure for such instances.
+func nativeSharesBoxRelay(record Record) bool {
+	return NativePluginDebugPort(record) != DefaultPluginDebugPort
+}
+
+// NativeBoxRelayWarning describes a busy Box relay port that CheckNativePorts tolerated.
+func NativeBoxRelayWarning(record Record) string {
+	if !nativeSharesBoxRelay(record) {
+		return ""
+	}
+	if err := probeNativePort(nativeBoxRelayPort); err != nil {
+		return fmt.Sprintf(i18n.T("Box port %d is in use by another service; this instance runs without it and stdio MCP servers in Box are unavailable"), nativeBoxRelayPort)
+	}
+	return ""
+}
+
 func CheckNativePorts(record Record) error {
 	ports := []struct {
 		name string
 		port int
-	}{{"HTTP", record.Port}, {i18n.T("Plugin Runtime debug"), 5401}, {"Box", 5410}}
+	}{{"HTTP", record.Port}, {i18n.T("Plugin Runtime debug"), NativePluginDebugPort(record)}, {"Box", nativeBoxRelayPort}}
 	seen := map[int]string{}
 	for _, item := range ports {
 		if item.port != 0 {
@@ -236,9 +292,14 @@ func CheckNativePorts(record Record) error {
 			seen[item.port] = item.name
 		}
 		if err := probeNativePort(item.port); err != nil {
+			if item.port == nativeBoxRelayPort && nativeSharesBoxRelay(record) {
+				continue
+			}
 			advice := i18n.T("Stop the conflicting service, or change the HTTP port with --port")
-			if item.port == 5401 || item.port == 5410 {
+			if item.port == DefaultPluginDebugPort || item.port == nativeBoxRelayPort {
 				advice = i18n.T("Core 4.11.x native deployments require exclusive ports 5401 and 5410; stop conflicting services or use Docker for multiple instances")
+			} else if item.port == NativePluginDebugPort(record) {
+				advice = i18n.T("Stop the conflicting service, or choose another --plugin-debug-port")
 			}
 			return &NativePortError{Port: item.port, Message: fmt.Sprintf(i18n.T("%s port %d is unavailable: %v; %s"), item.name, item.port, err, advice)}
 		}
