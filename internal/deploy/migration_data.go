@@ -32,7 +32,7 @@ func MigrationData(ctx context.Context, source, destination string) (MigrationSi
 		portable := filepath.ToSlash(rel)
 		if entry.IsDir() {
 			parts := strings.Split(portable, "/")
-			if portable == "cache" || entry.Name() == "__pycache__" || entry.Name() == ".cache" || (len(parts) == 3 && parts[0] == "plugins" && parts[2] == ".venv") {
+			if portable == "cache" || portable == "plugin-runtime/environments" || entry.Name() == "__pycache__" || entry.Name() == ".cache" || (len(parts) == 3 && parts[0] == "plugins" && parts[2] == ".venv") {
 				skipped = append(skipped, portable)
 				return filepath.SkipDir
 			}

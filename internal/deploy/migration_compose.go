@@ -94,7 +94,7 @@ for root, dirs, names in os.walk(src,onerror=fail):
     rel=Path(root).relative_to(src)
     for name in list(dirs):
         item=rel/name
-        if item.as_posix()=='cache' or name in ('__pycache__','.cache') or (len(item.parts)==3 and item.parts[0]=='plugins' and name=='.venv'):
+        if item.as_posix() in ('cache','plugin-runtime/environments') or name in ('__pycache__','.cache') or (len(item.parts)==3 and item.parts[0]=='plugins' and name=='.venv'):
             dirs.remove(name); skipped.append(item.as_posix()); continue
         if (src/item).is_symlink(): raise ValueError('unsupported data symlink: '+str(item))
         if copy:

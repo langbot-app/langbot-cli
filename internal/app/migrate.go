@@ -95,7 +95,12 @@ func (service *Service) migrateLocal(ctx context.Context, sourceDir, targetDir s
 	if !compose && source.Driver != deploy.DriverNative {
 		return Result{}, result.New("precondition", "unsupported source driver")
 	}
-	if target.DataDir != filepath.Join(targetDir, "data") || (!compose && source.DataDir != filepath.Join(sourceDir, "data")) {
+	nativeDataLayout := func(dir, data string) bool {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(data))
+		info, statErr := os.Lstat(data)
+		return err == nil && statErr == nil && info.IsDir() && filepath.Base(data) == "data" && parent == dir
+	}
+	if !nativeDataLayout(targetDir, target.DataDir) || (!compose && !nativeDataLayout(sourceDir, source.DataDir)) {
 		return Result{}, result.New("precondition", "unexpected native data layout")
 	}
 	for _, pair := range [][2]string{{sourceDir, targetDir}, {targetDir, sourceDir}} {
