@@ -2,6 +2,9 @@ package i18n
 
 func init() {
 	for key, value := range map[string]string{
+		"via proxy %s": "经代理 %s",
+		"direct":       "直连",
+		"System proxy %s unreachable; using direct connection where no proxy is available": "系统代理 %s 不可达；没有可用代理时将直连",
 		"Target wheel missing":                                    "没有目标版本的 wheel",
 		"Selected PyPI index: %s":                                 "已选择 PyPI 源：%s",
 		"%s source probes: %d ms":                                 "%s 源测速：%d 毫秒",

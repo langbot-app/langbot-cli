@@ -57,15 +57,16 @@ func probeSources(ctx context.Context, budget time.Duration, sources []string, p
 	group.Wait()
 	sort.SliceStable(results, func(left, right int) bool {
 		a, b := results[left], results[right]
-		if a.rank != b.rank {
-			return a.rank < b.rank
-		}
-		if a.rank == listedOnly && a.bytes != b.bytes {
-			return a.bytes > b.bytes
-		}
-		return a.elapsed < b.elapsed
+		return a.throughput() > b.throughput()
 	})
 	return results
+}
+
+func (probe sourceProbe) throughput() float64 {
+	if probe.rank == unavailable || (probe.err != nil && !errors.Is(probe.err, context.DeadlineExceeded)) || probe.elapsed <= 0 {
+		return 0
+	}
+	return float64(probe.bytes) / probe.elapsed.Seconds()
 }
 
 func sampleAsset(ctx context.Context, client *http.Client, address string) sourceProbe {
@@ -164,6 +165,10 @@ func wheelAddress(ctx context.Context, client *http.Client, index, version strin
 }
 
 func SelectPackageIndex(ctx context.Context, client *http.Client, record *Record, version string, out io.Writer) []string {
+	return selectPackageIndex(ctx, client, nil, record, version, out)
+}
+
+func selectPackageIndex(ctx context.Context, client *http.Client, proxy *sourceProxy, record *Record, version string, out io.Writer) []string {
 	if record.PyPIIndexSource == "" {
 		record.PyPIIndexSource = "auto"
 		if record.PyPIIndex != "" && record.PyPIIndex != packageIndexes[0] && record.PyPIIndex != packageIndexes[1] {
@@ -177,11 +182,14 @@ func SelectPackageIndex(ctx context.Context, client *http.Client, record *Record
 		record.PyPIIndex, record.PyPIIndexSource = index, "explicit"
 		return []string{index}
 	}
-	if client == nil {
-		client = http.DefaultClient
+	if proxy == nil {
+		config := detectSourceProxy(ctx, out)
+		proxy = &config
 	}
+	client = proxy.client(client)
+	defer client.CloseIdleConnections()
 	started := time.Now()
-	probes := probeSources(ctx, 4*time.Second, packageIndexes, func(ctx context.Context, index string) sourceProbe {
+	probes := probeSources(ctx, 8*time.Second, packageIndexes, func(ctx context.Context, index string) sourceProbe {
 		asset, err := wheelAddress(ctx, client, index, version)
 		if err != nil {
 			return sourceProbe{rank: unavailable, err: err}
@@ -191,12 +199,12 @@ func SelectPackageIndex(ctx context.Context, client *http.Client, record *Record
 	var indexes []string
 	var report strings.Builder
 	for _, probe := range probes {
-		fmt.Fprintf(&report, "PyPI %s: %d ms, %d B", probe.source, probe.elapsed.Milliseconds(), probe.bytes)
+		fmt.Fprintf(&report, "PyPI %s %s: %d ms, %d B", probe.source, sourceRoute(client, probe.source), probe.elapsed.Milliseconds(), probe.bytes)
 		if probe.err != nil {
 			fmt.Fprintf(&report, " (%v)", probe.err)
 		}
 		fmt.Fprintln(&report)
-		if probe.rank < unavailable && len(indexes) < 3 {
+		if probe.throughput() > 0 && len(indexes) < 3 {
 			indexes = append(indexes, probe.source)
 		}
 	}
@@ -218,7 +226,8 @@ func rankedAssets(ctx context.Context, client *http.Client, addresses []string, 
 	})
 	var ordered []string
 	for _, result := range results {
-		if result.rank == sampled || (result.rank == listedOnly && result.bytes > 0) {
+		fmt.Fprintf(out, "%s %s %s: %d ms, %d B\n", kind, result.source, sourceRoute(client, result.source), result.elapsed.Milliseconds(), result.bytes)
+		if result.throughput() > 0 {
 			ordered = append(ordered, result.source)
 		}
 	}
