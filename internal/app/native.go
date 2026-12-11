@@ -89,6 +89,12 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 	record := deploy.Record{Driver: deploy.DriverNative, DeploymentID: id, Name: options.Name, CoreVersion: version, Port: options.Port,
 		DataDir: filepath.Join(dir, "data"), Endpoint: fmt.Sprintf("http://127.0.0.1:%d", options.Port), ToolsDir: filepath.Join(home, "tools"),
 		Region: region, PyPIIndex: options.PyPIIndex, PythonMirror: options.PythonMirror, Extras: options.Extras, ServiceManager: deploy.SelectNativeManager(ctx)}
+	if options.PluginDebugPort != nil && *options.PluginDebugPort != deploy.DefaultPluginDebugPort {
+		record.NativeDebugPort = *options.PluginDebugPort
+	}
+	if err := deploy.ValidateNativeDebugPort(record); err != nil {
+		return Result{}, result.New("input", err.Error())
+	}
 	deploy.SetInstallDefaults(&record)
 	s.deploymentContext(ctx, record, dir)
 	telemetry.SetEnvironment(ctx, record.Driver, record.ServiceManager, record.Region, record.CoreVersion)
@@ -100,7 +106,8 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 		}
 	}
 	if existing, err := (deploy.Store{Dir: dir}).Read(); err == nil {
-		if existing.Driver != deploy.DriverNative || existing.CoreVersion != record.CoreVersion || existing.Port != record.Port {
+		if existing.Driver != deploy.DriverNative || existing.CoreVersion != record.CoreVersion || existing.Port != record.Port ||
+			deploy.NativePluginDebugPort(existing) != deploy.NativePluginDebugPort(record) {
 			data := map[string]any{"action": "install", "step": "validate_target", "preflight": true}
 			if existing.Driver == deploy.DriverNative {
 				nativeInstallRecovery(data, dir, existing, false)
@@ -153,6 +160,9 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 			return Result{Data: data}, result.New("precondition", err.Error())
 		}
 		data["checks"] = append(data["checks"].([]deploy.Check), deploy.Check{Name: "ports", Status: "ok", Reason: i18n.T("Native deployment ports are available")})
+		if warning := deploy.NativeBoxRelayWarning(record); warning != "" {
+			data["checks"] = append(data["checks"].([]deploy.Check), deploy.Check{Name: "box_port", Status: "warn", Reason: warning})
+		}
 	}
 	if options.DryRun {
 		data["dry_run"] = true

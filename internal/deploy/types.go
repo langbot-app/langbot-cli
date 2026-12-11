@@ -64,8 +64,11 @@ type Record struct {
 	Endpoint                string        `yaml:"endpoint" json:"endpoint"`
 	Port                    int           `yaml:"port" json:"port"`
 	InstallPorts            *InstallPorts `yaml:"install_ports,omitempty" json:"install_ports,omitempty"`
-	Asset                   AssetInfo     `yaml:"asset" json:"asset"`
-	UpdatedAt               time.Time     `yaml:"updated_at" json:"updated_at"`
+	// NativeDebugPort is the Plugin Runtime debug port of a native instance.
+	// Zero means the Core default 5401.
+	NativeDebugPort int       `yaml:"native_debug_port,omitempty" json:"native_debug_port,omitempty"`
+	Asset           AssetInfo `yaml:"asset" json:"asset"`
+	UpdatedAt       time.Time `yaml:"updated_at" json:"updated_at"`
 }
 
 type AssetInfo struct {
