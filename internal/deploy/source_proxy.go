@@ -221,6 +221,9 @@ func (config sourceProxy) bypassesHost(host string) bool {
 }
 
 func (config sourceProxy) childEnv(env []string, targets ...string) []string {
+	if config.bypass == "*" {
+		config.bypass = "*,0.0.0.0/0,::/0"
+	}
 	for _, target := range targets {
 		address, err := url.Parse(target)
 		if err == nil && address.Host != "" && config.bypassesHost(address.Hostname()) {
