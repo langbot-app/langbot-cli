@@ -208,6 +208,7 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"stop":              {Mutating: true},
 	"restart":           {Mutating: true},
 	"upgrade":           {Mutating: true, Destructive: true, RequiresYes: true, SupportsDryRun: true},
+	"migrate":           {Mutating: true, Destructive: true, RequiresYes: true, SupportsDryRun: true},
 	"update":            {Mutating: true},
 	"uninstall":         {Mutating: true, Destructive: true, RequiresYes: true},
 	"logs": {ConditionalOutputs: []schemaConditionalOutput{

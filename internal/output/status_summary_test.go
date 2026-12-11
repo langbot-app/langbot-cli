@@ -72,6 +72,15 @@ func TestStatusMachineFormatsKeepFullIdentityPathsAndCapabilityStates(t *testing
 	}
 }
 
+func TestStatusShowsMigrationDestination(t *testing.T) {
+	fixture := statusSummaryFixture()
+	fixture["data"].(map[string]any)["runtime"].(map[string]any)["migrated_to"] = "/instances/desktop"
+	var out bytes.Buffer
+	if err := RenderCommand(&out, fixture, FormatDefault, "status"); err != nil || !strings.Contains(out.String(), "已迁移到：/instances/desktop") {
+		t.Fatal(out.String(), err)
+	}
+}
+
 func TestStatusSummaryRetainsIdentityMismatchAndRecoveryWarnings(t *testing.T) {
 	value := statusSummaryFixture()
 	data := value["data"].(map[string]any)

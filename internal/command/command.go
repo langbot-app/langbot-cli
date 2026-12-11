@@ -249,6 +249,7 @@ func newRoot(deps Dependencies, flags *globalFlags, service *app.Service) *cobra
 	root.AddCommand(newLifecycleCommand(service, deps, flags, "stop"))
 	root.AddCommand(newLifecycleCommand(service, deps, flags, "restart"))
 	root.AddCommand(newUpgradeCommand(service, deps, flags))
+	root.AddCommand(newMigrateCommand(service, deps, flags))
 	root.AddCommand(newUninstallCommand(service, deps, flags))
 	root.AddCommand(newLocalLogsCommand(service, deps, flags))
 	root.AddCommand(newVersionCommand(service, deps, flags))

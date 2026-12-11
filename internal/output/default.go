@@ -729,6 +729,9 @@ func renderActiveEnvironment(w io.Writer, environment map[string]any) error {
 		return err
 	}
 	runtimeInfo, _ := environment["runtime"].(map[string]any)
+	if err := line(i18n.T("Migrated to"), runtimeInfo["migrated_to"]); err != nil {
+		return err
+	}
 	if err := line(i18n.T("Directory"), runtimeInfo["dir"]); err != nil {
 		return err
 	}
@@ -971,7 +974,7 @@ func resourceFields(key string) []string {
 	case "timeline":
 		return []string{"time", "stage", "record_source", "id", "status", "error"}
 	case "instances":
-		return []string{"name", "dir", "port", "status", "autostart"}
+		return []string{"name", "dir", "port", "status", "autostart", "migrated_to"}
 	case "deployments":
 		return []string{"deployment_id", "endpoint", "project", "binding", "dir"}
 	case "unconfigured_deployments":
