@@ -53,6 +53,10 @@ var (
 )
 
 func EnsureUV(ctx context.Context, tools string, out io.Writer) (string, error) {
+	return ensureUV(ctx, tools, out, detectSourceProxy(ctx, out))
+}
+
+func ensureUV(ctx context.Context, tools string, out io.Writer, proxy sourceProxy) (string, error) {
 	asset, ok := UVAssets[CurrentPlatform()]
 	if !ok {
 		return "", fmt.Errorf(i18n.T("unsupported platform %s"), CurrentPlatform())
@@ -81,7 +85,8 @@ func EnsureUV(ctx context.Context, tools string, out io.Writer) (string, error) 
 	// A whole-request deadline cut off slow but steady links (CN users on the
 	// mirror took >3 minutes for the ~20 MB archive); only give up on a stall,
 	// with a generous cap per source.
-	client := &http.Client{Timeout: uvDownloadMaxDuration}
+	client := proxy.client(&http.Client{Timeout: uvDownloadMaxDuration})
+	defer client.CloseIdleConnections()
 	var archive []byte
 	addresses := []string{
 		uvGitHubBase + "/" + UVVersion + "/" + asset.Name,
@@ -166,8 +171,12 @@ func NativePython(dir, version string) string {
 
 func NativeEnvironment(record Record) []string {
 	env := map[string]string{}
+	direct := systemProxyOff()
 	for _, item := range os.Environ() {
 		name, value, _ := strings.Cut(item, "=")
+		if direct && proxyVariable(name) {
+			continue
+		}
 		if runtime.GOOS == "windows" {
 			name = strings.ToUpper(name)
 		}
@@ -340,7 +349,8 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 		}
 	}
 	telemetry.SetStep(ctx, "download_uv")
-	uv, err := EnsureUV(ctx, record.ToolsDir, out)
+	proxy := detectSourceProxy(ctx, out)
+	uv, err := ensureUV(ctx, record.ToolsDir, out, proxy)
 	if err != nil {
 		return err
 	}
@@ -352,7 +362,7 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 			telemetry.RecordSource(ctx, arg)
 		}
 		command := exec.CommandContext(ctx, uv, args...)
-		command.Env = NativeEnvironment(runtimeRecord)
+		command.Env = proxy.childEnv(NativeEnvironment(runtimeRecord), append([]string{runtimeRecord.PythonMirror}, args...)...)
 		// uv reads [tool.uv] from the nearest pyproject.toml/uv.toml above its
 		// working directory. Run it from the tools directory so a project the
 		// user happens to be in cannot constrain LangBot's dependencies, while
@@ -376,7 +386,9 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 	pythonSources := []string{pythonSource}
 	if pythonSource == "" {
 		const asset = "/20251120/cpython-3.12.12%2B20251120-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-		pythonSources = rankedAssets(ctx, http.DefaultClient, []string{pythonGitHub + asset, pythonMirror + asset}, "Python", out)
+		client := proxy.client(nil)
+		defer client.CloseIdleConnections()
+		pythonSources = rankedAssets(ctx, client, []string{pythonGitHub + asset, pythonMirror + asset}, "Python", out)
 		for index, address := range pythonSources {
 			pythonSources[index] = strings.TrimSuffix(address, asset)
 		}
@@ -401,7 +413,7 @@ func PrepareNative(ctx context.Context, dir string, record *Record, out io.Write
 		packageName += "[" + strings.Join(record.Extras, ",") + "]"
 	}
 	packageName += "==" + strings.TrimPrefix(record.CoreVersion, "v")
-	indexes := SelectPackageIndex(ctx, nil, record, record.CoreVersion, out)
+	indexes := selectPackageIndex(ctx, nil, &proxy, record, record.CoreVersion, out)
 	var primaryErr error
 	missingWheelIndex := ""
 	// Packages whose newest release had to be built from source and failed

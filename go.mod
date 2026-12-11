@@ -12,4 +12,7 @@ require (
 	golang.org/x/term v0.46.0
 )
 
-require github.com/inconshreveable/mousetrap v1.1.0 // indirect
+require (
+	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+	golang.org/x/text v0.37.0 // indirect
+)
