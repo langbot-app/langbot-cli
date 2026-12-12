@@ -32,6 +32,34 @@ func TestCompactSchemaAndExamplesStayOffline(t *testing.T) {
 	}
 }
 
+func TestMigrateLocalTargetContract(t *testing.T) {
+	got := executeSchemaForTest(t, "schema", "--command", "migrate")
+	var envelope schemaEnvelope
+	if err := json.Unmarshal([]byte(got.output), &envelope); err != nil || len(envelope.Data.Commands) != 1 {
+		t.Fatalf("migration schema: %d %s", got.code, got.output)
+	}
+	flags := envelope.Data.Commands[0].Flags
+	for _, name := range []string{"from", "to"} {
+		if !hasFlag(flags, name, "local", true) {
+			t.Errorf("schema does not require --%s", name)
+		}
+	}
+	for _, selector := range [][]string{{"--context", "remote"}, {"--endpoint", "https://remote.invalid"}, {"--api-key-stdin"}, {"--as-member"}} {
+		if !isRejected(flags, strings.TrimPrefix(selector[0], "--")) {
+			t.Errorf("schema accepts %s", selector[0])
+		}
+		for _, action := range []string{"--yes", "--dry-run"} {
+			var out bytes.Buffer
+			dir := t.TempDir()
+			args := append([]string{"migrate", "-o", "json", "--from", filepath.Join(dir, "source"), "--to", filepath.Join(dir, "target"), action}, selector...)
+			code := Execute(t.Context(), args, Dependencies{In: &panicReader{}, Out: &out, Err: io.Discard, LookupEnv: environmentLookup, Transport: panicRoundTripper{}})
+			if code != 2 || !strings.Contains(out.String(), `"failed_step": "migrate_preflight"`) || !strings.Contains(out.String(), "--from") {
+				t.Fatalf("%s %s: exit %d, %s", action, selector[0], code, &out)
+			}
+		}
+	}
+}
+
 func TestSandboxConfigurationSchemaIsOfflineAndSeparatesCheckFromTest(t *testing.T) {
 	result := executeSchemaForTest(t, "schema", "--command", "sandbox.config")
 	var envelope schemaEnvelope

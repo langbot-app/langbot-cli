@@ -139,6 +139,8 @@ type schemaFlag struct {
 
 var placeholderPattern = regexp.MustCompile(`(<[^>]+>|\[[^]]+\])`)
 
+var migrateLocalFlag = schemaFlagApplicability{Status: "rejected", Reason: i18n.Source(migrateLocalTargets)}
+
 var schemaMetaByName = map[string]schemaCommandMeta{
 	"list": {FlagApplicability: map[string]schemaFlagApplicability{
 		"context":       {Status: "rejected", Reason: "list reads local instances"},
@@ -212,9 +214,13 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"stop":              {Mutating: true},
 	"restart":           {Mutating: true},
 	"upgrade":           {Mutating: true, Destructive: true, RequiresYes: true, SupportsDryRun: true},
-	"migrate":           {Mutating: true, Destructive: true, RequiresYes: true, SupportsDryRun: true},
-	"update":            {Mutating: true},
-	"uninstall":         {Mutating: true, Destructive: true, RequiresYes: true},
+	"migrate": {Mutating: true, Destructive: true, RequiresYes: true, SupportsDryRun: true,
+		RequiredFlags: map[string]bool{"from": true, "to": true},
+		FlagApplicability: map[string]schemaFlagApplicability{
+			"context": migrateLocalFlag, "endpoint": migrateLocalFlag, "api-key-stdin": migrateLocalFlag, "as-member": migrateLocalFlag,
+		}},
+	"update":    {Mutating: true},
+	"uninstall": {Mutating: true, Destructive: true, RequiresYes: true},
 	"logs": {ConditionalOutputs: []schemaConditionalOutput{
 		{When: flagEquals("follow", true), Format: "default", Encoding: "text-lines"},
 		{When: flagEquals("follow", true), Format: "json", Encoding: "json-lines"},
