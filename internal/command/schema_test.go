@@ -60,6 +60,17 @@ func TestMigrateLocalTargetContract(t *testing.T) {
 	}
 }
 
+func TestMigrateRejectsInvalidTimeoutBeforeReadingInstances(t *testing.T) {
+	for _, timeout := range []string{"", "oops", "0s", "-1s"} {
+		var out bytes.Buffer
+		args := []string{"migrate", "-o", "json", "--from", filepath.Join(t.TempDir(), "missing"), "--to", "unused", "--dry-run", "--timeout=" + timeout}
+		code := Execute(t.Context(), args, Dependencies{In: &panicReader{}, Out: &out, Err: io.Discard, LookupEnv: environmentLookup, Transport: panicRoundTripper{}})
+		if code != 2 || !strings.Contains(out.String(), `"failed_step": "migrate_preflight"`) {
+			t.Errorf("--timeout=%q: exit %d, %s", timeout, code, &out)
+		}
+	}
+}
+
 func TestSandboxConfigurationSchemaIsOfflineAndSeparatesCheckFromTest(t *testing.T) {
 	result := executeSchemaForTest(t, "schema", "--command", "sandbox.config")
 	var envelope schemaEnvelope

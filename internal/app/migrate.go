@@ -33,7 +33,7 @@ func (service *Service) migrationDir(value string) (string, error) {
 	return filepath.EvalSymlinks(dir)
 }
 
-func (service *Service) Migrate(ctx context.Context, from, to string, dry bool) (response Result, failure error) {
+func (service *Service) Migrate(ctx context.Context, from, to string, dry bool, timeoutValue string, timeoutSet bool) (response Result, failure error) {
 	defer func() {
 		if failure != nil && response.Data == nil {
 			response.Data = map[string]any{"failed_step": "migrate_preflight", "rolled_back": false}
@@ -41,6 +41,15 @@ func (service *Service) Migrate(ctx context.Context, from, to string, dry bool) 
 			failure = result.New(cause.Kind, "migrate_preflight: "+cause.Message)
 		}
 	}()
+	if timeoutSet {
+		timeout, err := operationTimeout(timeoutValue, true, 0)
+		if err != nil {
+			return Result{}, err
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	sourceDir, err := service.migrationDir(from)
 	if err != nil {
 		return Result{}, err
@@ -195,6 +204,9 @@ func (service *Service) migrateLocal(ctx context.Context, sourceDir, targetDir s
 		}
 	}
 	targetRunning := deploy.NativeRunning(targetDir)
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	data := map[string]any{"source": map[string]any{"dir": sourceDir, "name": source.Name, "driver": source.Driver, "core_version": source.CoreVersion, "was_running": sourceRunning}, "target": map[string]any{"dir": targetDir, "name": target.Name, "core_version": target.CoreVersion}, "copied": size, "skipped": skipped, "warnings": warnings, "source_stopped": false, "source_autostart_disabled": false, "backup_dir": "", "rollback_command": "lbctl stop --dir " + nativeShellQuote(targetDir) + " && lbctl start --dir " + nativeShellQuote(sourceDir)}
 	response = Result{Data: data}
 	if startup.Enabled {

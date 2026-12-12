@@ -20,7 +20,7 @@ func newMigrateCommand(service *app.Service, deps Dependencies, flags *globalFla
 			if !yes && !dry {
 				return app.Result{Data: map[string]any{"failed_step": "migrate_preflight", "rolled_back": false}}, result.New("precondition", i18n.T("Migration stops both instances; explicitly pass --yes"))
 			}
-			return service.Migrate(cmd.Context(), from, to, dry)
+			return service.Migrate(cmd.Context(), from, to, dry, flags.timeout, flags.timeoutSet)
 		})
 	}}
 	cmd.Flags().StringVar(&from, "from", "", i18n.T("Local source instance name or directory"))
