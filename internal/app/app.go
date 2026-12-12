@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"math/big"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/langbot-app/langbot-cli/internal/api"
 	"github.com/langbot-app/langbot-cli/internal/config"
@@ -1239,8 +1241,21 @@ func pluginConfigValue(value any) (map[string]any, bool) {
 	return config, ok
 }
 
-var pluginInteger = regexp.MustCompile(`^[+-]?[0-9]+(\.0+)?$`)
+var pluginInteger = regexp.MustCompile(`^[+-]?\p{Nd}+(\.0+)?$`)
 var pluginFloat = regexp.MustCompile(`^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+
+// Python's decimal grammar accepts Unicode digits. Decimal digit sets are
+// contiguous runs of 0..9, including adjacent mathematical digit sets.
+func pluginDecimalDigit(r rune) rune {
+	if r < 128 || !unicode.IsDigit(r) {
+		return r
+	}
+	start := r
+	for unicode.IsDigit(start - 1) {
+		start--
+	}
+	return '0' + (r-start)%10
+}
 
 // Core coerces only top-level scalars declared by the plugin. Keep the original
 // comparison for older servers, nested values and masked secrets.
@@ -1277,25 +1292,35 @@ func pluginScalarMatches(kind string, value, got any) bool {
 	}
 	switch kind {
 	case "int", "integer":
+		if _, quoted := value.(string); !quoted && strings.ContainsAny(text, ".eE") {
+			// JSON numbers such as 3e2 arrive at Core as floats. The same text
+			// in a quoted integer field is intentionally not converted.
+			f, err := strconv.ParseFloat(text, 64)
+			return err == nil && math.Trunc(f) == f && strconv.FormatFloat(f, 'f', 0, 64) == n.String()
+		}
 		if !pluginInteger.MatchString(text) {
 			return false
 		}
 		// Compare integer digits exactly, including IDs beyond float64 precision.
 		whole, _, _ := strings.Cut(text, ".")
-		digits := strings.TrimLeft(whole, "+-0")
+		digits := strings.TrimLeft(strings.Map(pluginDecimalDigit, whole), "+-0")
 		if digits == "" {
 			return n == "0"
 		}
-		if whole[0] == '-' {
+		if text[0] == '-' {
 			digits = "-" + digits
 		}
 		return digits == n.String()
 	case "float", "number":
+		text = strings.Map(pluginDecimalDigit, text)
 		if !pluginFloat.MatchString(text) {
 			return false
 		}
 		want, err := strconv.ParseFloat(text, 64)
 		actual, readErr := n.Float64()
+		if !strings.ContainsAny(n.String(), ".eE") && strconv.FormatFloat(actual, 'f', 0, 64) != n.String() {
+			return false
+		}
 		return err == nil && readErr == nil && actual == want
 	}
 	return false
@@ -1459,6 +1484,7 @@ func (s *Service) PluginConfigUpdate(ctx context.Context, author, name string, b
 	defer cancel()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	var lastCheck error
 	for {
 		config, err := client.PluginConfig(readbackCtx, target, author, name)
 		if err == nil {
@@ -1468,15 +1494,17 @@ func (s *Service) PluginConfigUpdate(ctx context.Context, author, name string, b
 				data["config"] = actual
 				return Result{Data: data, Meta: preflight.Meta()}, nil
 			}
-		} else if result.AsError(err).HTTPStatus != http.StatusNotFound {
+			lastCheck = verificationError(i18n.T("Plugin configuration differs after update"))
+		} else if failure := result.AsError(err); failure.HTTPStatus == http.StatusNotFound {
+			lastCheck = readbackError(err)
+		} else if lastCheck == nil || failure.HTTPStatus != 0 || ctx.Err() != nil || readbackCtx.Err() != context.DeadlineExceeded {
 			return Result{Data: data, Meta: preflight.Meta()}, readbackError(err)
 		}
+		// The final poll can race our own timer. Keep the last completed
+		// readback instead of turning a known mismatch into a network error.
 		select {
 		case <-readbackCtx.Done():
-			if err != nil {
-				return Result{Data: data, Meta: preflight.Meta()}, readbackError(err)
-			}
-			return Result{Data: data, Meta: preflight.Meta()}, verificationError(i18n.T("Plugin configuration differs after update"))
+			return Result{Data: data, Meta: preflight.Meta()}, lastCheck
 		case <-ticker.C:
 		}
 	}
