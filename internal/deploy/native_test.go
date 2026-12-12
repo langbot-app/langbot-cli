@@ -440,6 +440,75 @@ func TestNativeLogRetainedTail(t *testing.T) {
 	}
 }
 
+func TestNativeLogFollowRetainedRotations(t *testing.T) {
+	for _, tc := range []struct {
+		name, unread, want string
+		successors         []string
+	}{
+		{"empty replacement", " finished\npart", " finished\npart", []string{""}},
+		{"new data", "tail\n", "tail\nnew\n", []string{"new\n"}},
+		{"multiple rotations within one line", "cret", "cret crosses files\n", []string{" crosses ", "", "files\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "logs", "langbot.log")
+			if err := os.WriteFile(path, []byte("se"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			reader, writer := io.Pipe()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				writer.CloseWithError(NativeLogs(ctx, dir, writer, 1, true))
+			}()
+			t.Cleanup(func() { cancel(); reader.Close(); <-done })
+			expect := func(want string) {
+				t.Helper()
+				b := make([]byte, len(want))
+				if _, err := io.ReadFull(reader, b); err != nil || string(b) != want {
+					t.Fatalf("got %q, want %q, err %v", b, want, err)
+				}
+			}
+			// Block the initial snapshot in the pipe while the writer appends
+			// unseen bytes and rotates up to three times before the next poll.
+			expect("s")
+			appendToLog := func(s string) {
+				t.Helper()
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.WriteString(s)
+				f.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			appendToLog(tc.unread)
+			for i, data := range tc.successors {
+				for j := i; j > 0; j-- {
+					if err := os.Rename(fmt.Sprintf("%s.%d", path, j), fmt.Sprintf("%s.%d", path, j+1)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Rename(path, path+".1"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expect("e" + tc.want)
+			appendToLog(" remainder\n")
+			expect(" remainder\n")
+		})
+	}
+}
+
 func TestNativeLogArchivesSkipAliases(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {

@@ -478,19 +478,15 @@ func nativeLogTailStart(ctx context.Context, file *os.File, size int64, tail int
 	return 0, tail, nil
 }
 
-// Keep the selected file handles open until the snapshot has been emitted: a
-// rotation can change the archive names between counting and reading the lines.
-func writeNativeLogTail(ctx context.Context, path string, out io.Writer, tail int, follow bool) (active os.FileInfo, partial bool, err error) {
-	var seen []os.FileInfo
-	var parts []io.Reader // newest first
-	var gap bool
+type nativeLogFiles [nativeLogArchives + 1]struct {
+	file *os.File
+	info os.FileInfo
+	err  error
+}
+
+func openNativeLogFiles(path string) (logs nativeLogFiles) {
 	// Pin oldest first: even if another rotation occurs between two opens,
 	// a later handle cannot point to an older generation than the previous one.
-	var logs [nativeLogArchives + 1]struct {
-		file *os.File
-		info os.FileInfo
-		err  error
-	}
 	for archive := nativeLogArchives; archive >= 0; archive-- {
 		name := path
 		if archive > 0 {
@@ -498,10 +494,24 @@ func writeNativeLogTail(ctx context.Context, path string, out io.Writer, tail in
 		}
 		log := &logs[archive]
 		log.file, log.info, log.err = openNativeLog(name)
+	}
+	return logs
+}
+
+func (logs *nativeLogFiles) close() {
+	for _, log := range logs {
 		if log.file != nil {
-			defer log.file.Close()
+			log.file.Close()
 		}
 	}
+}
+
+func writeNativeLogTail(ctx context.Context, path string, out io.Writer, tail int, follow bool) (active os.FileInfo, partial bool, err error) {
+	logs := openNativeLogFiles(path)
+	defer logs.close()
+	var seen []os.FileInfo
+	var parts []io.Reader // newest first
+	var gap bool
 	active = logs[0].info
 	for archive, log := range logs {
 		if tail == 0 {
@@ -576,6 +586,53 @@ func openNativeLog(path string) (*os.File, os.FileInfo, error) {
 	return file, info, nil
 }
 
+// Continue from the previous active file only when its identity and every
+// intervening generation are available. A manual replacement has no such chain.
+func (logs *nativeLogFiles) continueFrom(ctx context.Context, out io.Writer, previous os.FileInfo, offset int64, partial *bool) (bool, error) {
+	for i := 1; i < len(logs); i++ {
+		old := logs[i]
+		if old.err != nil || old.file == nil {
+			return false, old.err
+		}
+		for j := range i {
+			if os.SameFile(old.info, logs[j].info) {
+				return false, nil
+			}
+		}
+		if !os.SameFile(previous, old.info) {
+			continue
+		}
+		if old.info.Size() < offset {
+			return false, nil
+		}
+		for ; i > 0; i-- {
+			log := logs[i]
+			if err := writeNativeLogDelta(ctx, out, log.file, offset, log.info.Size(), partial); err != nil {
+				return false, err
+			}
+			offset = 0
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func writeNativeLogDelta(ctx context.Context, out io.Writer, file *os.File, offset, size int64, partial *bool) error {
+	if size == offset {
+		return nil
+	}
+	var last [1]byte
+	if _, err := file.ReadAt(last[:], size-1); err != nil {
+		return err
+	}
+	*partial = last[0] != '\n'
+	n, err := io.Copy(out, contextReader{ctx: ctx, Reader: io.NewSectionReader(file, offset, size-offset)})
+	if err == nil && n != size-offset {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
 func NativeLogs(ctx context.Context, dir string, out io.Writer, tail int, follow bool) error {
 	path := filepath.Join(dir, "logs", "langbot.log")
 	info, partial, err := writeNativeLogTail(ctx, path, out, tail, follow)
@@ -594,8 +651,22 @@ func NativeLogs(ctx context.Context, dir string, out io.Writer, tail int, follow
 		defer file.Close()
 		size := current.Size()
 		if info != nil && (!os.SameFile(info, current) || size < offset) {
-			// A partial record belongs to its old file, even if its replacement is empty.
-			if partial {
+			var connected bool
+			if !os.SameFile(info, current) {
+				logs := openNativeLogFiles(path)
+				defer logs.close()
+				if logs[0].err != nil {
+					return logs[0].err
+				}
+				if logs[0].file == nil || !os.SameFile(current, logs[0].info) {
+					return nil // It rotated again while opening the archives. Retry next tick.
+				}
+				connected, err = logs.continueFrom(ctx, out, info, offset, &partial)
+				if err != nil {
+					return err
+				}
+			}
+			if !connected && partial {
 				if _, err := io.Copy(out, strings.NewReader("\n")); err != nil {
 					return err
 				}
@@ -604,18 +675,11 @@ func NativeLogs(ctx context.Context, dir string, out io.Writer, tail int, follow
 			offset = 0
 		}
 		info = current
-		if size == offset {
-			return nil
-		}
-		var last [1]byte
-		if _, err := file.ReadAt(last[:], size-1); err != nil {
+		if err := writeNativeLogDelta(ctx, out, file, offset, size, &partial); err != nil {
 			return err
 		}
-		partial = last[0] != '\n'
-		source := io.NewSectionReader(file, offset, size-offset)
-		count, err := io.Copy(out, contextReader{ctx: ctx, Reader: source})
-		offset += count
-		return err
+		offset = size
+		return nil
 	}
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
