@@ -9,6 +9,11 @@ import (
 	"syscall"
 )
 
+func openNativeLogFile(path string) (*os.File, error) {
+	// A rotating path could become a link or FIFO after the regular-file check.
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+}
+
 func nativeStopWaiter(string) (func(context.Context) error, func(), error) {
 	return func(context.Context) error { return nil }, func() {}, nil
 }

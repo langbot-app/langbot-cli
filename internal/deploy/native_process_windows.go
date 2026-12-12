@@ -21,6 +21,22 @@ func nativeRemovalRetryable(err error) bool {
 	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION)
 }
 
+func openNativeLogFile(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	// Allow the writer to rename a log while tail holds its snapshot. Open a
+	// reparse point itself so the subsequent regular-file check cannot follow it.
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(handle), path), nil
+}
+
 func nativeStopWaiter(dir string) (func(context.Context) error, func(), error) {
 	file, err := os.Open(filepath.Join(dir, "native.pid"))
 	if os.IsNotExist(err) {
