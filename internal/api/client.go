@@ -626,8 +626,35 @@ func (c Client) PluginGet(ctx context.Context, target Target, author, name strin
 // Keep manifest defaults and the full config out of the public plugin view.
 func (c Client) PluginConfigTypes(ctx context.Context, target Target, author, name string) (map[string]string, error) {
 	types := make(map[string]string)
-	_, err := c.getPlugin(ctx, target, author, name, types)
-	return types, err
+	if _, err := c.getPlugin(ctx, target, author, name, types); err != nil {
+		return nil, err
+	}
+	return types, nil
+}
+
+func readPluginTypes(plugin map[string]any, types map[string]string) {
+	manifest, _ := plugin["manifest"].(map[string]any)
+	for depth := 0; manifest != nil && depth <= 4; depth++ {
+		spec, ok := manifest["spec"].(map[string]any)
+		if !ok {
+			manifest, _ = manifest["manifest"].(map[string]any)
+			continue
+		}
+		fields, _ := spec["config"].([]any)
+		for _, item := range fields {
+			field, _ := item.(map[string]any)
+			key, _ := field["name"].(string)
+			kind, _ := field["type"].(string)
+			if key == "" {
+				continue
+			}
+			if _, duplicate := types[key]; duplicate {
+				kind = ""
+			}
+			types[key] = strings.ToLower(strings.TrimSpace(kind))
+		}
+		break
+	}
 }
 
 func (c Client) getPlugin(ctx context.Context, target Target, author, name string, types map[string]string) (map[string]any, error) {
@@ -647,33 +674,12 @@ func (c Client) getPlugin(ctx context.Context, target Target, author, name strin
 	if !ok {
 		return nil, protocolError(i18n.T("Invalid server resource format"), resp.StatusCode, responseRequestID(resp.Header, resp.Body, target.secret()))
 	}
+	if types != nil {
+		readPluginTypes(plugin, types)
+	}
 	projected := projectPlugin(plugin, author, name, target.secret())
 	if projected["author"] != author || projected["name"] != name {
 		return nil, protocolError(i18n.T("Server Plugin identity does not match the request"), resp.StatusCode, responseRequestID(resp.Header, resp.Body, target.secret()))
-	}
-	if types != nil {
-		manifest, _ := plugin["manifest"].(map[string]any)
-		for depth := 0; manifest != nil && depth <= 4; depth++ {
-			spec, ok := manifest["spec"].(map[string]any)
-			if !ok {
-				manifest, _ = manifest["manifest"].(map[string]any)
-				continue
-			}
-			fields, _ := spec["config"].([]any)
-			for _, item := range fields {
-				field, _ := item.(map[string]any)
-				key, _ := field["name"].(string)
-				kind, _ := field["type"].(string)
-				if key == "" {
-					continue
-				}
-				if _, duplicate := types[key]; duplicate {
-					kind = ""
-				}
-				types[key] = strings.ToLower(strings.TrimSpace(kind))
-			}
-			break
-		}
 	}
 	return projected, nil
 }

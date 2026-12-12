@@ -23,6 +23,7 @@ type managementServer struct {
 	pluginPresent     atomic.Bool
 	pluginConfig      atomic.Value
 	configMissingOnce atomic.Bool
+	typedPluginConfig bool
 	skillPresent      atomic.Bool
 	skillContent      atomic.Value
 	skillDesc         atomic.Value
@@ -91,6 +92,10 @@ func newManagementService(t *testing.T, state *managementServer) (*Service, func
 				fmt.Fprint(w, `{"code":404,"msg":"not found"}`)
 				return
 			}
+			if state.typedPluginConfig {
+				fmt.Fprint(w, `{"code":0,"data":{"plugin":{"manifest":{"manifest":{"spec":{"config":[{"name":"count","type":"int"}]}}}}}}`)
+				return
+			}
 			fmt.Fprint(w, `{"code":0,"data":{"plugin":{"manifest":{"manifest":{"metadata":{"author":"author","name":"plugin"}}}}}}`)
 		case "/api/v1/plugins/author/plugin/config":
 			if r.Method == http.MethodGet {
@@ -115,6 +120,12 @@ func newManagementService(t *testing.T, state *managementServer) (*Service, func
 				var body map[string]any
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Errorf("decode plugin config: %v", err)
+				}
+				if state.typedPluginConfig {
+					if body["count"] != "005" {
+						t.Error("the CLI changed the submitted config")
+					}
+					body = map[string]any{"count": 5}
 				}
 				state.pluginConfig.Store(body)
 				fmt.Fprint(w, `{"code":0,"data":{}}`)
@@ -230,6 +241,7 @@ func TestPluginConfigMatchesDeclaredScalarsOnly(t *testing.T) {
 		{"int", "5.1", json.Number("5"), false},
 		{"int", "1e2", json.Number("100"), false},
 		{"int", json.Number("3e2"), json.Number("300"), true},
+		{"int", json.Number("-0.0"), json.Number("0"), true},
 		{"int", json.Number("3e-2"), json.Number("0"), false},
 		{"int", "１２", json.Number("12"), true},
 		{"int", "１２.０", json.Number("12"), false},
@@ -256,6 +268,18 @@ func TestPluginConfigMatchesDeclaredScalarsOnly(t *testing.T) {
 		if pluginConfigMatches(want, got, map[string]string{"field": test.kind}) != test.match {
 			t.Errorf("type=%q expected=%#v actual=%#v match=%t", test.kind, test.want, test.got, test.match)
 		}
+	}
+}
+
+func TestPluginConfigUpdateVerifiesTypedReadback(t *testing.T) {
+	state := &managementServer{typedPluginConfig: true}
+	service, closeServer := newManagementService(t, state)
+	defer closeServer()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res, err := service.PluginConfigUpdate(ctx, "author", "plugin", map[string]any{"count": "005"}, false, CheckOptions{ContextSet: true, Context: "managed"})
+	if err != nil || res.Data.(map[string]any)["verified"] != true || state.configWrites.Load() != 1 {
+		t.Fatalf("readback = %#v, err = %v, writes = %d", res.Data, err, state.configWrites.Load())
 	}
 }
 

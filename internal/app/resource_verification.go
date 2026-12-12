@@ -1,13 +1,106 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/langbot-app/langbot-cli/internal/i18n"
 	"github.com/langbot-app/langbot-cli/internal/redact"
 )
+
+var pluginInteger = regexp.MustCompile(`^[+-]?\p{Nd}+(\.0+)?$`)
+var pluginFloat = regexp.MustCompile(`^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+
+// Python's decimal grammar accepts Unicode digits. Decimal digit sets are
+// contiguous runs of 0..9, including adjacent mathematical digit sets.
+func pluginDecimalDigit(r rune) rune {
+	if r < 128 || !unicode.IsDigit(r) {
+		return r
+	}
+	start := r
+	for unicode.IsDigit(start - 1) {
+		start--
+	}
+	return '0' + (r-start)%10
+}
+
+// Core coerces only top-level scalars declared by the plugin. Keep the original
+// comparison for older servers, nested values and masked secrets.
+func pluginConfigMatches(expected, actual map[string]any, types map[string]string) bool {
+	if len(expected) != len(actual) {
+		return false
+	}
+	for key, value := range expected {
+		got, ok := actual[key]
+		if !ok || !observableConfigEqual(value, got) && !pluginScalarMatches(types[key], value, got) {
+			return false
+		}
+	}
+	return true
+}
+
+func pluginScalarMatches(kind string, value, got any) bool {
+	var text string
+	switch v := value.(type) {
+	case string:
+		text = strings.TrimSpace(v)
+		if kind == "bool" || kind == "boolean" {
+			b, ok := got.(bool)
+			return ok && strings.ToLower(text) == strconv.FormatBool(b)
+		}
+	case json.Number, int, int64, uint64, float64:
+		text = fmt.Sprint(v)
+	default:
+		return false
+	}
+	n, ok := got.(json.Number)
+	if !ok || len(text) > 10000 {
+		return false
+	}
+	switch kind {
+	case "int", "integer":
+		if _, quoted := value.(string); !quoted && strings.ContainsAny(text, ".eE") {
+			// JSON numbers such as 3e2 arrive at Core as floats. The same text
+			// in a quoted integer field is intentionally not converted.
+			f, err := strconv.ParseFloat(text, 64)
+			if err == nil && f == 0 {
+				return n == "0"
+			}
+			return err == nil && math.Trunc(f) == f && strconv.FormatFloat(f, 'f', 0, 64) == n.String()
+		}
+		if !pluginInteger.MatchString(text) {
+			return false
+		}
+		// Compare integer digits exactly, including IDs beyond float64 precision.
+		whole, _, _ := strings.Cut(text, ".")
+		digits := strings.TrimLeft(strings.Map(pluginDecimalDigit, whole), "+-0")
+		if digits == "" {
+			return n == "0"
+		}
+		if text[0] == '-' {
+			digits = "-" + digits
+		}
+		return digits == n.String()
+	case "float", "number":
+		text = strings.Map(pluginDecimalDigit, text)
+		if !pluginFloat.MatchString(text) {
+			return false
+		}
+		want, err := strconv.ParseFloat(text, 64)
+		actual, readErr := n.Float64()
+		if !strings.ContainsAny(n.String(), ".eE") && strconv.FormatFloat(actual, 'f', 0, 64) != n.String() {
+			return false
+		}
+		return err == nil && readErr == nil && actual == want
+	}
+	return false
+}
 
 // verifyResourceWrite compares submitted fields, not just resource existence.
 // Redacted values cannot prove persistence; expose that limit explicitly.
