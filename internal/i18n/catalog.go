@@ -558,6 +558,9 @@ var chinese = map[string]string{
 	"Invalid image key":                                            "图片 key 无效",
 	"Set the environment variable in the terminal running lbctl: ": "在运行 lbctl 的终端设置环境变量 ",
 	"URL": "地址",
+
+	"Expected image data. Check that the endpoint is the Core service root URL.": "未收到图片数据，请检查 endpoint 是否指向 Core 服务根地址。",
+
 	"Insufficient backup space; retain at least 1 GiB extra": "备份所需空间不足，至少额外保留 1 GiB",
 	"Compose assets changed during backup":                   "备份期间 Compose 资产已变更",
 	"Backup source contains unsupported file types":          "备份源包含不支持的文件类型",

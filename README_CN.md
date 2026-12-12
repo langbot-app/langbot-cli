@@ -774,6 +774,6 @@ Human 和 JSON/YAML 报告保留逐项 ID、目标、阶段、预期大小/摘�
 
 ### 二进制文件
 
-上传继续使用已有 multipart 路由。`file image get <key> -O image.png` 从 `/api/v1/files/image/<key>` 下载原始字节，不依赖 `operation.invoke`，Core v4.11.8 也可使用。不传 `-O` 时仅允许向非终端 stdout 写入二进制；成功时不输出 JSON envelope。
+上传继续使用已有 multipart 路由。`file image get <key> -O image.png` 从 `/api/v1/files/image/<key>` 下载原始字节，不依赖 `operation.invoke`，Core v4.11.8 也可使用。不传 `-O` 时仅允许向非终端 stdout 写入二进制；成功时不输出 JSON envelope。将图片重定向到 stdout 时，错误写入 stderr。收到 HTML 或 JSON 响应时保留原有输出文件。
 
 Core 支持 `operation.binary_base64` 后，`op call file.image.get --file request.json` 原样保留 JSON 中的 base64 字段（`output_schema` 标注 `contentEncoding: base64`）。加上 `--decode-binary content -O image.png` 可将指定顶层字段解码到文件，两项参数必须同时提供。system wizard 属于 WebUI 引导进度，不是无界面资源管理操作，因此不提供对应命令。

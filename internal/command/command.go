@@ -155,6 +155,12 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 		if !errors.As(err, &typed) {
 			err = commandInputError(executed)
 		}
+		if executed != nil && flags.commandPath == "file.image.get" {
+			// In raw output mode stdout belongs to the image, even on failure.
+			if destination, _ := executed.Flags().GetString("out-file"); destination == "" {
+				deps.Out = deps.Err
+			}
+		}
 		return emit(deps, flags, app.Result{}, err)
 	}
 	return flags.exitCode
