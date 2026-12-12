@@ -140,6 +140,28 @@ func TestNativeCommandDiagnostics(t *testing.T) {
 	}
 }
 
+func TestSystemdMigrationStopConfirmation(t *testing.T) {
+	for _, state := range []string{"ActiveState=inactive\nJob=\n", "Job=0\nActiveState=inactive"} {
+		if !nativeSystemdStopped(state) {
+			t.Errorf("did not recognize stopped unit: %q", state)
+		}
+	}
+	for _, state := range []string{"", "ActiveState=inactive", "Job=", "ActiveState=active\nJob=", "ActiveState=inactive\nJob=32", "ActiveState=failed\nJob="} {
+		if nativeSystemdStopped(state) {
+			t.Errorf("uncertain state reported stopped: %q", state)
+		}
+	}
+}
+
+func TestPendingNativeStartRequiresConfirmedShutdown(t *testing.T) {
+	for _, manager := range []string{"process", "windows-run", "launchd", "schtasks"} {
+		dir := t.TempDir()
+		if err := NativeStopAfterDispatch(t.Context(), dir, Record{ServiceManager: manager}); err == nil {
+			t.Errorf("%s: unobserved supervisor reported stopped", manager)
+		}
+	}
+}
+
 func TestNativePIDAndLock(t *testing.T) {
 	dir := t.TempDir()
 	lockPath := filepath.Join(dir, "native.run.lock")

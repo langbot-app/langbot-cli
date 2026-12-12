@@ -216,7 +216,7 @@ func (service *Service) migrateLocal(ctx context.Context, sourceDir, targetDir s
 		return response, nil
 	}
 	backup := filepath.Join(targetDir, "backups", "pre-migrate-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
-	var stoppedTarget, stoppedSource, backedUp, startedTarget, disabled bool
+	var stoppedTarget, stoppedSource, backedUp, targetDispatched, disabled bool
 	defer func() {
 		if failure == nil {
 			return
@@ -236,9 +236,12 @@ func (service *Service) migrateLocal(ctx context.Context, sourceDir, targetDir s
 				failure = result.New(cause.Kind, msg)
 			}
 		}()
-		if startedTarget {
-			if err := deploy.NativeStop(recovery, targetDir, target); err != nil {
-				rollbackErr = err
+		if targetDispatched {
+			if err := deploy.NativeStopAfterDispatch(recovery, targetDir, target); err != nil {
+				delete(data, "rollback_command")
+				data["source_stopped"] = stoppedSource || !sourceRunning
+				data["source_autostart_disabled"] = disabled
+				rollbackErr = fmt.Errorf(i18n.T("Keep the source stopped. Cancel any pending startup and confirm the target at %s is stopped. Then preserve its migrated data and restore its original data from %s before restarting the source if previously running: %w"), targetDir, filepath.Join(backup, "data"), err)
 				return
 			}
 		}
@@ -328,10 +331,12 @@ func (service *Service) migrateLocal(ctx context.Context, sourceDir, targetDir s
 	step("migrate_start", "Start and check target")
 	startCtx, startCancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer startCancel()
-	if err = deploy.NativeStart(startCtx, targetDir, target); err != nil {
+	if err = startCtx.Err(); err != nil {
 		return response, err
 	}
-	startedTarget = true
+	if targetDispatched, err = deploy.NativeStartWithDispatch(startCtx, targetDir, target); err != nil {
+		return response, err
+	}
 	if err = deploy.WaitNativeHealth(startCtx, target, service.deps.LocalHTTP); err != nil {
 		return response, err
 	}

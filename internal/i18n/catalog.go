@@ -3,6 +3,11 @@ package i18n
 var chinese = map[string]string{
 	"Migrated to":                  "已迁移到",
 	"Record migration destination": "记录迁移目标",
+
+	"The dispatched native supervisor has not been observed running":               "启动请求已派发，尚未观测到目标监督进程运行",
+	"The service manager did not confirm an inactive target without a pending job": "服务管理器未确认目标已停止且没有待处理任务",
+	"Keep the source stopped. Cancel any pending startup and confirm the target at %s is stopped. Then preserve its migrated data and restore its original data from %s before restarting the source if previously running: %w": "请保持源实例停止。取消目标正在等待的启动任务，确认 %s 中的目标实例已停止。保留目标的迁移数据后，从 %s 恢复其原有数据，再按原先运行状态重启源实例：%w",
+
 	"%s: %s; target data restored: %t; source restarted: %t": "%s：%s；目标数据已恢复：%t；源已重启：%t",
 	"; rollback failed: %v":                                  "；回滚失败：%v",
 	"Migrate data to an installed native instance":           "将数据迁移到已安装的 native 实例",
