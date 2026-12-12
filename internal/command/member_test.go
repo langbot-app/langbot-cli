@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -560,5 +561,80 @@ func TestImageDownloadAndOperationDecode(t *testing.T) {
 	data, err = os.ReadFile(destination)
 	if err != nil || !bytes.Equal(data, image) {
 		t.Fatal("decode changed bytes")
+	}
+}
+
+func TestImageDownloadResponse(t *testing.T) {
+	path := memberConfig(t, "https://images.example.test/langbot", "")
+	const private = "private-response-marker"
+	const original = "previous image"
+	env := map[string]string{"TEST_KEY": "fixture-key"}
+	for _, tc := range []struct {
+		name, mediaType, body string
+		status, exit          int
+	}{
+		{"HTML page", "TeXt/HtMl; charset=utf-8", "<html>" + private + "</html>", 200, 8},
+		{"XHTML page", "application/xhtml+xml", "<html/>", 200, 8},
+		{"JSON error", "application/json", `{"msg":"` + private + `"}`, 200, 8},
+		{"problem JSON", "Application/Problem+Json", "{}", 200, 8},
+		{"no content", "", "", 204, 8},
+		{"reset content", "", "", 205, 8},
+		{"missing", "text/html", "<html/>", 404, 5},
+		{"PNG", "image/png", "\x89PNG\x00\xff", 200, 0},
+		{"SVG", "image/svg+xml", "<svg/>", 200, 0},
+		{"binary", "application/octet-stream", "\x00\xff", 200, 0},
+		{"no header", "", "\x00\xff", 200, 0},
+		{"empty stored image", "image/png", "", 200, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, toFile := range []bool{false, true} {
+				var stdout, stderr bytes.Buffer
+				args := []string{"--config", path, "--lang", "en", "-o", "json", "file", "image", "get", "example.png"}
+				dest := filepath.Join(t.TempDir(), "image.png")
+				if toFile {
+					if err := os.WriteFile(dest, []byte(original), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					args = append(args, "-O", dest)
+				}
+				calls := 0
+				code := Execute(t.Context(), args, Dependencies{
+					Out: &stdout, Err: &stderr, LookupEnv: func(k string) (string, bool) { value, ok := env[k]; return value, ok },
+					Transport: operationTransport(func(r *http.Request) (*http.Response, error) {
+						calls++
+						if r.Method != "GET" || r.URL.Path != "/langbot/api/v1/files/image/example.png" {
+							t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+						}
+						header := http.Header{}
+						if tc.mediaType != "" {
+							header.Set("Content-Type", tc.mediaType)
+						}
+						return &http.Response{StatusCode: tc.status, Header: header, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+					}),
+				})
+				if code != tc.exit || calls != 1 {
+					t.Fatalf("toFile=%v exit=%d calls=%d: stdout=%q stderr=%q", toFile, code, calls, &stdout, &stderr)
+				}
+				want := tc.body
+				if code != 0 {
+					diagnostic := &stderr
+					if toFile {
+						diagnostic = &stdout
+					}
+					if !json.Valid(diagnostic.Bytes()) || strings.Contains(diagnostic.String(), private) {
+						t.Fatalf("invalid or disclosed error: %s", diagnostic)
+					}
+					want = original
+				}
+				if toFile {
+					got, err := os.ReadFile(dest)
+					if err != nil || string(got) != want {
+						t.Fatalf("file=%q want=%q error=%v", got, want, err)
+					}
+				} else if code != 0 && stdout.Len() != 0 || code == 0 && stdout.String() != want {
+					t.Fatalf("unexpected binary stdout %q", &stdout)
+				}
+			}
+		})
 	}
 }
