@@ -174,6 +174,25 @@ func TestNativePIDAndLock(t *testing.T) {
 	}
 }
 
+func TestNativePIDFallbackOnLockError(t *testing.T) {
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "native.run.lock")
+	// Locking a directory fails on Windows. A symlink loop fails to open on Unix.
+	if runtime.GOOS == "windows" {
+		if err := os.Mkdir(lockPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Symlink(lockPath, lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "native.pid"), []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !NativeRunning(dir) {
+		t.Fatal("lock probe failure must preserve the live supervisor PID")
+	}
+}
+
 func TestNativePythonAndUTF8(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "中文 用户")
 	want := filepath.Join(dir, "venvs", "v4.11.7", "bin", "python")

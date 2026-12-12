@@ -30,7 +30,7 @@ func NativeRunning(dir string) bool {
 	}
 	lock := flock.New(filepath.Join(dir, "native.run.lock"), flock.SetFlag(flags))
 	locked, err := lock.TryLock()
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return false
 	}
 	if locked {
