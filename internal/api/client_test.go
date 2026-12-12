@@ -468,6 +468,28 @@ func TestTaskAndKnowledgeBaseClientMethods(t *testing.T) {
 	}
 }
 
+func TestPluginConfigTypesKeepManifestPrivate(t *testing.T) {
+	const data = `{"code":0,"data":{"plugin":{"author":"a","name":"p","manifest":{"manifest":{"spec":{"config":[
+		{"name":"count","type":" INT ","default":"private-default"},
+		{"name":"enabled","type":"boolean"},{"name":"ambiguous","type":"int"},{"name":"ambiguous","type":"bool"}
+	]}}}}}}`
+	client := Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/plugins/a/p" {
+			t.Errorf("unexpected request %s %s", req.Method, req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	target := Target{Endpoint: "http://example.test", APIKey: "key"}
+	types, err := client.PluginConfigTypes(context.Background(), target, "a", "p")
+	if err != nil || types["count"] != "int" || types["enabled"] != "boolean" || types["ambiguous"] != "" {
+		t.Fatalf("types = %v, err = %v", types, err)
+	}
+	view, err := client.PluginGet(context.Background(), target, "a", "p")
+	if err != nil || !reflect.DeepEqual(view, map[string]any{"author": "a", "name": "p"}) {
+		t.Fatalf("view = %v, err = %v", view, err)
+	}
+}
+
 func TestExtensionClientMethodsKeepRoutesAndMultipartFields(t *testing.T) {
 	var paths []string
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
