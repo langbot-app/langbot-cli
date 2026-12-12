@@ -508,62 +508,6 @@ func TestMemberLoginPersistenceAndLogout(t *testing.T) {
 	}
 }
 
-func TestImageDownloadAndOperationDecode(t *testing.T) {
-	image := []byte{137, 80, 78, 71, 13, 10, 26, 10, 0, 255}
-	encoded := base64.StdEncoding.EncodeToString(image)
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.URL.Path == "/api/v1/files/image/v1/workspace/sample.png" {
-			writer.Write(image)
-			return
-		}
-		if operationPreflight(writer, request, true) {
-			return
-		}
-		if request.Method == "GET" {
-			fmt.Fprint(writer, `{"id":"file.image.get","risk":"read","output_schema":{"properties":{"content":{"type":"string","contentEncoding":"base64"}}}}`)
-			return
-		}
-		fmt.Fprintf(writer, `{"code":0,"data":{"content":%q,"media_type":"image/png"}}`, encoded)
-	}))
-	defer server.Close()
-	path := memberConfig(t, server.URL, "")
-	environment := map[string]string{"TEST_KEY": "api-secret"}
-	destination := filepath.Join(t.TempDir(), "image.png")
-	code, output := memberCLI(t, path, "", environment, "file", "image", "get", "v1/workspace/sample.png", "-O", destination)
-	if code != 0 || output != "" {
-		t.Fatalf("%d %s", code, output)
-	}
-	data, err := os.ReadFile(destination)
-	if err != nil || !bytes.Equal(data, image) {
-		t.Fatal("download changed bytes")
-	}
-	code, output = memberCLI(t, path, "", environment, "file", "image", "get", "v1/workspace/sample.png")
-	if code != 0 || !bytes.Equal([]byte(output), image) {
-		t.Fatal("stdout changed bytes")
-	}
-	code, output = memberCLI(t, path, `{"file_key":"sample"}`, environment, "op", "call", "file.image.get", "--file", "-")
-	if code != 0 || !strings.Contains(output, encoded) {
-		t.Fatalf("base64 JSON changed: %d %s", code, output)
-	}
-	code, output = memberCLI(t, path, `{"file_key":"sample"}`, environment, "op", "call", "file.image.get", "--file", "-", "--decode-binary", "content", "-O", destination)
-	if code != 0 {
-		t.Fatalf("%d %s", code, output)
-	}
-	var envelope struct {
-		Data map[string]any `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(output), &envelope); err != nil {
-		t.Fatalf("invalid decoded output %q: %v", output, err)
-	}
-	if !reflect.DeepEqual(envelope.Data, map[string]any{"file": destination, "bytes": float64(len(image))}) {
-		t.Fatalf("generic decoded output changed: %#v", envelope.Data)
-	}
-	data, err = os.ReadFile(destination)
-	if err != nil || !bytes.Equal(data, image) {
-		t.Fatal("decode changed bytes")
-	}
-}
-
 func TestImageDownloadResponse(t *testing.T) {
 	path := memberConfig(t, "https://images.example.test/langbot", "")
 	const private = "private-response-marker"
@@ -636,5 +580,61 @@ func TestImageDownloadResponse(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestImageDownloadAndOperationDecode(t *testing.T) {
+	image := []byte{137, 80, 78, 71, 13, 10, 26, 10, 0, 255}
+	encoded := base64.StdEncoding.EncodeToString(image)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/api/v1/files/image/v1/workspace/sample.png" {
+			writer.Write(image)
+			return
+		}
+		if operationPreflight(writer, request, true) {
+			return
+		}
+		if request.Method == "GET" {
+			fmt.Fprint(writer, `{"id":"file.image.get","risk":"read","output_schema":{"properties":{"content":{"type":"string","contentEncoding":"base64"}}}}`)
+			return
+		}
+		fmt.Fprintf(writer, `{"code":0,"data":{"content":%q,"media_type":"image/png"}}`, encoded)
+	}))
+	defer server.Close()
+	path := memberConfig(t, server.URL, "")
+	environment := map[string]string{"TEST_KEY": "api-secret"}
+	destination := filepath.Join(t.TempDir(), "image.png")
+	code, output := memberCLI(t, path, "", environment, "file", "image", "get", "v1/workspace/sample.png", "-O", destination)
+	if code != 0 || output != "" {
+		t.Fatalf("%d %s", code, output)
+	}
+	data, err := os.ReadFile(destination)
+	if err != nil || !bytes.Equal(data, image) {
+		t.Fatal("download changed bytes")
+	}
+	code, output = memberCLI(t, path, "", environment, "file", "image", "get", "v1/workspace/sample.png")
+	if code != 0 || !bytes.Equal([]byte(output), image) {
+		t.Fatal("stdout changed bytes")
+	}
+	code, output = memberCLI(t, path, `{"file_key":"sample"}`, environment, "op", "call", "file.image.get", "--file", "-")
+	if code != 0 || !strings.Contains(output, encoded) {
+		t.Fatalf("base64 JSON changed: %d %s", code, output)
+	}
+	code, output = memberCLI(t, path, `{"file_key":"sample"}`, environment, "op", "call", "file.image.get", "--file", "-", "--decode-binary", "content", "-O", destination)
+	if code != 0 {
+		t.Fatalf("%d %s", code, output)
+	}
+	var envelope struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(output), &envelope); err != nil {
+		t.Fatalf("invalid decoded output %q: %v", output, err)
+	}
+	if !reflect.DeepEqual(envelope.Data, map[string]any{"file": destination, "bytes": float64(len(image))}) {
+		t.Fatalf("generic decoded output changed: %#v", envelope.Data)
+	}
+	data, err = os.ReadFile(destination)
+	if err != nil || !bytes.Equal(data, image) {
+		t.Fatal("decode changed bytes")
 	}
 }
