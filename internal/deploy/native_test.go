@@ -355,7 +355,10 @@ func TestNativeLogFollowPartialLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "logs", "langbot.log")
-	if err := os.WriteFile(path, []byte("older\nfirst"), 0o600); err != nil {
+	if err := os.WriteFile(path+".1", []byte("omitted\nol"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("der\nfirst"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	reader, writer := io.Pipe()
@@ -363,7 +366,7 @@ func TestNativeLogFollowPartialLines(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writer.CloseWithError(NativeLogs(ctx, dir, writer, 1, true))
+		writer.CloseWithError(NativeLogs(ctx, dir, writer, 2, true))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -377,7 +380,7 @@ func TestNativeLogFollowPartialLines(t *testing.T) {
 			t.Fatalf("got %q, want %q: %v", got, want, err)
 		}
 	}
-	expect("first")
+	expect("older\nfirst")
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -396,6 +399,89 @@ func TestNativeLogFollowPartialLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("new log\n")
+}
+
+func TestNativeLogRetainedTail(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// Index 0 is the active file; older archives use their suffix.
+		files map[int]string
+		tail  int
+		want  string
+	}{
+		{"all archives", map[int]string{0: "new\n", 1: "one\n", 2: "two\n", 3: "old\nthree\n", 4: "expired\n"}, 4, "three\ntwo\none\nnew\n"},
+		{"split record", map[int]string{0: "ken\r\nend\n", 1: "skip\nAPI to", 2: "older\n"}, 2, "API token\r\nend\n"},
+		{"split CRLF", map[int]string{0: "\n", 1: "line\r"}, 1, "line\r\n"},
+		{"blank and partial", map[int]string{0: "end", 1: "old\n\n"}, 2, "\nend\n"},
+		{"missing active", map[int]string{1: "retained"}, 3, "retained\n"},
+		{"empty active", map[int]string{0: "", 1: "older\n"}, 1, "older\n"},
+		{"gap between fragments", map[int]string{0: "new\n", 2: "old"}, 2, "old\nnew\n"},
+		{"tail ends at gap", map[int]string{0: "new\n", 2: "old"}, 1, "new\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for i, data := range tc.files {
+				path := filepath.Join(dir, "logs", "langbot.log")
+				if i > 0 {
+					path += fmt.Sprintf(".%d", i)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			if err := NativeLogs(t.Context(), dir, &out, tc.tail, false); err != nil || out.String() != tc.want {
+				t.Fatalf("got %q, want %q, error %v", &out, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestNativeLogArchivesSkipAliases(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "logs", "langbot.log")
+	if err := os.WriteFile(path, []byte("current\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// During rotation an already opened file can appear at the next name.
+	if err := os.Link(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".2", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".3", []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := NativeLogs(t.Context(), dir, &out, 4, false); err != nil || out.String() != "old\ncurrent\n" {
+		t.Fatalf("aliases: %q, %v", &out, err)
+	}
+	t.Run("symlink", func(t *testing.T) {
+		external := filepath.Join(t.TempDir(), "external")
+		if err := os.WriteFile(external, []byte("private\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path + ".1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(external, path+".1"); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := NativeLogs(t.Context(), dir, &out, 4, false); err != nil || out.String() != "old\ncurrent\n" {
+			t.Fatalf("symlink: %q, %v", &out, err)
+		}
+	})
 }
 
 func TestNativeHealthUsesHealthz(t *testing.T) {
