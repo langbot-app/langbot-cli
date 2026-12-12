@@ -217,6 +217,42 @@ func TestPluginConfigUpdateDryRunAndReadbackMasksPlaceholder(t *testing.T) {
 	}
 }
 
+func TestPluginConfigMatchesDeclaredScalarsOnly(t *testing.T) {
+	for _, test := range []struct {
+		kind      string
+		want, got any
+		match     bool
+	}{
+		{"int", " +005.00 ", json.Number("5"), true},
+		{"integer", "-0", json.Number("0"), true},
+		{"int", json.Number("5.0"), json.Number("5"), true},
+		{"int", "9007199254740993", json.Number("9007199254740992"), false},
+		{"int", "5.1", json.Number("5"), false},
+		{"int", "1e2", json.Number("100"), false},
+		{"int", true, json.Number("1"), false},
+		{"int", "5", json.Number("6"), false},
+		{"int", "5", "5", true},
+		{"int", "5", "005", false},
+		{"float", ".15e1", json.Number("1.5"), true},
+		{"number", 1, json.Number("1.0"), true},
+		{"number", "1_000", json.Number("1000"), false},
+		{"float", "0x1p0", json.Number("1"), false},
+		{"boolean", " FALSE ", false, true},
+		{"bool", "true", true, true},
+		{"bool", "yes", true, false},
+		{"bool", "true", false, false},
+		{"string", "005", json.Number("5"), false},
+		{"", "5", json.Number("5"), false},
+		{"int", map[string]any{"field": "5"}, map[string]any{"field": json.Number("5")}, false},
+	} {
+		want := map[string]any{"field": test.want, "password": "***"}
+		got := map[string]any{"field": test.got, "password": "***"}
+		if pluginConfigMatches(want, got, map[string]string{"field": test.kind}) != test.match {
+			t.Errorf("type=%q expected=%#v actual=%#v match=%t", test.kind, test.want, test.got, test.match)
+		}
+	}
+}
+
 func TestPluginConfigUpdateWaitsForRestartReadback(t *testing.T) {
 	state := &managementServer{}
 	service, closeServer := newManagementService(t, state)

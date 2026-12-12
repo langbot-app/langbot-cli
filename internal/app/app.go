@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1237,6 +1239,68 @@ func pluginConfigValue(value any) (map[string]any, bool) {
 	return config, ok
 }
 
+var pluginInteger = regexp.MustCompile(`^[+-]?[0-9]+(\.0+)?$`)
+var pluginFloat = regexp.MustCompile(`^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+
+// Core coerces only top-level scalars declared by the plugin. Keep the original
+// comparison for older servers, nested values and masked secrets.
+func pluginConfigMatches(expected, actual map[string]any, types map[string]string) bool {
+	if len(expected) != len(actual) {
+		return false
+	}
+	for key, value := range expected {
+		got, ok := actual[key]
+		if !ok || !observableConfigEqual(value, got) && !pluginScalarMatches(types[key], value, got) {
+			return false
+		}
+	}
+	return true
+}
+
+func pluginScalarMatches(kind string, value, got any) bool {
+	var text string
+	switch v := value.(type) {
+	case string:
+		text = strings.TrimSpace(v)
+		if kind == "bool" || kind == "boolean" {
+			b, ok := got.(bool)
+			return ok && strings.ToLower(text) == strconv.FormatBool(b)
+		}
+	case json.Number, int, int64, uint64, float64:
+		text = fmt.Sprint(v)
+	default:
+		return false
+	}
+	n, ok := got.(json.Number)
+	if !ok || len(text) > 10000 {
+		return false
+	}
+	switch kind {
+	case "int", "integer":
+		if !pluginInteger.MatchString(text) {
+			return false
+		}
+		// Compare integer digits exactly, including IDs beyond float64 precision.
+		whole, _, _ := strings.Cut(text, ".")
+		digits := strings.TrimLeft(whole, "+-0")
+		if digits == "" {
+			return n == "0"
+		}
+		if whole[0] == '-' {
+			digits = "-" + digits
+		}
+		return digits == n.String()
+	case "float", "number":
+		if !pluginFloat.MatchString(text) {
+			return false
+		}
+		want, err := strconv.ParseFloat(text, 64)
+		actual, readErr := n.Float64()
+		return err == nil && readErr == nil && actual == want
+	}
+	return false
+}
+
 func observableConfigEqual(expected, actual any) bool {
 	if value, ok := actual.(string); ok && value == "***" {
 		return true
@@ -1373,7 +1437,8 @@ func (s *Service) PluginConfigUpdate(ctx context.Context, author, name string, b
 		return Result{Meta: preflight.Meta()}, err
 	}
 	client, target := s.writeClient(preflight)
-	if _, err := client.PluginGet(ctx, target, author, name); err != nil {
+	types, err := client.PluginConfigTypes(ctx, target, author, name)
+	if err != nil {
 		return Result{Meta: preflight.Meta()}, err
 	}
 	if dryRun {
@@ -1398,7 +1463,7 @@ func (s *Service) PluginConfigUpdate(ctx context.Context, author, name string, b
 		config, err := client.PluginConfig(readbackCtx, target, author, name)
 		if err == nil {
 			actual, ok := pluginConfigValue(config)
-			if ok && observableConfigEqual(body, actual) {
+			if ok && pluginConfigMatches(body, actual, types) {
 				data["verified"] = true
 				data["config"] = actual
 				return Result{Data: data, Meta: preflight.Meta()}, nil
