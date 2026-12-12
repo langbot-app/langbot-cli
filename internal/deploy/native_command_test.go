@@ -142,19 +142,35 @@ func TestNativeCommandDiagnostics(t *testing.T) {
 
 func TestNativePIDAndLock(t *testing.T) {
 	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "native.run.lock")
+	if NativeRunning(dir) {
+		t.Fatal("empty deployment considered running")
+	}
+	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("status probe left a lock file: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "native.pid"), []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if NativeRunning(dir) {
 		t.Fatal("stale PID without lock considered running")
 	}
-	lock := flock.New(filepath.Join(dir, "native.run.lock"))
+	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale PID probe left a lock file: %v", err)
+	}
+	lock := flock.New(lockPath)
 	if err := lock.Lock(); err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Unlock()
 	if !NativeRunning(dir) {
 		t.Fatal("live supervisor not detected")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "native.pid"), []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if NativeRunning(dir) {
+		t.Fatal("lock without a live PID considered running")
 	}
 }
 

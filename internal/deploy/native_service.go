@@ -22,8 +22,18 @@ import (
 )
 
 func NativeRunning(dir string) bool {
-	lock := flock.New(filepath.Join(dir, "native.run.lock"))
-	if locked, err := lock.TryLock(); err == nil && locked {
+	// Probe an existing supervisor lock without creating one in a stopped deployment.
+	flags := os.O_RDONLY
+	switch runtime.GOOS {
+	case "aix", "solaris", "illumos":
+		flags = os.O_RDWR // Exclusive file locks require write access on these systems.
+	}
+	lock := flock.New(filepath.Join(dir, "native.run.lock"), flock.SetFlag(flags))
+	locked, err := lock.TryLock()
+	if err != nil {
+		return false
+	}
+	if locked {
 		_ = lock.Unlock()
 		return false
 	}
