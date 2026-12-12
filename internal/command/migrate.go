@@ -23,8 +23,8 @@ func newMigrateCommand(service *app.Service, deps Dependencies, flags *globalFla
 			return service.Migrate(cmd.Context(), from, to, dry)
 		})
 	}}
-	cmd.Flags().StringVar(&from, "from", "", i18n.T("Local source instance name or directory (required)"))
-	cmd.Flags().StringVar(&to, "to", "", i18n.T("Local target native instance name or directory (required)"))
+	cmd.Flags().StringVar(&from, "from", "", i18n.T("Local source instance name or directory"))
+	cmd.Flags().StringVar(&to, "to", "", i18n.T("Local target native instance name or directory"))
 	cmd.Flags().BoolVar(&dry, "dry-run", false, i18n.T("Check prerequisites without modifying instances"))
 	cmd.Flags().BoolVar(&yes, "yes", false, i18n.T("Confirm migration"))
 	return cmd
