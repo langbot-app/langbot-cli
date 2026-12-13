@@ -320,6 +320,21 @@ lbctl knowledge-base file delete <uuid> <file-id> --yes
 lbctl knowledge-base delete <uuid> --yes
 ```
 
+For a versioned LangRAG base, use the file ID from `kb file list`. Read the current version before editing. Prefer `edit` for small changes. It replaces exactly one matching passage and keeps the rest of the document intact.
+
+```sh
+lbctl kb document create <kb-id> --name faq.md --file faq.md --yes
+lbctl kb document get <kb-id> <file-id> -o json
+# change.json contains {"old_text":"14 days","new_text":"30 days"}
+lbctl kb document edit <kb-id> <file-id> --expected-version 1 --file change.json --dry-run
+lbctl kb document edit <kb-id> <file-id> --expected-version 1 --file change.json --yes
+lbctl kb document versions <kb-id> <file-id>
+lbctl kb document version <kb-id> <file-id> 1
+lbctl kb document restore <kb-id> <file-id> 1 --expected-version 2 --yes
+```
+
+Use `save` with `--file faq.md --expected-version <current> --yes` for a full replacement. The file can be `-` for stdin. Writes require a saved Workspace context. A conflict exits with code 6. Read the latest version, reconcile the text and choose a unique passage before retrying. Restoring appends a revision. The CLI's 1 MiB JSON request and response limits apply.
+
 Upload a document, submit ingestion, and wait for completion:
 
 ```sh

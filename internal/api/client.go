@@ -2092,7 +2092,7 @@ func projectMCPServer(value map[string]any, secret string) map[string]any {
 
 func projectKnowledgeBase(value map[string]any, secret string) map[string]any {
 	return projectScalarFields(value, []string{
-		"uuid", "name", "description", "knowledge_engine_plugin_id", "created_at", "updated_at",
+		"uuid", "name", "description", "knowledge_engine_plugin_id", "retrieval_mode", "retain_originals", "created_at", "updated_at",
 	}, secret)
 }
 

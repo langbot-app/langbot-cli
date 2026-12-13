@@ -293,6 +293,21 @@ lbctl knowledge-base file delete <uuid> <file-id> --yes
 lbctl knowledge-base delete <uuid> --yes
 ```
 
+对支持版本管理的 LangRAG 知识库，先从 `kb file list` 获取文件 ID，再读取当前版本。小范围修改优先使用 `edit`，原文必须恰好匹配一处，其他内容会保留。
+
+```sh
+lbctl kb document create <kb-id> --name faq.md --file faq.md --yes
+lbctl kb document get <kb-id> <file-id> -o json
+# change.json 的内容为 {"old_text":"14 天","new_text":"30 天"}
+lbctl kb document edit <kb-id> <file-id> --expected-version 1 --file change.json --dry-run
+lbctl kb document edit <kb-id> <file-id> --expected-version 1 --file change.json --yes
+lbctl kb document versions <kb-id> <file-id>
+lbctl kb document version <kb-id> <file-id> 1
+lbctl kb document restore <kb-id> <file-id> 1 --expected-version 2 --yes
+```
+
+需要替换全文时，使用 `save` 并指定 `--file faq.md --expected-version <当前版本号> --yes`。文件路径可用 `-` 从标准输入读取。写入前须保存绑定工作区的上下文。冲突时 CLI 返回退出码 6，请重读最新版本，合并变更并确认原文唯一匹配后再提交。恢复历史版本会追加一个新版本。CLI 的 JSON 请求和响应大小上限均为 1 MiB。
+
 上传文档、提交入库并等待任务结束：
 
 ```sh
