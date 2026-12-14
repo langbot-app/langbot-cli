@@ -190,6 +190,9 @@ func (s *Service) Install(ctx context.Context, options InstallOptions) (Result, 
 			if pullErr != nil {
 				return result.New("precondition", pullErr.Error())
 			}
+			if err := deploy.PullRenderer(operationCtx, runner, assets.Profile, selection.Repository, version); err != nil {
+				return result.New("precondition", err.Error())
+			}
 			deploy.SelectPackageIndex(operationCtx, s.deps.LocalHTTP, &settings, version, progress.Output(ctx, s.nativeOutput()))
 			settings.ImageRepository = selection.Repository
 			assets.SetImageReference(selection.Reference)
@@ -319,6 +322,9 @@ func (s *Service) Adopt(ctx context.Context, options AdoptOptions) (Result, erro
 	}
 	if environmentType(info.Edition) == "cloud" {
 		return Result{}, result.New("precondition", i18n.T("Cloud services cannot be bound to a local lifecycle"))
+	}
+	if err := deploy.ValidateRendererVersion(profile, info.Version); err != nil {
+		return Result{}, result.New("precondition", err.Error())
 	}
 	record := deploy.Record{Driver: deploy.DriverDockerCompose, CoreVersion: info.Version, Profile: profile, ComposeProject: project, ComposeFile: composeFile, DataDir: filepath.Join(filepath.Dir(composeFile), "data"), Endpoint: endpoint, Port: endpointPort(endpoint)}
 	if target.APIKey != "" {

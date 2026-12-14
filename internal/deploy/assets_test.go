@@ -17,7 +17,7 @@ func TestInstallAssetsUsePinnedImageAndRestrictedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if assets.Image != "rockchin/langbot:v4.10.10" || strings.Count(string(assets.Compose), "image: "+assets.Image+"\n") != 3 || !strings.Contains(string(assets.Compose), "image: rockchin/langbot-renderer:latest\n") {
+	if assets.Image != "rockchin/langbot:v4.10.10" || strings.Contains(string(assets.Compose), ":latest") || strings.Count(string(assets.Compose), "image: "+assets.Image+"\n") != 3 || !strings.Contains(string(assets.Compose), "image: rockchin/langbot-renderer:v4.10.10\n") {
 		t.Fatalf("unexpected image: %s\n%s", assets.Image, assets.Compose)
 	}
 	if strings.Contains(string(assets.Compose), "CONTROL_TOKEN=") || !strings.Contains(string(assets.Environment), "LANGBOT_BOX_CONTROL_TOKEN=") {
@@ -37,6 +37,32 @@ func TestInstallAssetsUsePinnedImageAndRestrictedFiles(t *testing.T) {
 		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s mode = %v", path, info.Mode().Perm())
 		}
+	}
+}
+
+func TestRendererInstallRepository(t *testing.T) {
+	assets, err := NewInstallAssets(t.TempDir(), "v5.0.0", "full", 15300, InstallNetworkOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repository = "registry.example:5000/mirror/rockchin/langbot"
+	if err := assets.SetImageRepository(repository); err != nil {
+		t.Fatal(err)
+	}
+	assertRenderer := func() {
+		t.Helper()
+		if !strings.Contains(string(assets.Compose), "image: registry.example:5000/mirror/rockchin/langbot-renderer:v5.0.0\n") || strings.Contains(string(assets.Compose), ":latest") {
+			t.Fatal("renderer must use the selected registry and Core release tag")
+		}
+	}
+	assertRenderer()
+	assets.SetImageReference(repository + "@" + testImageDigest())
+	assertRenderer()
+}
+
+func TestFullRejectsOlderCore(t *testing.T) {
+	if _, err := NewInstallAssets(t.TempDir(), "v4.12.2", "full", 15300, InstallNetworkOptions{}); err == nil || !strings.Contains(err.Error(), "--profile full") {
+		t.Fatalf("invalid version error: %v", err)
 	}
 }
 

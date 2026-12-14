@@ -283,6 +283,8 @@ var chinese = map[string]string{
 	"model type must be llm, embedding, rerank, asr or tts":                                  "model type 必须是 llm、embedding、rerank、asr 或 tts",
 	"model update requires --type":                                                           "model update 必须指定 --type",
 	"full requires Docker with Box enabled":                                                  "full 需要 Docker 部署且必须启用 Box",
+	"Core %s does not support --profile full; choose a release with a renderer image":        "Core %s 不支持 --profile full；请选择已发布渲染器镜像的版本",
+	"Cannot pull renderer image %s for --profile full: %w":                                   "无法为 --profile full 拉取渲染器镜像 %s：%w",
 	"profile only supports basic, all or full":                                               "profile 只支持 basic、all 或 full",
 	"provider scan-models type must be llm, embedding or rerank":                             "provider scan-models type 必须是 llm、embedding 或 rerank",
 	"raw requires both method and path":                                                      "raw 需要同时提供 method 和 path",

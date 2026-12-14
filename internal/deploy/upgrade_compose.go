@@ -55,9 +55,9 @@ func replaceComposeImages(content []byte, target string) ([]byte, error) {
 		value      string
 	}
 	var edits []edit
-	for _, name := range []string{"langbot", "langbot_plugin_runtime", "langbot_box"} {
+	for _, name := range []string{"langbot", "langbot_plugin_runtime", "langbot_box", "langbot_renderer"} {
 		service := mappingValue(services, name)
-		if service == nil && name == "langbot_box" {
+		if service == nil && (name == "langbot_box" || name == "langbot_renderer") {
 			continue
 		}
 		image := mappingValue(service, "image")
@@ -65,15 +65,20 @@ func replaceComposeImages(content []byte, target string) ([]byte, error) {
 			mappingValue(service, "build") != nil || mappingValue(service, "extends") != nil {
 			return nil, fmt.Errorf(i18n.T("Service %s must directly declare an official image, not build, extends or image aliases"), name)
 		}
-		if !strings.HasPrefix(image.Value, DefaultImageRepository+":") || strings.ContainsAny(image.Value, "$\r\n ") {
+		prefix, replacement := DefaultImageRepository+":", target
+		if name == "langbot_renderer" {
+			prefix = rendererImage(DefaultImageRepository, "")
+			replacement = rendererImage(target, target[strings.LastIndex(target, ":")+1:])
+		}
+		if !strings.HasPrefix(image.Value, prefix) || strings.ContainsAny(image.Value, "$\r\n ") {
 			return nil, fmt.Errorf(i18n.T("Service %s is not an upgradable official LangBot image"), name)
 		}
-		original, replacement := image.Value, target
+		original := image.Value
 		switch image.Style {
 		case yaml.SingleQuotedStyle:
-			original, replacement = "'"+original+"'", "'"+target+"'"
+			original, replacement = "'"+original+"'", "'"+replacement+"'"
 		case yaml.DoubleQuotedStyle:
-			original, replacement = strconv.Quote(original), strconv.Quote(target)
+			original, replacement = strconv.Quote(original), strconv.Quote(replacement)
 		case 0:
 		default:
 			return nil, errors.New(i18n.T("Upgrade does not support multiline image declarations"))

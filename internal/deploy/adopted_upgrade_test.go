@@ -17,6 +17,7 @@ func TestAdoptedUpgradePreservesComposeBytesAndSupportsNextUpgrade(t *testing.T)
 	}
 	content := "# existing deployment\r\nservices:\r\n  langbot:\r\n    image: 'rockchin/langbot:latest' # core\r\n    ports: ['15300:5300']\r\n    environment: {KEEP: unchanged}\r\n    volumes: ['./data:/app/data']\r\n  langbot_plugin_runtime: {image: \"rockchin/langbot:latest\", volumes: ['./data/plugins:/app/data/plugins']}\r\n  langbot_box:\r\n    image: rockchin/langbot:latest\r\n    profiles: [all]\r\n  unrelated:\r\n    image: rockchin/langbot:latest\r\n"
 	file := filepath.Join(composeDir, "docker-compose.yaml")
+	content += "  langbot_renderer:\r\n    image: 'rockchin/langbot-renderer:latest' # renderer\r\n"
 	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -29,6 +30,7 @@ func TestAdoptedUpgradePreservesComposeBytesAndSupportsNextUpgrade(t *testing.T)
 		t.Fatal(err)
 	}
 	expected := strings.Replace(content, "rockchin/langbot:latest", "rockchin/langbot:v4.10.10", 3)
+	expected = strings.Replace(expected, "rockchin/langbot-renderer:latest", "rockchin/langbot-renderer:v4.10.10", 1)
 	expected = strings.Replace(expected, "environment: {KEEP:", `environment: {LANGBOT_DEPLOY_SOURCE: "${LANGBOT_DEPLOY_SOURCE}", LANGBOT_DEPLOY_TOOL_VERSION: "${LANGBOT_DEPLOY_TOOL_VERSION}", KEEP:`, 1)
 	if string(updated) != expected {
 		t.Fatalf("unrelated Compose bytes changed:\n%s", updated)

@@ -13,7 +13,7 @@ import (
 func TestUpgradeOwnedComposeBeforeDefaultProfile(t *testing.T) {
 	record, dir := upgradeFixture(t)
 	record.Profile = "all"
-	legacy := renderComposeLayout(record.Asset.Name, record.Port, filepath.Join(record.DataDir, "box"), *record.InstallPorts, false)
+	legacy := renderComposeLayout(record.Asset.Name, record.CoreVersion, record.Port, filepath.Join(record.DataDir, "box"), *record.InstallPorts, false)
 	if strings.Contains(legacy, "langbot_renderer") || !strings.Contains(legacy, `profiles: ["all"]`) {
 		t.Fatal("invalid legacy fixture")
 	}

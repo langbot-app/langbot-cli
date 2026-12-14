@@ -92,7 +92,7 @@ func ComposeForUpgradeWithIndex(record Record, dir, version, index string) ([]by
 		if record.InstallPorts != nil {
 			ports = *record.InstallPorts
 		}
-		updated := []byte(renderCompose(ImageRepository(record)+":"+version, record.Port, filepath.Join(dir, "data", "box"), ports))
+		updated := []byte(renderCompose(ImageRepository(record)+":"+version, version, record.Port, filepath.Join(dir, "data", "box"), ports))
 		updated = composePackageIndex(updated, index)
 		updated = composeAutostart(updated, record.Autostart)
 		return updated, fileDigest(updated), nil
@@ -155,7 +155,7 @@ func ValidateOwnedLayout(record Record, dir string) error {
 		return err
 	}
 	for _, renderer := range []bool{true, false} {
-		current := []byte(renderComposeLayout(record.Asset.Name, record.Port, filepath.Join(dir, "data", "box"), ports, renderer))
+		current := []byte(renderComposeLayout(record.Asset.Name, record.CoreVersion, record.Port, filepath.Join(dir, "data", "box"), ports, renderer))
 		current = composePackageIndex(current, record.PyPIIndex)
 		current = composeAutostart(current, record.Autostart)
 		legacy := []byte(strings.Replace(string(current), deployComposeEnvironment, "", 1))
@@ -172,7 +172,10 @@ func ownedImageReference(record Record) bool {
 }
 
 func PinComposeImage(content []byte, source, target string) []byte {
-	return []byte(strings.ReplaceAll(string(content), "\n    image: "+source+"\n", "\n    image: "+target+"\n"))
+	version := source[strings.LastIndex(source, ":")+1:]
+	replace := strings.NewReplacer("\n    image: "+source+"\n", "\n    image: "+target+"\n",
+		"\n    image: "+rendererImage(source, version)+"\n", "\n    image: "+rendererImage(target, version)+"\n")
+	return []byte(replace.Replace(string(content)))
 }
 
 func InspectUpgradeData(record Record) (dataBytes int64, freeBytes uint64, err error) {
