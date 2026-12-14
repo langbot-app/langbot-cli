@@ -144,6 +144,8 @@ Dùng `--api-key-stdin` cho một lần gọi và dùng riêng `--file -` để 
 
 `adopt` đăng ký triển khai Compose có sẵn để quản lý cục bộ, giữ nguyên cấu hình dịch vụ:
 
+Khi cài bằng Docker hoặc dùng `adopt`, `--profile all` bật Box nhưng không bật trình kết xuất (Compose dùng `default`, hoặc `all` với tệp cũ). Dùng `--profile full` để bật cả trình kết xuất.
+
 ```sh
 lbctl --endpoint http://127.0.0.1:5300 adopt \
   --file /absolute/path/docker-compose.yaml --project langbot --profile all

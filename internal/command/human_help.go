@@ -279,7 +279,7 @@ func flagEnum(command, flag string) []string {
 		return []string{"json", "yaml", "yml"}
 	case "profile":
 		if command == "install" || command == "adopt" {
-			return []string{"basic", "all"}
+			return []string{"basic", "all", "full"}
 		}
 	case "service":
 		if command == "logs" {

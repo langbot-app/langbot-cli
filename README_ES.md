@@ -144,6 +144,8 @@ Cierra stdin tras proporcionar la clave. La espera usa el tiempo resuelto de `--
 
 `adopt` registra un despliegue Compose existente para su gestión local, conservando la configuración de servicios:
 
+Para Docker y `adopt`, `--profile all` incluye Box sin el renderizador (perfil Compose `default`, o `all` en archivos antiguos). Use `--profile full` para incluir el renderizador.
+
 ```sh
 lbctl --endpoint http://127.0.0.1:5300 adopt \
   --file /absolute/path/docker-compose.yaml --project langbot --profile all

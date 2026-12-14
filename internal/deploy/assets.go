@@ -165,8 +165,8 @@ func NewInstallAssets(dir, version, profile string, port int, network InstallNet
 	if profile == "" {
 		profile = "basic"
 	}
-	if profile != "basic" && profile != "all" {
-		return InstallAssets{}, errors.New(i18n.T("profile only supports basic or all"))
+	if !ValidProfile(profile) {
+		return InstallAssets{}, errors.New(i18n.T("profile only supports basic, all or full"))
 	}
 	if port == 0 {
 		port = defaultPort
@@ -191,7 +191,7 @@ func NewInstallAssets(dir, version, profile string, port int, network InstallNet
 		return InstallAssets{}, err
 	}
 	boxEnabled := "false"
-	if profile == "all" {
+	if profile == "all" || profile == "full" {
 		boxEnabled = "true"
 	}
 	environment := deployEnvironment([]byte(fmt.Sprintf("LANGBOT_PLUGIN_RUNTIME_CONTROL_TOKEN=%s\nLANGBOT_BOX_CONTROL_TOKEN=%s\nLANGBOT_BOX_ENABLED=%s\n", pluginToken, boxToken, boxEnabled)), "dev")
@@ -321,6 +321,23 @@ func randomToken() (string, error) {
 }
 
 func renderCompose(image string, port int, boxRoot string, ports InstallPorts) string {
+	return renderComposeLayout(image, port, boxRoot, ports, true)
+}
+
+func renderComposeLayout(image string, port int, boxRoot string, ports InstallPorts, renderer bool) string {
+	boxProfiles, rendererService, rendererURL := `["all"]`, "", ""
+	if renderer {
+		boxProfiles = `["default", "all"]`
+		rendererService = `  langbot_renderer:
+    image: rockchin/langbot-renderer:latest
+    profiles: ["all"]
+    mem_limit: 1536m
+    restart: on-failure
+    networks: [langbot_network]
+
+`
+		rendererURL = "      RENDER__URL: http://langbot_renderer:8080\n"
+	}
 	quotedBoxRoot := strconv.Quote(boxRoot)
 	quotedBoxMount := strconv.Quote(boxRoot + ":" + boxRoot)
 	debugPublication, debugEnvironment := "", ""
@@ -352,7 +369,7 @@ func renderCompose(image string, port int, boxRoot string, ports InstallPorts) s
 
   langbot_box:
     image: %s
-    profiles: ["all"]
+    profiles: %s
     volumes:
       - %s
       - /var/run/docker.sock:/var/run/docker.sock
@@ -363,7 +380,7 @@ func renderCompose(image string, port int, boxRoot string, ports InstallPorts) s
     command: ["uv", "run", "--no-sync", "-m", "langbot_plugin.cli.__init__", "box"]
     networks: [langbot_network]
 
-  langbot:
+%s  langbot:
     image: %s
     volumes:
       - ./data:/app/data
@@ -374,7 +391,7 @@ func renderCompose(image string, port int, boxRoot string, ports InstallPorts) s
       LANGBOT_DEPLOY_TOOL_VERSION: ${LANGBOT_DEPLOY_TOOL_VERSION}
       LANGBOT_PLUGIN_RUNTIME_CONTROL_TOKEN: ${LANGBOT_PLUGIN_RUNTIME_CONTROL_TOKEN}
       LANGBOT_BOX_CONTROL_TOKEN: ${LANGBOT_BOX_CONTROL_TOKEN}
-%s      BOX__ENABLED: ${LANGBOT_BOX_ENABLED}
+%s%s      BOX__ENABLED: ${LANGBOT_BOX_ENABLED}
       BOX__LOCAL__HOST_ROOT: %s
       BOX__LOCAL__DEFAULT_WORKSPACE: default
       BOX__LOCAL__SKILLS_ROOT: skills
@@ -386,5 +403,5 @@ func renderCompose(image string, port int, boxRoot string, ports InstallPorts) s
 networks:
   langbot_network:
     driver: bridge
-`, image, debugPublication, image, quotedBoxMount, image, debugEnvironment, quotedBoxRoot, quotedBoxRoot, port, adapterPublications)
+`, image, debugPublication, image, boxProfiles, quotedBoxMount, rendererService, image, debugEnvironment, rendererURL, quotedBoxRoot, quotedBoxRoot, port, adapterPublications)
 }

@@ -17,7 +17,7 @@ func TestInstallAssetsUsePinnedImageAndRestrictedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if assets.Image != "rockchin/langbot:v4.10.10" || strings.Contains(string(assets.Compose), ":latest") {
+	if assets.Image != "rockchin/langbot:v4.10.10" || strings.Count(string(assets.Compose), "image: "+assets.Image+"\n") != 3 || !strings.Contains(string(assets.Compose), "image: rockchin/langbot-renderer:latest\n") {
 		t.Fatalf("unexpected image: %s\n%s", assets.Image, assets.Compose)
 	}
 	if strings.Contains(string(assets.Compose), "CONTROL_TOKEN=") || !strings.Contains(string(assets.Environment), "LANGBOT_BOX_CONTROL_TOKEN=") {

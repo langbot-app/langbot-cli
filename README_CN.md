@@ -206,6 +206,8 @@ lbctl install --driver docker --version <vX.Y.Z> --dir /absolute/path/second \
 
 `adopt` 将已有 Compose 部署登记为本机受管部署，不改变它的服务配置：
 
+Docker 安装和 `adopt` 的 `--profile all` 包含 Box，不启动渲染器（新版 Compose 用 `default`，旧版用 `all`）。需要渲染器时使用 `--profile full`。
+
 ```sh
 lbctl --endpoint http://127.0.0.1:5300 adopt \
   --file /absolute/path/docker-compose.yaml --project langbot --profile all

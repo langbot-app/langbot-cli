@@ -44,7 +44,7 @@ func InstalledBoxSettings(record Record) (BoxSettings, bool) {
 		return BoxSettings{}, false
 	}
 	if record.Driver == DriverDockerCompose {
-		box.Enabled = record.Profile == "all" || record.Profile == "box"
+		box.Enabled = record.Profile == "all" || record.Profile == "box" || record.Profile == "full"
 	} else {
 		if backend, ok := os.LookupEnv("BOX__BACKEND"); ok {
 			box.Backend = backend

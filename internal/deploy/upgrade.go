@@ -122,7 +122,7 @@ func validateUpgradeLayout(record Record, dir string) error {
 	}
 	if record.Driver != DriverDockerCompose || !filepath.IsAbs(record.ComposeFile) ||
 		!regularFile(record.ComposeFile) || record.DataDir != filepath.Join(filepath.Dir(record.ComposeFile), "data") ||
-		!releaseVersionPattern.MatchString(record.CoreVersion) || (record.Profile != "basic" && record.Profile != "all") {
+		!releaseVersionPattern.MatchString(record.CoreVersion) || !ValidProfile(record.Profile) {
 		return errors.New(i18n.T("Adopted Compose or data directory is outside the supported upgrade scope"))
 	}
 	if fileDigestPath(record.ComposeFile) != record.Asset.Digest {
@@ -140,7 +140,7 @@ func ValidateOwnedLayout(record Record, dir string) error {
 		!regularFile(record.EnvFile) || !releaseVersionPattern.MatchString(record.CoreVersion) {
 		return errors.New(i18n.T("Only default Compose deployments installed by lbctl are supported"))
 	}
-	if record.Profile != "basic" && record.Profile != "all" {
+	if !ValidProfile(record.Profile) {
 		return errors.New(i18n.T("Unsupported deployment profile"))
 	}
 	ports := defaultInstallPorts()
@@ -150,15 +150,20 @@ func ValidateOwnedLayout(record Record, dir string) error {
 	if _, err := ports.hostPorts(record.Port); err != nil {
 		return errors.New(i18n.T("Invalid deployment record port mapping"))
 	}
-	current := []byte(renderCompose(record.Asset.Name, record.Port, filepath.Join(dir, "data", "box"), ports))
-	current = composePackageIndex(current, record.PyPIIndex)
-	current = composeAutostart(current, record.Autostart)
 	actual, err := os.ReadFile(record.ComposeFile)
-	legacy := []byte(strings.Replace(string(current), deployComposeEnvironment, "", 1))
-	if err != nil || (!equalDigest(actual, current) && !equalDigest(actual, legacy)) {
-		return errors.New(i18n.T("Compose assets have changed"))
+	if err != nil {
+		return err
 	}
-	return nil
+	for _, renderer := range []bool{true, false} {
+		current := []byte(renderComposeLayout(record.Asset.Name, record.Port, filepath.Join(dir, "data", "box"), ports, renderer))
+		current = composePackageIndex(current, record.PyPIIndex)
+		current = composeAutostart(current, record.Autostart)
+		legacy := []byte(strings.Replace(string(current), deployComposeEnvironment, "", 1))
+		if equalDigest(actual, current) || equalDigest(actual, legacy) {
+			return nil
+		}
+	}
+	return errors.New(i18n.T("Compose assets have changed"))
 }
 
 func ownedImageReference(record Record) bool {

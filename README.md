@@ -233,6 +233,8 @@ Docker `uninstall --purge-data --yes` removes the managed containers before clea
 
 `adopt` registers an existing Compose deployment for local management while preserving its service configuration:
 
+For Docker installs and `adopt`, `--profile all` includes Box but not the renderer (Compose `default`, or `all` on older files). Use `--profile full` to include the renderer.
+
 ```sh
 lbctl --endpoint http://127.0.0.1:5300 adopt \
   --file /absolute/path/docker-compose.yaml --project langbot --profile all

@@ -97,7 +97,7 @@ func TestDockerAutostartPersistsAcrossUpgradeWithoutRestart(t *testing.T) {
 		if enabled {
 			policy = "restart: unless-stopped"
 		}
-		if err != nil || strings.Count(string(content), policy) != 3 {
+		if err != nil || strings.Count(string(content), policy) != 4 {
 			t.Fatalf("%s: %v", content, err)
 		}
 	}
@@ -140,7 +140,7 @@ func TestLegacyDockerRestartPolicyRemainsUpgradeable(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated, _, err := ComposeForUpgrade(record, dir, "v4.10.10")
-	if err != nil || strings.Count(string(updated), "restart: on-failure") != 3 {
+	if err != nil || strings.Count(string(updated), "restart: on-failure") != 4 {
 		t.Fatalf("%s: %v", updated, err)
 	}
 }

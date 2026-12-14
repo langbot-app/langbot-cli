@@ -1434,7 +1434,7 @@ func newInstallCommand(service *app.Service, deps Dependencies, flags *globalFla
 	cmd.Flags().StringSliceVar(&extras, "extra", nil, i18n.T("Optional dependencies: seekdb,milvus,valkey"))
 	cmd.Flags().BoolVar(&yes, "yes", false, i18n.T("Skip interactive prompts"))
 	cmd.Flags().StringVar(&version, "version", "", i18n.T("LangBot stable Release tag; defaults to the latest release"))
-	cmd.Flags().StringVar(&profile, "profile", "basic", i18n.T("Deployment profile: basic or all"))
+	cmd.Flags().StringVar(&profile, "profile", "basic", i18n.T("Deployment profile: basic, all or full"))
 	cmd.Flags().StringVar(&boxBackend, "box-backend", "", i18n.T("Select Box backend: host, local, docker, nsjail, e2b or off"))
 	cmd.Flags().IntVar(&port, "port", 5300, i18n.T("LangBot HTTP host port"))
 	cmd.Flags().StringVar(&project, "project", deploy.DefaultComposeProject, i18n.T("Unique Compose project name; use different names for multiple instances"))
@@ -1466,7 +1466,7 @@ func newAdoptCommand(service *app.Service, deps Dependencies, flags *globalFlags
 	cmd.Flags().StringVar(&dir, "dir", "", i18n.T("lbctl deployment record directory"))
 	cmd.Flags().StringVar(&file, "file", "", i18n.T("Compose file path"))
 	cmd.Flags().StringVar(&project, "project", "", i18n.T("Compose project name"))
-	cmd.Flags().StringVar(&profile, "profile", "basic", i18n.T("Deployment profile: basic or all"))
+	cmd.Flags().StringVar(&profile, "profile", "basic", i18n.T("Deployment profile: basic, all or full"))
 	return cmd
 }
 

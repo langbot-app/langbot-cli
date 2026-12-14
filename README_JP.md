@@ -144,6 +144,8 @@ Key を渡した後は stdin を閉じてください。入力待機には解決
 
 `adopt` は既存の Compose デプロイを、サービス設定を維持したままローカル管理対象として登録します：
 
+Docker インストールと `adopt` では、`--profile all` は Box を含みますが、レンダラーは起動しません（Compose では `default`、旧形式では `all`）。レンダラーも使う場合は `--profile full` を指定します。
+
 ```sh
 lbctl --endpoint http://127.0.0.1:5300 adopt \
   --file /absolute/path/docker-compose.yaml --project langbot --profile all

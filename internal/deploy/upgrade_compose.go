@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -117,10 +118,11 @@ func ValidateAdoptedUpgradeConfig(record Record, content string) error {
 		return errors.New(i18n.T("Unable to verify adopted Compose mounts"))
 	}
 	dataRoot := upgradeMountPath(record.DataDir)
-	for _, name := range []string{"langbot", "langbot_plugin_runtime", "langbot_box"} {
+	required := RequiredServices(record.Profile)
+	for _, name := range []string{"langbot", "langbot_plugin_runtime", "langbot_box", "langbot_renderer"} {
 		service, exists := config.Services[name]
 		if !exists {
-			if name != "langbot_box" || record.Profile == "all" {
+			if slices.Contains(required, name) {
 				return fmt.Errorf(i18n.T("Compose is missing service %s"), name)
 			}
 			continue

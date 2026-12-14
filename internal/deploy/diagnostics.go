@@ -90,7 +90,7 @@ func (d Diagnostics) Status(ctx context.Context) (StatusResult, error) {
 	} else if !errors.Is(upgradeErr, os.ErrNotExist) {
 		return result, Problem{Kind: "precondition", Msg: i18n.T("Upgrade record is corrupt or unreadable")}
 	}
-	result.RequiredServices = requiredServices(record)
+	result.RequiredServices = RequiredServices(record.Profile)
 	result.Evidence["record"] = "valid"
 	if !regularFile(record.ComposeFile) {
 		result.Evidence["compose_asset"] = "missing_or_invalid"
@@ -465,7 +465,7 @@ func inferStatus(record Record, containers []Container, health map[string]any, h
 		}
 		services[key] = container
 	}
-	required := requiredServices(record)
+	required := RequiredServices(record.Profile)
 	missing := 0
 	for _, service := range required {
 		if _, ok := services[service]; !ok {
@@ -514,11 +514,18 @@ func inferStatus(record Record, containers []Container, health map[string]any, h
 	return "degraded"
 }
 
-func requiredServices(record Record) []string {
+func ValidProfile(profile string) bool {
+	return profile == "basic" || profile == "all" || profile == "full"
+}
+
+func RequiredServices(profile string) []string {
 	services := []string{"langbot", "langbot_plugin_runtime"}
-	profile := strings.ToLower(strings.TrimSpace(record.Profile))
-	if profile == "all" || profile == "box" {
+	profile = strings.ToLower(strings.TrimSpace(profile))
+	if profile == "all" || profile == "box" || profile == "full" {
 		services = append(services, "langbot_box")
+	}
+	if profile == "full" {
+		services = append(services, "langbot_renderer")
 	}
 	return services
 }
