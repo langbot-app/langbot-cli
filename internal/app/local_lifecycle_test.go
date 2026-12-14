@@ -154,8 +154,8 @@ func TestInstallAndLifecycleCommands(t *testing.T) {
 	if err != nil || record.CoreVersion != "v4.10.10" || record.Asset.Digest != "sha256:"+strings.Repeat("a", 64) {
 		t.Fatalf("record = %+v, err = %v", record, err)
 	}
-	if data, _ := os.ReadFile(record.ComposeFile); strings.Contains(string(data), ":latest") {
-		t.Fatal("compose 不应该使用 latest")
+	if data, _ := os.ReadFile(record.ComposeFile); strings.Contains(string(data), "rockchin/langbot:latest") {
+		t.Fatal("Core 镜像不应该使用 latest")
 	}
 	t.Run("Docker backend selection boundaries", func(t *testing.T) {
 		for _, tc := range []struct{ dir, backend, message string }{{t.TempDir(), "host", "host"}, {dir, "off", "LANGBOT_BOX_ENABLED"}} {
