@@ -165,8 +165,11 @@ func NewInstallAssets(dir, version, profile string, port int, network InstallNet
 	if profile == "" {
 		profile = "basic"
 	}
-	if profile != "basic" && profile != "all" {
-		return InstallAssets{}, errors.New(i18n.T("profile only supports basic or all"))
+	if !ValidProfile(profile) {
+		return InstallAssets{}, errors.New(i18n.T("profile only supports basic, all or full"))
+	}
+	if err := ValidateRendererVersion(profile, version); err != nil {
+		return InstallAssets{}, err
 	}
 	if port == 0 {
 		port = defaultPort
@@ -179,7 +182,7 @@ func NewInstallAssets(dir, version, profile string, port int, network InstallNet
 		return InstallAssets{}, err
 	}
 	image := DefaultImageRepository + ":" + version
-	compose := []byte(renderCompose(image, port, filepath.Join(resolved, "data", "box"), ports))
+	compose := []byte(renderCompose(image, version, port, filepath.Join(resolved, "data", "box"), ports))
 	compose = composeAutostart(compose, new(true))
 	sum := sha256.Sum256(compose)
 	pluginToken, err := randomToken()
@@ -191,7 +194,7 @@ func NewInstallAssets(dir, version, profile string, port int, network InstallNet
 		return InstallAssets{}, err
 	}
 	boxEnabled := "false"
-	if profile == "all" {
+	if profile == "all" || profile == "full" {
 		boxEnabled = "true"
 	}
 	environment := deployEnvironment([]byte(fmt.Sprintf("LANGBOT_PLUGIN_RUNTIME_CONTROL_TOKEN=%s\nLANGBOT_BOX_CONTROL_TOKEN=%s\nLANGBOT_BOX_ENABLED=%s\n", pluginToken, boxToken, boxEnabled)), "dev")
@@ -220,7 +223,7 @@ func (a *InstallAssets) SetImageRepository(repository string) error {
 		return errors.New(i18n.T("invalid image repository"))
 	}
 	a.Image = repository + ":" + a.Version
-	a.Compose = []byte(renderCompose(a.Image, a.Port, filepath.Join(a.Dir, "data", "box"), a.Ports))
+	a.Compose = []byte(renderCompose(a.Image, a.Version, a.Port, filepath.Join(a.Dir, "data", "box"), a.Ports))
 	a.Compose = composeAutostart(a.Compose, new(true))
 	a.Digest = fileDigest(a.Compose)
 	return nil
@@ -233,7 +236,7 @@ func (a *InstallAssets) SetPackageIndex(index string) {
 
 func (a *InstallAssets) SetImageReference(reference string) {
 	a.Image = reference
-	a.Compose = []byte(renderCompose(reference, a.Port, filepath.Join(a.Dir, "data", "box"), a.Ports))
+	a.Compose = []byte(renderCompose(reference, a.Version, a.Port, filepath.Join(a.Dir, "data", "box"), a.Ports))
 	a.Compose = composeAutostart(a.Compose, new(true))
 	a.Digest = fileDigest(a.Compose)
 }
@@ -320,7 +323,48 @@ func randomToken() (string, error) {
 	return hex.EncodeToString(value), nil
 }
 
-func renderCompose(image string, port int, boxRoot string, ports InstallPorts) string {
+func ValidateRendererVersion(profile, version string) error {
+	if profile == "full" {
+		const lastCoreWithoutRenderer = "v4.12.2"
+		if order, err := CompareReleaseVersions(version, lastCoreWithoutRenderer); err != nil || order <= 0 {
+			return fmt.Errorf(i18n.T("Core %s does not support --profile full; choose a release with a renderer image"), version)
+		}
+	}
+	return nil
+}
+
+func rendererImage(coreImage, version string) string {
+	return coreImage[:strings.LastIndex(coreImage, "/")+1] + "langbot-renderer:" + version
+}
+
+func PullRenderer(ctx context.Context, runner Runner, profile, repository, version string) error {
+	if profile == "full" {
+		image := rendererImage(repository, version)
+		if _, err := runner.Docker(ctx, "pull", image); err != nil {
+			return fmt.Errorf(i18n.T("Cannot pull renderer image %s for --profile full: %w"), image, err)
+		}
+	}
+	return nil
+}
+
+func renderCompose(image, version string, port int, boxRoot string, ports InstallPorts) string {
+	return renderComposeLayout(image, version, port, boxRoot, ports, true)
+}
+
+func renderComposeLayout(image, version string, port int, boxRoot string, ports InstallPorts, renderer bool) string {
+	boxProfiles, rendererService, rendererURL := `["all"]`, "", ""
+	if renderer {
+		boxProfiles = `["default", "all"]`
+		rendererService = `  langbot_renderer:
+    image: ` + rendererImage(image, version) + `
+    profiles: ["all"]
+    mem_limit: 1536m
+    restart: on-failure
+    networks: [langbot_network]
+
+`
+		rendererURL = "      RENDER__URL: http://langbot_renderer:8080\n"
+	}
 	quotedBoxRoot := strconv.Quote(boxRoot)
 	quotedBoxMount := strconv.Quote(boxRoot + ":" + boxRoot)
 	debugPublication, debugEnvironment := "", ""
@@ -352,7 +396,7 @@ func renderCompose(image string, port int, boxRoot string, ports InstallPorts) s
 
   langbot_box:
     image: %s
-    profiles: ["all"]
+    profiles: %s
     volumes:
       - %s
       - /var/run/docker.sock:/var/run/docker.sock
@@ -363,7 +407,7 @@ func renderCompose(image string, port int, boxRoot string, ports InstallPorts) s
     command: ["uv", "run", "--no-sync", "-m", "langbot_plugin.cli.__init__", "box"]
     networks: [langbot_network]
 
-  langbot:
+%s  langbot:
     image: %s
     volumes:
       - ./data:/app/data
@@ -374,7 +418,7 @@ func renderCompose(image string, port int, boxRoot string, ports InstallPorts) s
       LANGBOT_DEPLOY_TOOL_VERSION: ${LANGBOT_DEPLOY_TOOL_VERSION}
       LANGBOT_PLUGIN_RUNTIME_CONTROL_TOKEN: ${LANGBOT_PLUGIN_RUNTIME_CONTROL_TOKEN}
       LANGBOT_BOX_CONTROL_TOKEN: ${LANGBOT_BOX_CONTROL_TOKEN}
-%s      BOX__ENABLED: ${LANGBOT_BOX_ENABLED}
+%s%s      BOX__ENABLED: ${LANGBOT_BOX_ENABLED}
       BOX__LOCAL__HOST_ROOT: %s
       BOX__LOCAL__DEFAULT_WORKSPACE: default
       BOX__LOCAL__SKILLS_ROOT: skills
@@ -386,5 +430,5 @@ func renderCompose(image string, port int, boxRoot string, ports InstallPorts) s
 networks:
   langbot_network:
     driver: bridge
-`, image, debugPublication, image, quotedBoxMount, image, debugEnvironment, quotedBoxRoot, quotedBoxRoot, port, adapterPublications)
+`, image, debugPublication, image, boxProfiles, quotedBoxMount, rendererService, image, debugEnvironment, rendererURL, quotedBoxRoot, quotedBoxRoot, port, adapterPublications)
 }

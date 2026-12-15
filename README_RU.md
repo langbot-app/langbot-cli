@@ -144,6 +144,8 @@ lbctl context remove dev --yes
 
 `adopt` регистрирует существующее развёртывание Compose для локального управления, сохраняя настройки сервисов:
 
+Для Docker и `adopt` профиль `--profile all` включает Box без рендерера (`default` в Compose, `all` в старых файлах). Для запуска рендерера выберите `--profile full`.
+
 ```sh
 lbctl --endpoint http://127.0.0.1:5300 adopt \
   --file /absolute/path/docker-compose.yaml --project langbot --profile all

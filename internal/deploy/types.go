@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,9 +144,34 @@ func (r DockerRunner) Compose(ctx context.Context, record Record, args ...string
 	if err != nil {
 		return result, err
 	}
-	base := r.composeArgs(contextName, record)
+	record, err = r.resolveComposeProfile(ctx, contextName, record)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	return r.runCompose(ctx, contextName, record, args...)
+}
+
+func (r DockerRunner) resolveComposeProfile(ctx context.Context, contextName string, record Record) (Record, error) {
+	switch strings.ToLower(record.Profile) {
+	case "full":
+		record.Profile = "all"
+	case "all", "box":
+		record.Profile = ""
+		profiles, err := r.runCompose(ctx, contextName, record, "config", "--profiles")
+		if err != nil {
+			return record, err
+		}
+		record.Profile = "all"
+		if slices.Contains(strings.Fields(profiles.Stdout), "default") {
+			record.Profile = "default"
+		}
+	}
+	return record, nil
+}
+
+func (r DockerRunner) runCompose(ctx context.Context, contextName string, record Record, args ...string) (CommandResult, error) {
 	if r.Exec != nil {
-		return r.exec(ctx, append(base, args...)...)
+		return r.exec(ctx, append(r.composeArgs(contextName, record), args...)...)
 	}
 	return captureDockerCommand(ctx, r.composeCommand(ctx, contextName, record, args...))
 }
@@ -161,6 +187,10 @@ func (r DockerRunner) ComposeStream(ctx context.Context, record Record, stdout, 
 		return err
 	}
 	contextName, _, err := r.localContext(ctx)
+	if err != nil {
+		return err
+	}
+	record, err = r.resolveComposeProfile(ctx, contextName, record)
 	if err != nil {
 		return err
 	}
@@ -182,8 +212,8 @@ func (r DockerRunner) composeArgs(contextName string, record Record) []string {
 		base = append(base, "--project-directory", filepath.Dir(record.ComposeFile))
 		base = append(base, "--file", record.ComposeFile)
 	}
-	if strings.EqualFold(record.Profile, "all") || strings.EqualFold(record.Profile, "box") {
-		base = append(base, "--profile", "all")
+	if record.Profile == "all" || record.Profile == "default" {
+		base = append(base, "--profile", record.Profile)
 	}
 	return base
 }

@@ -144,6 +144,8 @@ lbctl context remove dev --yes
 
 `adopt` 將現有 Compose 部署登記為本機受管部署，保留服務設定：
 
+Docker 安裝和 `adopt` 的 `--profile all` 包含 Box，但不啟動渲染器（新版 Compose 用 `default`，舊版用 `all`）。需要渲染器時請用 `--profile full`。
+
 ```sh
 lbctl --endpoint http://127.0.0.1:5300 adopt \
   --file /absolute/path/docker-compose.yaml --project langbot --profile all

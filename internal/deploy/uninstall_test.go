@@ -52,7 +52,7 @@ func TestPurgeDockerRootOwnedData(t *testing.T) {
 			record, dir := upgradeFixture(t)
 			record.Asset.Name = image
 			record.CoreVersion = strings.TrimPrefix(image, ImageRepository(record)+":")
-			compose := composeAutostart([]byte(renderCompose(image, record.Port, filepath.Join(record.DataDir, "box"), defaultInstallPorts())), record.Autostart)
+			compose := composeAutostart([]byte(renderCompose(image, record.CoreVersion, record.Port, filepath.Join(record.DataDir, "box"), defaultInstallPorts())), record.Autostart)
 			if err := os.WriteFile(record.ComposeFile, compose, 0o600); err != nil {
 				t.Fatal(err)
 			}

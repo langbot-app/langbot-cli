@@ -233,6 +233,9 @@ func (s *Service) Upgrade(ctx context.Context, options UpgradeOptions) (response
 		if pullErr != nil {
 			return result.New("precondition", pullErr.Error())
 		}
+		if err := deploy.PullRenderer(operationCtx, diagnostics.Runner, current.Profile, selection.Repository, targetVersion); err != nil {
+			return result.New("precondition", err.Error())
+		}
 		targetSettings := current
 		targetSettings.ApplyUpgradeIndexOverride()
 		deploy.SelectPackageIndex(operationCtx, s.deps.LocalHTTP, &targetSettings, targetVersion, progress.Output(ctx, s.nativeOutput()))

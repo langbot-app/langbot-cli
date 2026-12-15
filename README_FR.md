@@ -144,6 +144,8 @@ Fermez stdin après avoir fourni la clé. L'attente utilise le délai résolu de
 
 `adopt` enregistre un déploiement Compose existant pour la gestion locale, en préservant sa configuration :
 
+Pour Docker et `adopt`, `--profile all` inclut Box sans le moteur de rendu (profil Compose `default`, ou `all` pour les anciens fichiers). Utilisez `--profile full` pour inclure le moteur de rendu.
+
 ```sh
 lbctl --endpoint http://127.0.0.1:5300 adopt \
   --file /absolute/path/docker-compose.yaml --project langbot --profile all

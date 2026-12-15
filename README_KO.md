@@ -144,6 +144,8 @@ Key를 제공한 후 stdin을 닫아야 합니다. 입력 대기는 해석된 `-
 
 `adopt`는 서비스 설정을 유지하면서 기존 Compose 배포를 로컬 관리 대상으로 등록합니다:
 
+Docker 설치 및 `adopt`에서 `--profile all`은 Box를 포함하지만 렌더러는 시작하지 않습니다(Compose의 `default`, 이전 파일에서는 `all`). 렌더러도 사용하려면 `--profile full`을 지정하세요.
+
 ```sh
 lbctl --endpoint http://127.0.0.1:5300 adopt \
   --file /absolute/path/docker-compose.yaml --project langbot --profile all

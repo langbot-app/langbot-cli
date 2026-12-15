@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +81,10 @@ func (s *Service) Install(ctx context.Context, options InstallOptions) (Result, 
 	if options.BoxBackend != "" && !deploy.ValidBoxBackend(options.BoxBackend, true) {
 		return Result{}, result.New("input", i18n.T("Select Box backend: host, local, docker, nsjail, e2b or off"))
 	}
+	options.Profile = strings.ToLower(strings.TrimSpace(options.Profile))
+	if options.Profile == "full" && (options.Driver == deploy.DriverNative || options.BoxBackend == "off") {
+		return Result{}, result.New("input", i18n.T("full requires Docker with Box enabled"))
+	}
 	telemetry.SetEnvironment(ctx, options.Driver, "", options.Region, options.Version)
 	if options.Driver == deploy.DriverNative {
 		return s.installNative(ctx, options)
@@ -103,7 +108,7 @@ func (s *Service) Install(ctx context.Context, options InstallOptions) (Result, 
 		if options.BoxBackend != "" {
 			return Result{}, result.New("input", i18n.T("Cannot use --box-backend on an existing Docker installation.")+" "+i18n.T("For Compose, set LANGBOT_BOX_ENABLED in .env, select the matching Box profile, and recreate the services with docker compose up -d."))
 		}
-		if version != "" && version != existing.CoreVersion || options.Port != 0 && options.Port != existing.Port {
+		if options.Profile == "full" && existing.Profile != "full" || version != "" && version != existing.CoreVersion || options.Port != 0 && options.Port != existing.Port {
 			return Result{}, result.New("precondition", i18n.T("Reuse the existing installation options or use lbctl upgrade"))
 		}
 		if options.DryRun {
@@ -118,7 +123,7 @@ func (s *Service) Install(ctx context.Context, options InstallOptions) (Result, 
 			return Result{}, err
 		}
 	}
-	if options.BoxBackend != "" {
+	if options.BoxBackend != "" && options.Profile != "full" {
 		options.Profile = "all"
 		if options.BoxBackend == "off" {
 			options.Profile = "basic"
@@ -184,6 +189,9 @@ func (s *Service) Install(ctx context.Context, options InstallOptions) (Result, 
 			})
 			if pullErr != nil {
 				return result.New("precondition", pullErr.Error())
+			}
+			if err := deploy.PullRenderer(operationCtx, runner, assets.Profile, selection.Repository, version); err != nil {
+				return result.New("precondition", err.Error())
 			}
 			deploy.SelectPackageIndex(operationCtx, s.deps.LocalHTTP, &settings, version, progress.Output(ctx, s.nativeOutput()))
 			settings.ImageRepository = selection.Repository
@@ -289,8 +297,8 @@ func (s *Service) Adopt(ctx context.Context, options AdoptOptions) (Result, erro
 	if profile == "" {
 		profile = "basic"
 	}
-	if profile != "basic" && profile != "all" {
-		return Result{}, result.New("input", i18n.T("profile only supports basic or all"))
+	if !deploy.ValidProfile(profile) {
+		return Result{}, result.New("input", i18n.T("profile only supports basic, all or full"))
 	}
 	if !loopbackEndpoint(endpoint) {
 		return Result{}, result.New("precondition", i18n.T("adopt only accepts local loopback endpoints"))
@@ -314,6 +322,9 @@ func (s *Service) Adopt(ctx context.Context, options AdoptOptions) (Result, erro
 	}
 	if environmentType(info.Edition) == "cloud" {
 		return Result{}, result.New("precondition", i18n.T("Cloud services cannot be bound to a local lifecycle"))
+	}
+	if err := deploy.ValidateRendererVersion(profile, info.Version); err != nil {
+		return Result{}, result.New("precondition", err.Error())
 	}
 	record := deploy.Record{Driver: deploy.DriverDockerCompose, CoreVersion: info.Version, Profile: profile, ComposeProject: project, ComposeFile: composeFile, DataDir: filepath.Join(filepath.Dir(composeFile), "data"), Endpoint: endpoint, Port: endpointPort(endpoint)}
 	if target.APIKey != "" {
@@ -840,10 +851,7 @@ func missingRequiredServices(raw, profile string) []string {
 	for _, line := range strings.Fields(raw) {
 		available[strings.TrimSpace(line)] = true
 	}
-	required := []string{"langbot", "langbot_plugin_runtime"}
-	if profile == "all" {
-		required = append(required, "langbot_box")
-	}
+	required := deploy.RequiredServices(profile)
 	missing := make([]string, 0)
 	for _, service := range required {
 		if !available[service] {
@@ -876,11 +884,7 @@ func validateLogsOptions(options LocalLogsOptions, record deploy.Record) error {
 	if service == "" {
 		return nil
 	}
-	allowed := map[string]bool{"langbot": true, "langbot_plugin_runtime": true}
-	if record.Profile == "all" || record.Profile == "box" {
-		allowed["langbot_box"] = true
-	}
-	if !allowed[service] {
+	if !slices.Contains(deploy.RequiredServices(record.Profile), service) {
 		return result.New("input", i18n.T("service does not belong to the current deployment"))
 	}
 	return nil

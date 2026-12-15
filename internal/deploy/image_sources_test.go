@@ -332,7 +332,14 @@ func TestPinnedImageSupportsRepeatedUpgrade(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		compose = PinComposeImage(compose, repository+":"+version, repository+"@"+testImageDigest())
+		source := repository + ":" + version
+		if version == "v4.11.8" {
+			repository = "mirror.example:5000/public/rockchin/langbot"
+		}
+		compose = PinComposeImage(compose, source, repository+"@"+testImageDigest())
+		if !strings.Contains(string(compose), "image: mirror.example:5000/public/rockchin/langbot-renderer:"+version+"\n") || strings.Contains(string(compose), ":latest") {
+			t.Fatalf("renderer did not follow upgrade repository and version: %s", compose)
+		}
 		if strings.Count(string(compose), "image: "+repository+"@"+testImageDigest()) != 3 {
 			t.Fatalf("not all services pinned: %s", compose)
 		}
@@ -340,5 +347,6 @@ func TestPinnedImageSupportsRepeatedUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		record.CoreVersion = version
+		record.ImageRepository, record.Asset.Name = repository, repository+"@"+testImageDigest()
 	}
 }
