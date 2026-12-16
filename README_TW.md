@@ -325,7 +325,7 @@ lbctl task get <task-id>
 lbctl task get <task-id> --wait --wait-timeout 10m
 ```
 
-本機等待與伺服器端任務生命週期獨立，可用 `task get` 繼續查詢。
+本機等待逾時後，可以用 `task get` 查看進度。若 lbctl 回報 `task_identity_changed`，表示 Core 已將這個編號指派給另一項任務。請查看相關資源的實際狀態，確認原操作的結果。
 
 ## 受控 API 入口
 

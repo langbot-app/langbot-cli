@@ -315,6 +315,244 @@ func TestNativeLogRotationAndFollowCancellation(t *testing.T) {
 	}
 }
 
+func TestNativeLogTailBoundaries(t *testing.T) {
+	long := strings.Repeat("x", 70<<10)
+	blockLine := strings.Repeat("y", (32<<10)-1) + "\n"
+	for _, tc := range []struct {
+		name, content, want string
+		tail                int
+	}{
+		{"empty", "", "", 3},
+		{"empty last lines", "a\n\n\n", "\n\n", 2},
+		{"only newline", "\n", "\n", 1},
+		{"CRLF", "a\r\nb\r\n", "b\r\n", 1},
+		{"unterminated", "a\nb", "b\n", 1},
+		{"preserve long line", "before\n" + long + "\nafter\n", long + "\nafter\n", 2},
+		{"skip long line", long + "\nafter", "after\n", 1},
+		{"newline before block", "skip\n" + blockLine, blockLine, 1},
+		{"newline at block boundary", "skip\n" + blockLine[1:], blockLine[1:], 1},
+		{"last line spans blocks", "skip\n" + long, long + "\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "logs", "langbot.log"), []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := NativeLogs(t.Context(), dir, &out, tc.tail, false); err != nil || out.String() != tc.want {
+				t.Fatalf("tail = %d bytes, want %d, error %v", out.Len(), len(tc.want), err)
+			}
+		})
+	}
+}
+
+func TestNativeLogFollowPartialLines(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "logs", "langbot.log")
+	if err := os.WriteFile(path+".1", []byte("omitted\nol"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("der\nfirst"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := io.Pipe()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		writer.CloseWithError(NativeLogs(ctx, dir, writer, 2, true))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		reader.Close()
+		<-done
+	})
+	expect := func(want string) {
+		t.Helper()
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(reader, got); err != nil || string(got) != want {
+			t.Fatalf("got %q, want %q: %v", got, want, err)
+		}
+	}
+	expect("older\nfirst")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString(" continued\nunfinished")
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(" continued\nunfinished")
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	expect("\n")
+	if err := os.WriteFile(path, []byte("new log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expect("new log\n")
+}
+
+func TestNativeLogRetainedTail(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// Index 0 is the active file; older archives use their suffix.
+		files map[int]string
+		tail  int
+		want  string
+	}{
+		{"all archives", map[int]string{0: "new\n", 1: "one\n", 2: "two\n", 3: "old\nthree\n", 4: "expired\n"}, 4, "three\ntwo\none\nnew\n"},
+		{"split record", map[int]string{0: "ken\r\nend\n", 1: "skip\nAPI to", 2: "older\n"}, 2, "API token\r\nend\n"},
+		{"split CRLF", map[int]string{0: "\n", 1: "line\r"}, 1, "line\r\n"},
+		{"blank and partial", map[int]string{0: "end", 1: "old\n\n"}, 2, "\nend\n"},
+		{"missing active", map[int]string{1: "retained"}, 3, "retained\n"},
+		{"empty active", map[int]string{0: "", 1: "older\n"}, 1, "older\n"},
+		{"gap between fragments", map[int]string{0: "new\n", 2: "old"}, 2, "old\nnew\n"},
+		{"tail ends at gap", map[int]string{0: "new\n", 2: "old"}, 1, "new\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for i, data := range tc.files {
+				path := filepath.Join(dir, "logs", "langbot.log")
+				if i > 0 {
+					path += fmt.Sprintf(".%d", i)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			if err := NativeLogs(t.Context(), dir, &out, tc.tail, false); err != nil || out.String() != tc.want {
+				t.Fatalf("got %q, want %q, error %v", &out, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestNativeLogFollowRetainedRotations(t *testing.T) {
+	for _, tc := range []struct {
+		name, unread, want string
+		successors         []string
+	}{
+		{"empty replacement", " finished\npart", " finished\npart", []string{""}},
+		{"new data", "tail\n", "tail\nnew\n", []string{"new\n"}},
+		{"multiple rotations within one line", "cret", "cret crosses files\n", []string{" crosses ", "", "files\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "logs", "langbot.log")
+			if err := os.WriteFile(path, []byte("se"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			reader, writer := io.Pipe()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				writer.CloseWithError(NativeLogs(ctx, dir, writer, 1, true))
+			}()
+			t.Cleanup(func() { cancel(); reader.Close(); <-done })
+			expect := func(want string) {
+				t.Helper()
+				b := make([]byte, len(want))
+				if _, err := io.ReadFull(reader, b); err != nil || string(b) != want {
+					t.Fatalf("got %q, want %q, err %v", b, want, err)
+				}
+			}
+			// Block the initial snapshot in the pipe while the writer appends
+			// unseen bytes and rotates up to three times before the next poll.
+			expect("s")
+			appendToLog := func(s string) {
+				t.Helper()
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.WriteString(s)
+				f.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			appendToLog(tc.unread)
+			for i, data := range tc.successors {
+				for j := i; j > 0; j-- {
+					if err := os.Rename(fmt.Sprintf("%s.%d", path, j), fmt.Sprintf("%s.%d", path, j+1)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Rename(path, path+".1"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expect("e" + tc.want)
+			appendToLog(" remainder\n")
+			expect(" remainder\n")
+		})
+	}
+}
+
+func TestNativeLogArchivesSkipAliases(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "logs", "langbot.log")
+	if err := os.WriteFile(path, []byte("current\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// During rotation an already opened file can appear at the next name.
+	if err := os.Link(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".2", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".3", []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := NativeLogs(t.Context(), dir, &out, 4, false); err != nil || out.String() != "old\ncurrent\n" {
+		t.Fatalf("aliases: %q, %v", &out, err)
+	}
+	t.Run("symlink", func(t *testing.T) {
+		external := filepath.Join(t.TempDir(), "external")
+		if err := os.WriteFile(external, []byte("private\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path + ".1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(external, path+".1"); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := NativeLogs(t.Context(), dir, &out, 4, false); err != nil || out.String() != "old\ncurrent\n" {
+			t.Fatalf("symlink: %q, %v", &out, err)
+		}
+	})
+}
+
 func TestNativeHealthUsesHealthz(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/healthz" {

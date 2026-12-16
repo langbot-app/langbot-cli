@@ -44,7 +44,9 @@ func TestNativePackageFailureStepMatchesTelemetry(t *testing.T) {
 			defer client.Close()
 			ctx, operation := client.Begin(context.Background(), "install")
 			service := New(Dependencies{LocalLocatorPath: filepath.Join(root, "locator.yaml")})
-			value, err := service.installNative(ctx, InstallOptions{Dir: filepath.Join(root, "instance"), Version: "v4.11.7", Port: freeLifecyclePort(t), Region: "global"})
+			value, err := service.installNative(ctx, InstallOptions{
+				Dir: filepath.Join(root, "instance"), Version: "v4.11.7", Port: freeLifecyclePort(t), PluginDebugPort: new(freeLifecyclePort(t)), Region: "global",
+			})
 			if err == nil {
 				t.Fatal("expected package failure")
 			}
@@ -81,7 +83,7 @@ func TestNativeInstallFailureDiagnostics(t *testing.T) {
 	service := New(Dependencies{LocalLocatorPath: filepath.Join(root, "locator.yaml")})
 	dir := filepath.Join(root, "中文 instance")
 	value, err := service.installNative(context.Background(), InstallOptions{
-		Dir: dir, Version: "v4.11.7", Port: freeLifecyclePort(t), Region: "global",
+		Dir: dir, Version: "v4.11.7", Port: freeLifecyclePort(t), PluginDebugPort: new(freeLifecyclePort(t)), Region: "global",
 	})
 	if err == nil {
 		t.Fatal("expected prepare failure")
@@ -104,7 +106,9 @@ func TestNativeInstallFailureDiagnostics(t *testing.T) {
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
-	value, err = service.installNative(context.Background(), InstallOptions{Dir: dir, Port: record.Port, Region: "global"})
+	value, err = service.installNative(context.Background(), InstallOptions{
+		Dir: dir, Port: record.Port, PluginDebugPort: &record.NativeDebugPort, Region: "global",
+	})
 	data = value.Data.(map[string]any)
 	if err == nil || data["step"] != "download_uv" || data["version"] != record.CoreVersion {
 		t.Fatalf("retry did not resume recorded version: %+v: %v", data, err)

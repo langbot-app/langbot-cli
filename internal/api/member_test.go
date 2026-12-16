@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/langbot-app/langbot-cli/internal/result"
@@ -130,7 +129,7 @@ func TestMemberRejectionRetainsStatusForResumingWrites(t *testing.T) {
 	defer server.Close()
 	client := Client{}
 	target := Target{Endpoint: server.URL, UserToken: "member"}
-	_, nativeErr := client.UploadDocument(context.Background(), target, "note.md", strings.NewReader("example"))
+	_, nativeErr := client.UploadDocument(context.Background(), target, "note.md", []byte("example"))
 	_, opErr := client.OperationCall(context.Background(), target, "plugin.permissions.update", nil)
 	for _, err := range []error{nativeErr, opErr} {
 		failure := result.AsError(err)

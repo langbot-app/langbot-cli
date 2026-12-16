@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,6 +32,13 @@ func (c Client) ImageDownload(ctx context.Context, target Target, key string, de
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		_, err = applicationResponse(response, target, false)
 		return err
+	}
+	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	page := mediaType == "text/html" || mediaType == "application/xhtml+xml"
+	jsonDocument := mediaType == "application/json" || strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json")
+	if response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusResetContent ||
+		page || jsonDocument {
+		return result.New("incompatible", i18n.T("Expected image data. Check that the endpoint is the Core service root URL."))
 	}
 	if _, err := io.Copy(destination, response.Body); err != nil {
 		return result.New("network", i18n.T("Failed to read or write image"))

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -724,25 +725,25 @@ func (s *Service) KnowledgeBaseIngest(
 func (s *Service) ingestKnowledgeBaseFile(ctx context.Context, identifier, filename string, size int64, parserPluginID string, dryRun bool, wait WaitOptions, preflight WritePreflight, base map[string]any) (Result, error) {
 	client, target := s.writeClient(preflight)
 	if dryRun {
+		err := api.ValidateDocumentUpload(filepath.Base(filename), size)
 		return Result{Data: map[string]any{
 			"operation":               "knowledge_base.ingest",
 			"dry_run":                 true,
 			"server_write":            false,
-			"preconditions_confirmed": true,
+			"preconditions_confirmed": err == nil,
 			"business_validation":     "not_run",
 			"knowledge_base":          base,
 			"file": map[string]any{
 				"name":       filepath.Base(filename),
 				"size_bytes": size,
 			},
-		}, Meta: preflight.Meta()}, nil
+		}, Meta: preflight.Meta()}, err
 	}
-	file, err := os.Open(filename)
+	content, err := readIngestContent(filename, size)
 	if err != nil {
-		return Result{Data: map[string]any{"step": "validated", "knowledge_base": base}, Meta: preflight.Meta()}, result.New("input", i18n.T("Unable to read upload file"))
+		return Result{Data: map[string]any{"step": "validated", "knowledge_base": base}, Meta: preflight.Meta()}, err
 	}
-	defer file.Close()
-	fileID, err := client.UploadDocument(ctx, target, filepath.Base(filename), file)
+	fileID, err := client.UploadDocument(ctx, target, filepath.Base(filename), content)
 	if err != nil {
 		data := map[string]any{"step": "validated", "knowledge_base": base}
 		if result.AsError(err).Type == "result_unknown" {
@@ -1372,7 +1373,8 @@ func (s *Service) PluginConfigUpdate(ctx context.Context, author, name string, b
 		return Result{Meta: preflight.Meta()}, err
 	}
 	client, target := s.writeClient(preflight)
-	if _, err := client.PluginGet(ctx, target, author, name); err != nil {
+	types, err := client.PluginConfigTypes(ctx, target, author, name)
+	if err != nil {
 		return Result{Meta: preflight.Meta()}, err
 	}
 	if dryRun {
@@ -1393,24 +1395,27 @@ func (s *Service) PluginConfigUpdate(ctx context.Context, author, name string, b
 	defer cancel()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	var lastCheck error
 	for {
 		config, err := client.PluginConfig(readbackCtx, target, author, name)
 		if err == nil {
 			actual, ok := pluginConfigValue(config)
-			if ok && observableConfigEqual(body, actual) {
+			if ok && pluginConfigMatches(body, actual, types) {
 				data["verified"] = true
 				data["config"] = actual
 				return Result{Data: data, Meta: preflight.Meta()}, nil
 			}
-		} else if result.AsError(err).HTTPStatus != http.StatusNotFound {
+			lastCheck = verificationError(i18n.T("Plugin configuration differs after update"))
+		} else if failure := result.AsError(err); failure.HTTPStatus == http.StatusNotFound {
+			lastCheck = readbackError(err)
+		} else if lastCheck == nil || failure.HTTPStatus != 0 || ctx.Err() != nil || readbackCtx.Err() != context.DeadlineExceeded {
 			return Result{Data: data, Meta: preflight.Meta()}, readbackError(err)
 		}
+		// The final poll can race our own timer. Keep the last completed
+		// readback instead of turning a known mismatch into a network error.
 		select {
 		case <-readbackCtx.Done():
-			if err != nil {
-				return Result{Data: data, Meta: preflight.Meta()}, readbackError(err)
-			}
-			return Result{Data: data, Meta: preflight.Meta()}, verificationError(i18n.T("Plugin configuration differs after update"))
+			return Result{Data: data, Meta: preflight.Meta()}, lastCheck
 		case <-ticker.C:
 		}
 	}
@@ -2096,6 +2101,36 @@ func validateRegularFile(filename string) error {
 	return nil
 }
 
+func exactTaskTimestamp(value json.Number) (*big.Rat, bool) {
+	// Bound the work to parse alternate decimal spellings. Core emits Unix seconds from time.time().
+	raw := value.String()
+	if len(raw) > 128 {
+		return nil, false
+	}
+	if i := strings.IndexAny(raw, "eE"); i >= 0 && len(strings.TrimLeft(raw[i+1:], "+-0")) > 3 {
+		return nil, false
+	}
+	return new(big.Rat).SetString(raw)
+}
+
+// Core reuses numeric task IDs after a restart. Compare the immutable fields from consecutive reads.
+func checkTaskIdentity(previous, current api.Task) error {
+	if previous.TaskType == current.TaskType && previous.Kind == current.Kind {
+		if previous.CreatedAt == current.CreatedAt {
+			return nil
+		}
+		previousTime, previousOK := exactTaskTimestamp(previous.CreatedAt)
+		currentTime, currentOK := exactTaskTimestamp(current.CreatedAt)
+		if !previousOK || !currentOK {
+			return result.New("incompatible", i18n.T("Cannot compare the task creation times returned by Core. The original outcome is unknown."))
+		}
+		if previousTime.Cmp(currentTime) == 0 {
+			return nil
+		}
+	}
+	return taskStatusError("task_identity_changed", i18n.T("This task ID now refers to a different task. The original outcome is unknown. Check the affected resource before retrying."))
+}
+
 func waitForTask(ctx context.Context, client api.Client, target api.Target, identifier string, options WaitOptions) (*api.Task, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -2126,6 +2161,11 @@ func waitForTask(ctx context.Context, client api.Client, target api.Target, iden
 				failure.Message = i18n.T("Asynchronous task record does not exist or was removed")
 			}
 			return nil, err
+		}
+		if lastTask != nil {
+			if err := checkTaskIdentity(*lastTask, task); err != nil {
+				return lastTask, err
+			}
 		}
 		taskValue := &task
 		lastTask = taskValue

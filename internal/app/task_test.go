@@ -505,6 +505,51 @@ func TestKnowledgeJournalDryRunAndDirectoryJournalExclusion(t *testing.T) {
 	}
 }
 
+func TestKnowledgeJournalPreviewChecksOnlyPendingUploadSizes(t *testing.T) {
+	fixture := newKnowledgeJournalFixture(t)
+	large := filepath.Join(filepath.Dir(fixture.file), "large.txt")
+	if err := os.WriteFile(large, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(large, maxExtensionUploadBytes); err != nil {
+		t.Fatal(err)
+	}
+	preview := func(resume bool) (Result, error) {
+		return fixture.service.KnowledgeBaseIngestJournal(context.Background(), "kb-a", nil, filepath.Dir(fixture.file), "parser-a", fixture.path, resume, true, WaitOptions{}, CheckOptions{ContextSet: true, Context: "production"})
+	}
+	value, err := preview(false)
+	if err == nil || result.AsError(err).Kind != "input" {
+		t.Fatalf("initial preview error = %v", err)
+	}
+	data := value.Data.(map[string]any)
+	counts := data["summary"].(map[string]int)
+	rows := data["files"].([]ingestJournalFile)
+	if counts["planned"] != 1 || counts["failed"] != 1 || rows[1].Phase != "failed" || rows[1].Problem != "upload_preflight_failed" {
+		t.Fatalf("mixed preview = %+v, %+v", counts, rows)
+	}
+	if _, err := os.Stat(fixture.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preview changed journal: %v", err)
+	}
+	rows[1].Phase, rows[1].Problem, rows[1].FileID = "uploaded", "", "previously-confirmed"
+	prior := ingestJournal{Version: 1, InstanceUUID: fixture.instance, WorkspaceUUID: fixture.workspace,
+		KnowledgeBase: "kb-a", Parser: "parser-a", Files: rows}
+	saved, err := json.Marshal(prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fixture.path, saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	value, err = preview(true)
+	if err != nil || value.Data.(map[string]any)["summary"].(map[string]int)["uploaded"] != 1 {
+		t.Fatalf("already-uploaded document revalidated: %v, %+v", err, value)
+	}
+	after, err := os.ReadFile(fixture.path)
+	if err != nil || string(after) != string(saved) || fixture.uploads != 0 || fixture.stores != 0 {
+		t.Fatalf("preview changed existing journal or server: %v", err)
+	}
+}
+
 func TestKnowledgeJournalRejectsZipAndMalformedJournal(t *testing.T) {
 	fixture := newKnowledgeJournalFixture(t)
 	zip := filepath.Join(filepath.Dir(fixture.file), "archive.zip")
@@ -587,7 +632,7 @@ func TestWaitForTaskPollsUntilSuccess(t *testing.T) {
 	var calls atomic.Int32
 	client := api.Client{Transport: taskRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		if calls.Add(1) == 1 {
-			return taskResponse(`{"code":0,"data":{"id":1,"task_type":"user","kind":"knowledge_base.store","status":"running","error":null,"result":null,"created_at":1.0}}`), nil
+			return taskResponse(`{"code":0,"data":{"id":1,"task_type":"user","kind":"knowledge_base.store","status":"running","error":null,"result":null,"created_at":1}}`), nil
 		}
 		return taskResponse(`{"code":0,"data":{"id":1,"task_type":"user","kind":"knowledge_base.store","status":"succeeded","error":null,"result":{"file_id":"file-a"},"created_at":1.0}}`), nil
 	})}
@@ -597,6 +642,29 @@ func TestWaitForTaskPollsUntilSuccess(t *testing.T) {
 	})
 	if err != nil || task.Status != "succeeded" || calls.Load() != 2 {
 		t.Fatalf("waitForTask() = %#v, error = %v, calls = %d", task, err, calls.Load())
+	}
+}
+
+func TestTaskIdentityUsesExactCreationTimeAndKind(t *testing.T) {
+	first := api.Task{TaskType: "user", Kind: "plugin-operation", CreatedAt: "1700000000.00000001"}
+	for _, tc := range []struct {
+		taskType, kind, timestamp, errorType string
+	}{
+		{"user", "plugin-operation", "1.70000000000000001e9", ""},
+		{"user", "plugin-operation", "1700000000.00000002", "task_identity_changed"},
+		{"user", "knowledge-operation", "1700000000.00000001", "task_identity_changed"},
+		{"system", "plugin-operation", "1700000000.00000001", "task_identity_changed"},
+		{"user", "plugin-operation", "1e-1000000", "incompatible"},
+		{"user", "plugin-operation", "1." + strings.Repeat("0", 256), "incompatible"},
+	} {
+		current := api.Task{TaskType: tc.taskType, Kind: tc.kind, CreatedAt: json.Number(tc.timestamp)}
+		var errorType string
+		if err := checkTaskIdentity(first, current); err != nil {
+			errorType = result.AsError(err).Type
+		}
+		if errorType != tc.errorType {
+			t.Errorf("checking task %+v: got %q, want %q", current, errorType, tc.errorType)
+		}
 	}
 }
 
@@ -653,6 +721,30 @@ func TestWaitForTaskTimeoutIncludesInFlightRequest(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > 250*time.Millisecond {
 		t.Fatalf("wait timeout did not bound the in-flight request: %s", elapsed)
+	}
+}
+
+func TestIngestSnapshotBoundedWhenInputSizeChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "document.txt")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int64{0, 3, 8, 12} {
+		content, err := readIngestContent(path, size)
+		if err != nil || string(content) != "original" {
+			t.Fatalf("size hint %d, snapshot = %q, error = %v", size, content, err)
+		}
+	}
+	original, err := readIngestContent(path, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxExtensionUploadBytes+100); err != nil {
+		t.Fatal(err)
+	}
+	content, err := readIngestContent(path, 8)
+	if err != nil || int64(len(content)) != maxExtensionUploadBytes+1 || string(original) != "original" {
+		t.Fatalf("growth after inspection: buffered %d, original %q, error %v", len(content), original, err)
 	}
 }
 

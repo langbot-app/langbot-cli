@@ -325,7 +325,7 @@ lbctl task get <task-id>
 lbctl task get <task-id> --wait --wait-timeout 10m
 ```
 
-L'attente locale et le cycle de vie serveur sont indépendants ; poursuivez le suivi avec `task get`.
+Si le délai d’attente local expire, vous pouvez suivre la progression avec `task get`. Si lbctl signale `task_identity_changed`, Core a réattribué cet identifiant. Consultez l’état de la ressource concernée pour connaître le résultat de l’opération initiale.
 
 ## Accès API contrôlé
 

@@ -325,7 +325,7 @@ lbctl task get <task-id>
 lbctl task get <task-id> --wait --wait-timeout 10m
 ```
 
-로컬 대기와 서버 작업 수명 주기는 독립적이며 `task get`으로 계속 조회할 수 있습니다.
+로컬 대기 시간이 초과되면 `task get`으로 진행 상황을 확인할 수 있습니다. lbctl이 `task_identity_changed`를 반환하면 Core가 같은 ID를 다른 작업에 할당한 것입니다. 원래 작업의 결과는 대상 리소스의 상태를 확인하세요.
 
 ## 제어된 API 접근
 

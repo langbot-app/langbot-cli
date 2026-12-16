@@ -492,7 +492,7 @@ lbctl task get <task-id>
 lbctl task get <task-id> --wait --wait-timeout 10m
 ```
 
-Local waiting and server-side task lifecycles are independent; continue checking with `task get`.
+If a local wait times out, you can check progress with `task get`. If lbctl reports `task_identity_changed`, Core has reused the task ID. Check the affected resource to find out how the original operation ended.
 
 ## Privacy
 
@@ -810,6 +810,6 @@ Human and JSON/YAML reports retain each ID, destination, stage, expected size/di
 
 ### Binary files
 
-Binary uploads keep the existing multipart routes. `file image get <key> -O image.png` downloads original bytes from `/api/v1/files/image/<key>`, including on Core v4.11.8 without `operation.invoke`. Without `-O`, it writes binary stdout only when stdout is not a terminal. This command emits no JSON success envelope.
+Binary uploads keep the existing multipart routes. `file image get <key> -O image.png` downloads original bytes from `/api/v1/files/image/<key>`, including on Core v4.11.8 without `operation.invoke`. Without `-O`, it writes binary stdout only when stdout is not a terminal. This command emits no JSON success envelope. When stdout carries the image, errors go to stderr. An HTML or JSON response leaves an existing output file intact.
 
 With Core's `operation.binary_base64` support, `op call file.image.get --file request.json` preserves the base64 fields as JSON (`output_schema` marks them with `contentEncoding: base64`). Add `--decode-binary content -O image.png` to decode the named top-level field into a file instead. Both flags are required together. The system wizard is excluded because it manages WebUI onboarding state rather than a headless resource workflow.

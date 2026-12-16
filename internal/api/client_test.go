@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -338,6 +339,80 @@ func TestCapabilitiesUsesPrefixAndKeepsMissingOperationsUnknown(t *testing.T) {
 	}
 }
 
+func TestDocumentUploadMultipartLengthAndReplay(t *testing.T) {
+	target := Target{Endpoint: "https://fixture.invalid"}
+	document := []byte{0, 1, 255}
+	const filename = `文"本.txt`
+	var overhead, calls int
+	client := Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.GetBody == nil || req.ContentLength <= int64(len(document)) {
+			t.Fatalf("multipart length = %d, replayable = %v", req.ContentLength, req.GetBody != nil)
+		}
+		if calls == 1 {
+			overhead = int(req.ContentLength) - len(document)
+			// Open an independent copy after consuming part of the original request.
+			first := make([]byte, 1)
+			if _, err := io.ReadFull(req.Body, first); err != nil {
+				t.Fatal(err)
+			}
+			replay, err := req.GetBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replay.Close()
+			replica, err := io.ReadAll(replay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rest, err := io.ReadAll(req.Body)
+			if err != nil || !bytes.Equal(append(first, rest...), replica) || int64(len(replica)) != req.ContentLength {
+				t.Fatalf("replayed multipart differs or length is incorrect: %v", err)
+			}
+			req.Body = io.NopCloser(bytes.NewReader(replica))
+			mr, err := req.MultipartReader()
+			if err != nil {
+				t.Fatal(err)
+			}
+			part, err := mr.NextPart()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(part)
+			if err != nil || part.FormName() != "file" || part.FileName() != filename || !bytes.Equal(got, document) {
+				t.Fatalf("incorrect multipart document: %v", err)
+			}
+			if _, err := mr.NextPart(); err != io.EOF {
+				t.Fatalf("trailing multipart part: %v", err)
+			}
+		} else if req.ContentLength != maxUploadBytes {
+			t.Fatalf("exact boundary sent %d bytes", req.ContentLength)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"file_id":"file-a"}}`))}, nil
+	})}
+	upload := func() error {
+		_, err := client.UploadDocument(context.Background(), target, filename, document)
+		return err
+	}
+	if err := upload(); err != nil {
+		t.Fatal(err)
+	}
+	document = make([]byte, maxUploadBytes-overhead+1)
+	if err := ValidateDocumentUpload(filename, int64(len(document))); err == nil {
+		t.Fatal("preview accepted oversized multipart")
+	}
+	if err := upload(); err == nil || result.AsError(err).Type != "input" || calls != 1 {
+		t.Fatalf("oversized multipart = %v, calls = %d", err, calls)
+	}
+	document = document[:len(document)-1]
+	if err := ValidateDocumentUpload(filename, int64(len(document))); err != nil {
+		t.Fatalf("preview rejected exact boundary: %v", err)
+	}
+	if err := upload(); err != nil || calls != 2 {
+		t.Fatalf("exactly-full multipart = %v, calls = %d", err, calls)
+	}
+}
+
 func TestTaskAndKnowledgeBaseClientMethods(t *testing.T) {
 	var paths []string
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
@@ -378,7 +453,7 @@ func TestTaskAndKnowledgeBaseClientMethods(t *testing.T) {
 	if err != nil || taskID != "18" {
 		t.Fatalf("KnowledgeBaseStoreFile() = %q, error = %v", taskID, err)
 	}
-	fileID, err := client.UploadDocument(context.Background(), target, "sample.txt", strings.NewReader("hello"))
+	fileID, err := client.UploadDocument(context.Background(), target, "sample.txt", []byte("hello"))
 	if err != nil || fileID != "file-a" {
 		t.Fatalf("UploadDocument() = %q, error = %v", fileID, err)
 	}
@@ -390,6 +465,28 @@ func TestTaskAndKnowledgeBaseClientMethods(t *testing.T) {
 	}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths = %#v, want %#v", paths, want)
+	}
+}
+
+func TestPluginConfigTypesKeepManifestPrivate(t *testing.T) {
+	const data = `{"code":0,"data":{"plugin":{"author":"a","name":"p","manifest":{"manifest":{"spec":{"config":[
+		{"name":"count","type":" INT ","default":"private-default"},
+		{"name":"enabled","type":"boolean"},{"name":"ambiguous","type":"int"},{"name":"ambiguous","type":"bool"}
+	]}}}}}}`
+	client := Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/plugins/a/p" {
+			t.Errorf("unexpected request %s %s", req.Method, req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	target := Target{Endpoint: "http://example.test", APIKey: "key"}
+	types, err := client.PluginConfigTypes(context.Background(), target, "a", "p")
+	if err != nil || types["count"] != "int" || types["enabled"] != "boolean" || types["ambiguous"] != "" {
+		t.Fatalf("types = %v, err = %v", types, err)
+	}
+	view, err := client.PluginGet(context.Background(), target, "a", "p")
+	if err != nil || !reflect.DeepEqual(view, map[string]any{"author": "a", "name": "p"}) {
+		t.Fatalf("view = %v, err = %v", view, err)
 	}
 }
 

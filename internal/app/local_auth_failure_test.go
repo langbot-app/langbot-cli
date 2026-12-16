@@ -198,7 +198,9 @@ func nativeAuthFailureFixture(t *testing.T, content string) (*Service, deploy.Re
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	t.Setenv("LANGBOT_HOME", root)
-	record := deploy.Record{Driver: deploy.DriverNative, DeploymentID: "local-auth-failure", Name: "default", CoreVersion: "v4.11.7", Port: freeLifecyclePort(t),
+	// Parallel deploy tests intentionally occupy the default debug and Box ports.
+	record := deploy.Record{Driver: deploy.DriverNative, DeploymentID: "local-auth-failure", Name: "default", CoreVersion: "v4.11.7",
+		Port: freeLifecyclePort(t), NativeDebugPort: freeLifecyclePort(t),
 		DataDir: filepath.Join(dir, "data"), ToolsDir: filepath.Join(root, "tools"), ServiceManager: "systemd-user", Region: "global"}
 	record.Endpoint = fmt.Sprintf("http://127.0.0.1:%d", record.Port)
 	deploy.SetInstallDefaults(&record)
@@ -256,7 +258,9 @@ func TestNativeLocalAuthFailuresDoNotStopLifecycle(t *testing.T) {
 				var err error
 				switch action {
 				case "install", "repair":
-					response, err = service.installNative(context.Background(), InstallOptions{Dir: dir, Version: record.CoreVersion, Port: record.Port, Region: "global"})
+					response, err = service.installNative(context.Background(), InstallOptions{
+						Dir: dir, Version: record.CoreVersion, Port: record.Port, PluginDebugPort: &record.NativeDebugPort, Region: "global",
+					})
 				case "upgrade":
 					response, err = service.Upgrade(context.Background(), UpgradeOptions{CheckOptions: CheckOptions{LocalDir: dir}, Version: "v4.11.8", Yes: true})
 				default:
