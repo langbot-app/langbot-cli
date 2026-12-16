@@ -528,7 +528,8 @@ func TestLogSanitizationRemovesANSIAndKnownTokens(t *testing.T) {
 
 func freeLifecyclePort(t *testing.T) int {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	// Native preflight also binds the wildcard address, which can be busy even when loopback is free.
+	listener, err := net.Listen("tcp", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}

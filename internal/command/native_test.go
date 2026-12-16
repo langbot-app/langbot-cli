@@ -15,7 +15,8 @@ import (
 func TestNativeDefaultDryRunIsMachineReadableAndDoesNotInstall(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("LANGBOT_HOME", root)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	// Match the wildcard bind in native port preflight.
+	listener, err := net.Listen("tcp", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}
