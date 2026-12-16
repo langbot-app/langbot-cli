@@ -15,15 +15,23 @@ import (
 func TestNativeDefaultDryRunIsMachineReadableAndDoesNotInstall(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("LANGBOT_HOME", root)
-	// Match the wildcard bind in native port preflight.
-	listener, err := net.Listen("tcp", ":0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	listener.Close()
+	// Deploy tests occupy 5401 and 5410. Reserve both test ports together before preflight.
+	var ports [2]string
+	func() {
+		for i := range ports {
+			listener, err := net.Listen("tcp", ":0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			ports[i] = strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+		}
+	}()
 	var output, diagnostic bytes.Buffer
-	code := executeChinese(context.Background(), []string{"install", "--version", "v4.11.8", "--region", "global", "--port", strconv.Itoa(port), "--dry-run", "--output", "json"}, Dependencies{Out: &output, Err: &diagnostic})
+	code := executeChinese(context.Background(), []string{
+		"install", "--version", "v4.11.8", "--region", "global", "--port", ports[0],
+		"--plugin-debug-port", ports[1], "--dry-run", "--output", "json",
+	}, Dependencies{Out: &output, Err: &diagnostic})
 	var envelope struct {
 		Data map[string]any `json:"data"`
 	}
