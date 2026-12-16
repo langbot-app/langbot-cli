@@ -124,7 +124,17 @@ func nativeCopyData(ctx context.Context, source, target string) error {
 			return os.MkdirAll(filepath.Join(target, rel), 0o700)
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf(i18n.T("cannot back up symlink %s"), rel)
+			// Plugins create links in their data (e.g. CodexAgent's per-run
+			// home links to shared sessions). Copy the link itself, never its
+			// target, so the backup and a rollback restore it verbatim.
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if err := os.Symlink(link, filepath.Join(target, rel)); err != nil {
+				return fmt.Errorf(i18n.T("cannot back up symlink %s"), rel)
+			}
+			return nil
 		}
 		input, err := os.Open(path)
 		if err != nil {

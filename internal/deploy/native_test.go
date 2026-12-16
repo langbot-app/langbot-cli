@@ -247,6 +247,49 @@ func TestNativeBackupExcludesRebuildableDataAndRetainsThree(t *testing.T) {
 	}
 }
 
+func TestNativeBackupAndRestoreKeepSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs extra privileges on Windows")
+	}
+	dir, record := nativeFixture(t)
+	home := filepath.Join(record.DataDir, "plugin-runtime", "artifacts", "sha256", "abc", "code", ".langbot-codex-home", "run")
+	shared := filepath.Join(record.DataDir, "plugin-runtime", "artifacts", "sha256", "abc", "code", ".langbot-codex-home", "shared")
+	for _, path := range []string{home, filepath.Join(shared, "sessions")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(shared, "sessions", "s.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../shared/sessions", filepath.Join(home, "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/nonexistent/target", filepath.Join(home, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := BackupNative(context.Background(), dir, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := filepath.Join(t.TempDir(), "data")
+	if err := nativeCopyData(context.Background(), filepath.Join(backup, "data"), restored); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{filepath.Join(backup, "data"), restored} {
+		rel, _ := filepath.Rel(record.DataDir, home)
+		for name, want := range map[string]string{"sessions": "../shared/sessions", "dangling": "/nonexistent/target"} {
+			link, err := os.Readlink(filepath.Join(root, rel, name))
+			if err != nil || link != want {
+				t.Fatalf("%s/%s = %q, %v; want link %q", root, name, link, err, want)
+			}
+		}
+		if data, err := os.ReadFile(filepath.Join(root, rel, "sessions", "s.jsonl")); err != nil || string(data) != "x" {
+			t.Fatalf("shared file through link = %q, %v", data, err)
+		}
+	}
+}
+
 func TestNativeEnvironmentAndPinnedUVPlatforms(t *testing.T) {
 	for _, platform := range []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64"} {
 		if asset := UVAssets[platform]; asset.Name == "" || len(asset.SHA256) != 64 {
