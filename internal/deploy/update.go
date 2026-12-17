@@ -324,7 +324,7 @@ func InstalledUpgradeVersion(dir string) string {
 		return ""
 	}
 	record, err := (Store{Dir: dir}).Read()
-	if err != nil || record.Uninstalled || (record.Driver != DriverDockerCompose && record.Driver != DriverNative) {
+	if err != nil || record.Uninstalled || record.MigratedTo != "" || (record.Driver != DriverDockerCompose && record.Driver != DriverNative) {
 		return ""
 	}
 	return record.CoreVersion

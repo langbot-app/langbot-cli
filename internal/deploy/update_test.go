@@ -56,13 +56,17 @@ func TestUpdateCacheListsInstalledUpgradableDeployments(t *testing.T) {
 	for _, tc := range []struct {
 		name, driver string
 		removed      bool
+		migratedTo   string
 	}{
-		{"live", DriverDockerCompose, false},
-		{"removed", DriverNative, true},
-		{"legacy", DriverNativeProcess, false},
+		{"live", DriverDockerCompose, false, ""},
+		{"removed", DriverNative, true, ""},
+		{"legacy", DriverNativeProcess, false, ""},
+		{"migrated", DriverNative, false, filepath.Join(home, "live")},
 	} {
 		dir := filepath.Join(home, tc.name)
-		err := (Store{Dir: dir}).Write(context.Background(), Record{Driver: tc.driver, CoreVersion: "v4.11.7", Uninstalled: tc.removed})
+		err := (Store{Dir: dir}).Write(context.Background(), Record{
+			Driver: tc.driver, CoreVersion: "v4.11.7", Uninstalled: tc.removed, MigratedTo: tc.migratedTo,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
