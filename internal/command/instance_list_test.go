@@ -124,7 +124,8 @@ func TestUpgradeBackupsRemainOfflineAndRenderHumanAndAgentResults(t *testing.T) 
 						t.Fatalf("missing %s: %s", want, &out)
 					}
 				}
-				if lang == "zh-Hans" && !strings.Contains(out.String(), "未验证备份内容") {
+				if lang == "zh-Hans" && (!strings.Contains(out.String(), "未验证备份内容") ||
+					!strings.Contains(out.String(), "源版本") || !strings.Contains(out.String(), "部署方式")) {
 					t.Fatal(out.String())
 				}
 				if lang == "en" && !strings.Contains(out.String(), "restoration safety") {

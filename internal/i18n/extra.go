@@ -147,6 +147,7 @@ func init() {
 		"Payload contents and restoration safety were not verified.":                             "未验证备份内容完整性及恢复安全性。",
 		"No recorded upgrade backups found.":                                                     "未找到升级备份记录。",
 		"Some backup metadata is unavailable; valid entries are retained.":                       "部分备份元数据不可用，已保留可读取的条目。",
+		"Source version": "源版本", "Driver": "部署方式",
 		"Backup root": "备份根目录", "Manifest-listed payload bytes": "清单所列载荷字节数",
 		"Metadata status": "元数据状态", "Referenced by current upgrade state": "当前升级状态引用",
 		"Current upgrade state": "当前升级状态", "Data directory present": "data 目录存在", "Failed-data directory present": "failed-data 目录存在",

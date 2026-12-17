@@ -46,8 +46,8 @@ var humanFieldLabels = map[string]string{
 	"deployments": i18n.Source("Local deployment"), "discovered_deployments": i18n.Source("Discovered deployments"), "deployment_id": i18n.Source("Deployment ID"),
 	"project": i18n.Source("Compose project"), "binding": i18n.Source("Registration status"), "compose_file": i18n.Source("Compose file"), "skipped_projects": i18n.Source("Skipped items"),
 
-	"source_version": i18n.Source("Source version"),
-	"backup_root":    i18n.Source("Backup root"), "manifest_payload_bytes": i18n.Source("Manifest-listed payload bytes"),
+	"source_version": i18n.Source("Source version"), "driver": i18n.Source("Driver"),
+	"backup_root": i18n.Source("Backup root"), "manifest_payload_bytes": i18n.Source("Manifest-listed payload bytes"),
 	"metadata_status": i18n.Source("Metadata status"), "current_state_referenced": i18n.Source("Referenced by current upgrade state"),
 	"current_state": i18n.Source("Current upgrade state"), "data_present": i18n.Source("Data directory present"), "failed_data_present": i18n.Source("Failed-data directory present"),
 
