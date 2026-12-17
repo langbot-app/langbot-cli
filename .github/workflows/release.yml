@@ -1,29 +1,34 @@
 name: Build Release Artifacts
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag on a verified main commit (e.g. v1.2.3)
+        required: true
+        type: string
+
+concurrency: release-${{ inputs.tag }}
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.8"
-          cache: true
-
-      - name: Validate release tag
+      - name: Require successful main checks for the tagged commit
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
@@ -31,12 +36,24 @@ jobs:
             exit 1
           fi
 
-      - name: Check and build
+          sha=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$sha" \
+            --jq '.workflow_runs | max_by(.run_number) | .conclusion')
+          if [[ "$result" != success ]]; then
+            echo "::error::No successful latest main checks for $sha. Check CLI checks before publishing."
+            exit 1
+          fi
+          git checkout --detach "$sha"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.8"
+          cache: true
+
+      - name: Build versioned binaries
         env:
-          VERSION: ${{ github.event.release.tag_name }}
-        run: |
-          make check
-          make cross-build
+          VERSION: ${{ inputs.tag }}
+        run: make cross-build
 
       - name: Package release assets
         shell: bash
@@ -51,11 +68,29 @@ jobs:
           cp install.ps1 "$release_dir/"
 
           cd "$release_dir"
+          for binary in lbctl_{darwin,linux}_{amd64,arm64} lbctl_windows_{amd64,arm64}.exe; do
+            gzip -dc "$binary.gz" | cmp - "$binary"
+          done
+          for file in *; do
+            if [[ ! -s "$file" || $(stat -c %s "$file") -gt 26214400 ]]; then
+              echo "::error::$file must be nonempty and at most 25 MiB for the download mirror."
+              exit 1
+            fi
+          done
           sha256sum lbctl_* install.sh install.ps1 > checksums.txt
 
-      - name: Upload to GitHub Release
+      - name: Publish with all assets attached
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
         run: |
-          gh release upload "$RELEASE_TAG" ./dist/release/*
+          remote=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)
+          if [[ "$remote" != "$(git rev-parse "refs/tags/$RELEASE_TAG")" ]]; then
+            echo "::error::The tag moved during the build."
+            exit 1
+          fi
+          flags=(--verify-tag --generate-notes)
+          if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$RELEASE_TAG" "${flags[@]}" ./dist/release/*
