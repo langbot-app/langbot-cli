@@ -281,6 +281,33 @@ func TestUpgradeBackupInventoryIsolatesInvalidForeignAndLargeMetadata(t *testing
 	}
 }
 
+func TestUpgradeBackupInventoryAllowsParentAliasButRejectsLinkedBackups(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "instance")
+	if err := (Store{Dir: dir}).Write(t.Context(), Record{DeploymentID: "test", Driver: DriverNative}); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(filepath.Dir(dir), alias); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	root := filepath.Join(dir, "backups")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListUpgradeBackups(t.Context(), filepath.Join(alias, "instance")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListUpgradeBackups(t.Context(), dir); !errors.Is(err, ErrNotManaged) {
+		t.Fatalf("linked backup root: %v", err)
+	}
+}
+
 func TestUpgradeBackupInventoryNativeAndMissingReference(t *testing.T) {
 	record, dir := upgradeFixture(t)
 	got, err := ListUpgradeBackups(context.Background(), dir)

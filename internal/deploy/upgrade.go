@@ -598,8 +598,9 @@ func ListUpgradeBackups(ctx context.Context, dir string) (UpgradeBackupInventory
 		}
 	}
 	referenceSeen := false
-	// Inspect ancestors only; never recurse or follow a symlink to another root.
-	for current := rootPath; ; current = filepath.Dir(current) {
+	// Reject links at the backup boundary, but allow system aliases above it
+	// (for example, /var on macOS).
+	for _, current := range []string{rootPath, filepath.Dir(rootPath)} {
 		info, statErr := os.Lstat(current)
 		if errors.Is(statErr, os.ErrNotExist) && current == rootPath {
 			if referencePath != "" {
@@ -609,9 +610,6 @@ func ListUpgradeBackups(ctx context.Context, dir string) (UpgradeBackupInventory
 		}
 		if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return inventory, ErrNotManaged
-		}
-		if filepath.Dir(current) == current {
-			break
 		}
 	}
 	root, err := os.OpenRoot(rootPath)
