@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +43,7 @@ type UpgradeState struct {
 	BeforeContainers []Container `json:"before_containers,omitempty" yaml:"before_containers,omitempty"`
 	Phase            string      `json:"phase" yaml:"phase"`
 	FailureStep      string      `json:"failure_step,omitempty" yaml:"failure_step,omitempty"`
+	RetriedAfter     string      `json:"retried_after,omitempty" yaml:"retried_after,omitempty"`
 	UpdatedAt        time.Time   `json:"updated_at" yaml:"updated_at"`
 }
 
@@ -504,4 +508,258 @@ func CheckUpgradeInterrupted(dir string) error {
 		return errors.New(i18n.T("An upgrade is unfinished; run status and doctor first"))
 	}
 	return nil
+}
+
+// UpgradeBackup describes observed metadata, not a promise that restoration is safe.
+type UpgradeBackup struct {
+	Path                   string              `json:"path" yaml:"path"`
+	CreatedAt              time.Time           `json:"created_at" yaml:"created_at"`
+	MetadataStatus         string              `json:"metadata_status" yaml:"metadata_status"`
+	SourceVersion          string              `json:"source_version,omitempty" yaml:"source_version,omitempty"`
+	ManifestPayloadBytes   *int64              `json:"manifest_payload_bytes,omitempty" yaml:"manifest_payload_bytes,omitempty"`
+	PayloadVerified        bool                `json:"payload_verified" yaml:"payload_verified"`
+	CurrentStateReferenced bool                `json:"current_state_referenced" yaml:"current_state_referenced"`
+	CurrentState           *UpgradeBackupState `json:"current_state,omitempty" yaml:"current_state,omitempty"`
+	DataPresent            *bool               `json:"data_present,omitempty" yaml:"data_present,omitempty"`
+	FailedDataPresent      *bool               `json:"failed_data_present,omitempty" yaml:"failed_data_present,omitempty"`
+}
+
+type UpgradeBackupState struct {
+	Phase         string `json:"phase" yaml:"phase"`
+	FailureStep   string `json:"failure_step,omitempty" yaml:"failure_step,omitempty"`
+	TargetVersion string `json:"target_version,omitempty" yaml:"target_version,omitempty"`
+}
+
+type UpgradeBackupIssue struct {
+	Path string `json:"path" yaml:"path"`
+	Code string `json:"code" yaml:"code"`
+}
+
+type UpgradeBackupInventory struct {
+	DeploymentID string               `json:"deployment_id" yaml:"deployment_id"`
+	Driver       string               `json:"driver" yaml:"driver"`
+	Root         string               `json:"backup_root" yaml:"backup_root"`
+	Backups      []UpgradeBackup      `json:"backups" yaml:"backups"`
+	Issues       []UpgradeBackupIssue `json:"issues" yaml:"issues"`
+	Partial      bool                 `json:"partial" yaml:"partial"`
+}
+
+const upgradeMetadataLimit = 1 << 20
+
+// ListUpgradeBackups reads only the recorded backup layout and bounded YAML metadata.
+// It never invokes a runtime, reads payload bodies or hashes backup data.
+func ListUpgradeBackups(ctx context.Context, dir string) (UpgradeBackupInventory, error) {
+	inventory := UpgradeBackupInventory{Backups: []UpgradeBackup{}, Issues: []UpgradeBackupIssue{}}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return inventory, err
+	}
+	record, err := (Store{Dir: dir}).Read()
+	if err != nil {
+		return inventory, err
+	}
+	if record.DeploymentID == "" || (record.Driver != DriverDockerCompose && record.Driver != DriverNative) {
+		return inventory, ErrNotManaged
+	}
+	inventory.DeploymentID, inventory.Driver = record.DeploymentID, record.Driver
+	rootPath := filepath.Join(dir, "backups")
+	prefix := "native-"
+	if record.Driver == DriverDockerCompose {
+		if !filepath.IsAbs(record.DataDir) {
+			return inventory, ErrCorrupt
+		}
+		rootPath, prefix = filepath.Join(filepath.Dir(record.DataDir), "backups"), "upgrade-"
+	}
+	inventory.Root = rootPath
+	issue := func(path, code string) {
+		inventory.Partial = true
+		inventory.Issues = append(inventory.Issues, UpgradeBackupIssue{Path: path, Code: code})
+	}
+	var state UpgradeState
+	if record.Driver == DriverDockerCompose {
+		info, statErr := os.Lstat(filepath.Join(dir, upgradeStateFile))
+		if statErr == nil && info.Mode().IsRegular() && info.Size() <= upgradeMetadataLimit {
+			state, err = ReadUpgradeState(dir)
+			if err != nil {
+				issue(filepath.Join(dir, upgradeStateFile), "state_unavailable")
+			} else if state.DeploymentID != record.DeploymentID {
+				issue(filepath.Join(dir, upgradeStateFile), "state_identity_mismatch")
+				state = UpgradeState{}
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			issue(filepath.Join(dir, upgradeStateFile), "state_unavailable")
+		}
+	}
+	referencePath := ""
+	if state.DeploymentID == record.DeploymentID && filepath.IsAbs(state.BackupDir) && sameBackupPath(filepath.Dir(state.BackupDir), rootPath) {
+		name := filepath.Base(state.BackupDir)
+		if stamp, err := time.Parse("20060102T150405.000000000", strings.TrimPrefix(name, prefix)); err == nil && prefix+stamp.Format("20060102T150405.000000000") == name {
+			referencePath = filepath.Clean(state.BackupDir)
+		}
+	}
+	referenceSeen := false
+	// Reject links at the backup boundary, but allow system aliases above it
+	// (for example, /var on macOS).
+	for _, current := range []string{rootPath, filepath.Dir(rootPath)} {
+		info, statErr := os.Lstat(current)
+		if errors.Is(statErr, os.ErrNotExist) && current == rootPath {
+			if referencePath != "" {
+				issue(referencePath, "referenced_backup_missing")
+			}
+			return inventory, nil
+		}
+		if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return inventory, ErrNotManaged
+		}
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return inventory, err
+	}
+	defer root.Close()
+	entries, err := root.Open(".")
+	if err != nil {
+		return inventory, err
+	}
+	defer entries.Close()
+	for {
+		batch, readErr := entries.ReadDir(128)
+		for _, entry := range batch {
+			if err := ctx.Err(); err != nil {
+				inventory.Partial = true
+				return inventory, err
+			}
+			name := entry.Name()
+			stamp := strings.TrimPrefix(name, prefix)
+			created, parseErr := time.Parse("20060102T150405.000000000", stamp)
+			if !strings.HasPrefix(name, prefix) || parseErr != nil || prefix+created.Format("20060102T150405.000000000") != name {
+				continue
+			}
+			backupPath := filepath.Join(rootPath, name)
+			if referencePath != "" && sameBackupPath(referencePath, backupPath) {
+				referenceSeen = true
+			}
+			info, statErr := root.Lstat(name)
+			if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				issue(backupPath, "unsafe_backup_path")
+				continue
+			}
+			item := UpgradeBackup{Path: backupPath, CreatedAt: created.UTC(), MetadataStatus: "metadata_only"}
+			if record.Driver == DriverNative {
+				for _, child := range []string{"data", "failed-data"} {
+					childInfo, childErr := root.Lstat(filepath.Join(name, child))
+					present := childErr == nil && childInfo.IsDir() && childInfo.Mode()&os.ModeSymlink == 0
+					if child == "data" {
+						item.DataPresent = &present
+					} else {
+						item.FailedDataPresent = &present
+					}
+					if childErr != nil && !errors.Is(childErr, os.ErrNotExist) || childErr == nil && !present || child == "data" && !present {
+						item.MetadataStatus = "incomplete"
+						issue(filepath.Join(backupPath, child), "native_data_unavailable")
+					}
+				}
+			} else {
+				var snapshot Record
+				if readUpgradeMetadata(root, filepath.Join(name, recordFileName), &snapshot) != nil || snapshot.SchemaVersion != RecordSchemaVersion || snapshot.ManagedBy != managedMarker || snapshot.DeploymentID == "" || (snapshot.Driver != "" && snapshot.Driver != DriverDockerCompose) {
+					issue(backupPath, "snapshot_identity_unavailable")
+					continue
+				}
+				if snapshot.DeploymentID != record.DeploymentID {
+					if referencePath != "" && sameBackupPath(referencePath, backupPath) {
+						issue(backupPath, "referenced_backup_identity_mismatch")
+					}
+					continue
+				}
+				item.MetadataStatus = "incomplete"
+				var manifest BackupManifest
+				if readUpgradeMetadata(root, filepath.Join(name, "manifest.yaml"), &manifest) != nil {
+					issue(backupPath, "manifest_unavailable_or_too_large")
+				} else if snapshot.CoreVersion != "" && manifest.SourceVersion != "" && snapshot.CoreVersion != manifest.SourceVersion {
+					issue(backupPath, "manifest_source_mismatch")
+				} else if total, valid := upgradeManifestBytes(manifest); valid {
+					item.SourceVersion, item.ManifestPayloadBytes, item.MetadataStatus = manifest.SourceVersion, &total, "recorded"
+				} else {
+					issue(backupPath, "manifest_invalid")
+				}
+				if state.DeploymentID == record.DeploymentID && filepath.IsAbs(state.BackupDir) && sameBackupPath(state.BackupDir, backupPath) {
+					item.CurrentStateReferenced = true
+					if item.SourceVersion == "" || item.SourceVersion == state.SourceVersion {
+						item.CurrentState = &UpgradeBackupState{Phase: state.Phase, FailureStep: state.FailureStep, TargetVersion: state.TargetVersion}
+					} else {
+						issue(backupPath, "state_source_mismatch")
+					}
+				}
+			}
+			inventory.Backups = append(inventory.Backups, item)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			issue(rootPath, "backup_directory_unavailable")
+			break
+		}
+	}
+	if referencePath != "" && !referenceSeen {
+		issue(referencePath, "referenced_backup_missing")
+	}
+	sort.Slice(inventory.Backups, func(i, j int) bool { return inventory.Backups[i].Path > inventory.Backups[j].Path })
+	sort.Slice(inventory.Issues, func(i, j int) bool { return inventory.Issues[i].Path < inventory.Issues[j].Path })
+	return inventory, nil
+}
+
+func sameBackupPath(left, right string) bool {
+	left, right = filepath.Clean(left), filepath.Clean(right)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(left, right)
+	}
+	return left == right
+}
+
+func readUpgradeMetadata(root *os.Root, name string, value any) error {
+	parts := strings.Split(name, string(filepath.Separator))
+	for index := range parts {
+		info, err := root.Lstat(filepath.Join(parts[:index+1]...))
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || index < len(parts)-1 && !info.IsDir() || index == len(parts)-1 && (!info.Mode().IsRegular() || info.Size() > upgradeMetadataLimit) {
+			return ErrCorrupt
+		}
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	decoder := yaml.NewDecoder(io.LimitReader(file, upgradeMetadataLimit+1))
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	var trailing any
+	if decoder.Decode(&trailing) != io.EOF {
+		return ErrCorrupt
+	}
+	return nil
+}
+
+func upgradeManifestBytes(manifest BackupManifest) (int64, bool) {
+	if manifest.SourceVersion == "" || !digestPattern.MatchString(manifest.ComposeDigest) || len(manifest.Files) == 0 {
+		return 0, false
+	}
+	seen := map[string]bool{}
+	var total int64
+	for _, file := range manifest.Files {
+		clean := filepath.Clean(file.Path)
+		if file.Path == "" || clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || file.Size < 0 || file.Size > math.MaxInt64-total || !digestPattern.MatchString(file.SHA256) {
+			return 0, false
+		}
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
+			return 0, false
+		}
+		seen[key], total = true, total+file.Size
+	}
+	return total, true
 }

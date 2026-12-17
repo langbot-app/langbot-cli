@@ -139,6 +139,8 @@ type schemaFlag struct {
 
 var placeholderPattern = regexp.MustCompile(`(<[^>]+>|\[[^]]+\])`)
 
+var migrateLocalFlag = schemaFlagApplicability{Status: "rejected", Reason: i18n.Source(migrateLocalTargets)}
+
 var schemaMetaByName = map[string]schemaCommandMeta{
 	"list": {FlagApplicability: map[string]schemaFlagApplicability{
 		"context":       {Status: "rejected", Reason: "list reads local instances"},
@@ -196,6 +198,10 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 			"context": {Status: "rejected", Reason: i18n.Source("adopt uses an explicit endpoint")},
 		},
 	},
+	"upgrade.backups": {FlagApplicability: map[string]schemaFlagApplicability{
+		"endpoint":      {Status: "rejected", Reason: "Backup inventory reads local records"},
+		"api-key-stdin": {Status: "rejected", Reason: "Backup inventory reads local records"},
+	}, InputConflicts: []schemaConflict{{Operands: []schemaOperand{{Flag: "name", Present: true}, {Flag: "dir", Present: true}}, Reason: "--name and --dir are mutually exclusive"}}},
 	"start":             {Mutating: true},
 	"sysconfig.path":    {},
 	"sysconfig.get":     {},
@@ -208,9 +214,13 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"stop":              {Mutating: true},
 	"restart":           {Mutating: true},
 	"upgrade":           {Mutating: true, Destructive: true, RequiresYes: true, SupportsDryRun: true},
-	"migrate":           {Mutating: true, Destructive: true, RequiresYes: true, SupportsDryRun: true},
-	"update":            {Mutating: true},
-	"uninstall":         {Mutating: true, Destructive: true, RequiresYes: true},
+	"migrate": {Mutating: true, Destructive: true, RequiresYes: true, SupportsDryRun: true,
+		RequiredFlags: map[string]bool{"from": true, "to": true},
+		FlagApplicability: map[string]schemaFlagApplicability{
+			"context": migrateLocalFlag, "endpoint": migrateLocalFlag, "api-key-stdin": migrateLocalFlag, "as-member": migrateLocalFlag,
+		}},
+	"update":    {Mutating: true},
+	"uninstall": {Mutating: true, Destructive: true, RequiresYes: true},
 	"logs": {ConditionalOutputs: []schemaConditionalOutput{
 		{When: flagEquals("follow", true), Format: "default", Encoding: "text-lines"},
 		{When: flagEquals("follow", true), Format: "json", Encoding: "json-lines"},

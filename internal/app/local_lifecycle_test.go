@@ -528,16 +528,22 @@ func TestLogSanitizationRemovesANSIAndKnownTokens(t *testing.T) {
 
 func freeLifecyclePort(t *testing.T) int {
 	t.Helper()
-	// Native preflight also binds the wildcard address, which can be busy even when loopback is free.
-	listener, err := net.Listen("tcp", ":0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
+	var port int
+	reserveLifecyclePorts(t, &port)
 	return port
+}
+
+func reserveLifecyclePorts(t *testing.T, ports ...*int) {
+	t.Helper()
+	// Hold the wildcard listeners together so HTTP and debug cannot get the same port.
+	for _, port := range ports {
+		listener, err := net.Listen("tcp", ":0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		*port = listener.Addr().(*net.TCPAddr).Port
+	}
 }
 
 func actionStatus(value Result) string {

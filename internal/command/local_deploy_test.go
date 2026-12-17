@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/langbot-app/langbot-cli/internal/deploy"
+	"github.com/langbot-app/langbot-cli/internal/output"
 )
 
 type environmentTransport func(*http.Request) (*http.Response, error)
@@ -416,6 +418,35 @@ func writeDeploymentRecord(t *testing.T, record deploy.Record) string {
 		}
 	}
 	return dir
+}
+
+func TestCoreUpgradeNoticesPinEachInstalledDirectory(t *testing.T) {
+	root := t.TempDir()
+	cache := deploy.UpdateCache{Core: "v4.11.8", Instances: map[string]string{}}
+	var expected []string
+	for _, tc := range []struct {
+		name, version string
+		removed       bool
+	}{
+		{"A test", "v4.11.6", false},
+		{"B's deployment", "v4.11.7", false},
+		{"new version", "v4.11.8", false},
+		{"uninstalled", "v4.11.7", true},
+	} {
+		dir := filepath.Join(root, tc.name)
+		record := deploy.Record{Driver: deploy.DriverNative, CoreVersion: tc.version, Uninstalled: tc.removed}
+		if err := (deploy.Store{Dir: dir}).Write(context.Background(), record); err != nil {
+			t.Fatal(err)
+		}
+		cache.Instances[dir] = "v4.11.5"
+		if !tc.removed && tc.version != cache.Core {
+			expected = append(expected, fmt.Sprintf("Core %s → v4.11.8 (lbctl upgrade --dir %s --version v4.11.8 --dry-run)", tc.version, output.QuoteCommandArg(dir)))
+		}
+	}
+	cache.Instances[filepath.Join(root, "gone")] = "v4.11.5"
+	if got := coreUpgradeNotices(cache); !slices.Equal(got, expected) {
+		t.Fatalf("notices = %q, want %q", got, expected)
+	}
 }
 
 func environmentLookup(name string) (string, bool) {

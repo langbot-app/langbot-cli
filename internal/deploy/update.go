@@ -306,8 +306,8 @@ func RefreshUpdateCacheWith(ctx context.Context, latestLBCTL, latestCore func(co
 	cache.Instances = map[string]string{}
 	if dirs, err := (Locator{}).Directories(); err == nil {
 		for _, dir := range dirs {
-			if record, err := (Store{Dir: dir}).Read(); err == nil {
-				cache.Instances[dir] = record.CoreVersion
+			if version := InstalledUpgradeVersion(dir); version != "" {
+				cache.Instances[dir] = version
 			}
 		}
 	}
@@ -316,6 +316,18 @@ func RefreshUpdateCacheWith(ctx context.Context, latestLBCTL, latestCore func(co
 		return err
 	}
 	return writeAtomic(path, data, 0o600)
+}
+
+// InstalledUpgradeVersion returns the recorded Core version for a deployment lbctl can upgrade.
+func InstalledUpgradeVersion(dir string) string {
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	record, err := (Store{Dir: dir}).Read()
+	if err != nil || record.Uninstalled || record.MigratedTo != "" || (record.Driver != DriverDockerCompose && record.Driver != DriverNative) {
+		return ""
+	}
+	return record.CoreVersion
 }
 
 func StartUpdateRefresh() error {

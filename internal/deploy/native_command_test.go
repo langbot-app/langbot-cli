@@ -140,21 +140,78 @@ func TestNativeCommandDiagnostics(t *testing.T) {
 	}
 }
 
+func TestSystemdMigrationStopConfirmation(t *testing.T) {
+	for _, state := range []string{"ActiveState=inactive\nJob=\n", "Job=0\nActiveState=inactive"} {
+		if !nativeSystemdStopped(state) {
+			t.Errorf("did not recognize stopped unit: %q", state)
+		}
+	}
+	for _, state := range []string{"", "ActiveState=inactive", "Job=", "ActiveState=active\nJob=", "ActiveState=inactive\nJob=32", "ActiveState=failed\nJob="} {
+		if nativeSystemdStopped(state) {
+			t.Errorf("uncertain state reported stopped: %q", state)
+		}
+	}
+}
+
+func TestPendingNativeStartRequiresConfirmedShutdown(t *testing.T) {
+	for _, manager := range []string{"process", "windows-run", "launchd", "schtasks"} {
+		dir := t.TempDir()
+		if err := NativeStopAfterDispatch(t.Context(), dir, Record{ServiceManager: manager}); err == nil {
+			t.Errorf("%s: unobserved supervisor reported stopped", manager)
+		}
+	}
+}
+
 func TestNativePIDAndLock(t *testing.T) {
 	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "native.run.lock")
+	if NativeRunning(dir) {
+		t.Fatal("empty deployment considered running")
+	}
+	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("status probe left a lock file: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "native.pid"), []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if NativeRunning(dir) {
 		t.Fatal("stale PID without lock considered running")
 	}
-	lock := flock.New(filepath.Join(dir, "native.run.lock"))
+	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale PID probe left a lock file: %v", err)
+	}
+	lock := flock.New(lockPath)
 	if err := lock.Lock(); err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Unlock()
 	if !NativeRunning(dir) {
 		t.Fatal("live supervisor not detected")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "native.pid"), []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if NativeRunning(dir) {
+		t.Fatal("lock without a live PID considered running")
+	}
+}
+
+func TestNativePIDFallbackOnLockError(t *testing.T) {
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "native.run.lock")
+	// Locking a directory fails on Windows. A symlink loop fails to open on Unix.
+	if runtime.GOOS == "windows" {
+		if err := os.Mkdir(lockPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Symlink(lockPath, lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "native.pid"), []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !NativeRunning(dir) {
+		t.Fatal("lock probe failure must preserve the live supervisor PID")
 	}
 }
 

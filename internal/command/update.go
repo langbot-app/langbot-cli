@@ -3,13 +3,17 @@ package command
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/langbot-app/langbot-cli/internal/app"
 	"github.com/langbot-app/langbot-cli/internal/deploy"
 	"github.com/langbot-app/langbot-cli/internal/i18n"
+	"github.com/langbot-app/langbot-cli/internal/output"
 	"github.com/langbot-app/langbot-cli/internal/result"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -33,7 +37,7 @@ func newUpdateCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 }
 
 func passiveUpdateNotice(deps Dependencies, flags *globalFlags) {
-	if flags.commandPath == "status" {
+	if flags.commandPath == "status" || flags.commandPath == "upgrade.backups" {
 		return
 	}
 	file, ok := deps.Err.(*os.File)
@@ -54,14 +58,28 @@ func passiveUpdateNotice(deps Dependencies, flags *globalFlags) {
 	if comparison, err := deploy.CompareReleaseVersions("v"+strings.TrimPrefix(deps.Version, "v"), cache.LBCTL); err == nil && comparison < 0 {
 		notices = append(notices, "lbctl "+deps.Version+" → "+cache.LBCTL+" (lbctl update)")
 	}
-	for _, version := range cache.Instances {
-		if comparison, err := deploy.CompareReleaseVersions(version, cache.Core); err == nil && comparison < 0 {
-			notices = append(notices, "Core "+version+" → "+cache.Core+" (lbctl upgrade --yes)")
-			break
-		}
-	}
+	notices = append(notices, coreUpgradeNotices(cache)...)
 	if len(notices) > 0 {
-		fmt.Fprintln(deps.Err, strings.Join(notices, "; "))
+		fmt.Fprintln(deps.Err, strings.Join(notices, "\n"))
 	}
 	_ = deploy.StartUpdateRefresh()
+}
+
+func coreUpgradeNotices(cache deploy.UpdateCache) []string {
+	var notices []string
+	for _, dir := range slices.Sorted(maps.Keys(cache.Instances)) {
+		if comparison, err := deploy.CompareReleaseVersions(cache.Instances[dir], cache.Core); err != nil || comparison >= 0 {
+			continue
+		}
+		if strings.IndexFunc(dir, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+			continue
+		}
+		// An upgrade or uninstall can precede the next daily cache refresh.
+		current := deploy.InstalledUpgradeVersion(dir)
+		if comparison, err := deploy.CompareReleaseVersions(current, cache.Core); err == nil && comparison < 0 {
+			notices = append(notices, fmt.Sprintf("Core %s → %s (lbctl upgrade --dir %s --version %s --dry-run)",
+				current, cache.Core, output.QuoteCommandArg(dir), cache.Core))
+		}
+	}
+	return notices
 }

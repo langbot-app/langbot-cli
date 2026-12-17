@@ -2,11 +2,16 @@ package deploy
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestUpgradePreflightExplainsBackupPermissions(t *testing.T) {
@@ -163,5 +168,184 @@ func TestUpgradeBackupStopsOnCanceledContext(t *testing.T) {
 	_, err := CreateUpgradeBackup(ctx, record, UpgradeState{SourceVersion: "v4.10.9", SourceCompose: fileDigestPath(record.ComposeFile)}, dir)
 	if err == nil {
 		t.Fatal("取消后不得继续复制数据备份")
+	}
+}
+
+func TestUpgradeBackupInventoryUsesRecordedMetadataAndCurrentReference(t *testing.T) {
+	record, dir := upgradeFixture(t)
+	state := UpgradeState{DeploymentID: record.DeploymentID, SourceVersion: record.CoreVersion, TargetVersion: "v4.10.10", SourceCompose: fileDigestPath(record.ComposeFile), Phase: "stopped"}
+	first, err := CreateUpgradeBackup(context.Background(), record, state, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := CreateUpgradeBackup(context.Background(), record, state, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.BackupDir, state.Phase, state.FailureStep = second, "recovery_required", "compose_up"
+	if err := WriteUpgradeState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	// Payload edits and unlisted files are not read or represented as integrity checks.
+	if err := os.WriteFile(filepath.Join(first, "data", "langbot.db"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(first, "extra.bin"), []byte("not part of manifest"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var manifest BackupManifest
+	data, _ := os.ReadFile(filepath.Join(first, "manifest.yaml"))
+	if err := yaml.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	wantBytes, _ := upgradeManifestBytes(manifest)
+	before, _ := os.ReadFile(filepath.Join(dir, upgradeStateFile))
+	got, err := ListUpgradeBackups(context.Background(), dir)
+	if err != nil || got.Partial || len(got.Backups) != 2 {
+		t.Fatalf("inventory=%+v err=%v", got, err)
+	}
+	for _, row := range got.Backups {
+		if row.SourceVersion != record.CoreVersion || row.ManifestPayloadBytes == nil || *row.ManifestPayloadBytes != wantBytes || row.PayloadVerified || row.CreatedAt.Location() != time.UTC || !filepath.IsAbs(row.Path) {
+			t.Fatalf("row=%+v", row)
+		}
+		if row.Path == second {
+			if !row.CurrentStateReferenced || row.CurrentState == nil || row.CurrentState.TargetVersion != "v4.10.10" || row.CurrentState.FailureStep != "compose_up" {
+				t.Fatalf("current reference=%+v", row)
+			}
+		} else if row.CurrentStateReferenced || row.CurrentState != nil {
+			t.Fatalf("historical result inferred: %+v", row)
+		}
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, upgradeStateFile))
+	if string(before) != string(after) {
+		t.Fatal("inventory changed upgrade state")
+	}
+}
+
+func TestUpgradeBackupInventoryIsolatesInvalidForeignAndLargeMetadata(t *testing.T) {
+	_, dir := upgradeFixture(t)
+	record, err := (Store{Dir: dir}).Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "backups")
+	write := func(name string, snapshot Record, manifest []byte) string {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := yaml.Marshal(snapshot)
+		if err := os.WriteFile(filepath.Join(path, recordFileName), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if manifest != nil {
+			if err := os.WriteFile(filepath.Join(path, "manifest.yaml"), manifest, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return path
+	}
+	valid, _ := yaml.Marshal(BackupManifest{SourceVersion: record.CoreVersion, ComposeDigest: fileDigest(nil), Files: []BackupFile{{Path: "data/value", Size: 17, SHA256: fileDigest(nil)}}})
+	// Historical paths and Compose names can change without changing persistent identity.
+	moved := record
+	moved.DataDir, moved.ComposeProject = filepath.Join(t.TempDir(), "old-data"), "old-project"
+	write("upgrade-20260101T000000.000000001", moved, valid)
+	write("upgrade-20260101T000000.000000002", record, []byte("files: [broken"))
+	write("upgrade-20260101T000000.000000003", record, []byte(strings.Repeat("#", upgradeMetadataLimit+1)))
+	write("upgrade-20260101T000000.000000004", record, nil)
+	foreign := record
+	foreign.DeploymentID = "another-instance"
+	write("upgrade-20260101T000000.000000005", foreign, nil)
+	write(".upgrade-in-progress", record, valid)
+	mixed := strings.Replace(string(valid), record.CoreVersion, "v4.99.99", 1)
+	write("upgrade-20260101T000000.000000007", record, []byte(mixed))
+	got, err := ListUpgradeBackups(context.Background(), dir)
+	if err != nil || !got.Partial || len(got.Backups) != 5 || len(got.Issues) != 4 {
+		t.Fatalf("inventory=%+v err=%v", got, err)
+	}
+	for _, row := range got.Backups {
+		if strings.HasSuffix(row.Path, "000000001") {
+			if row.ManifestPayloadBytes == nil || *row.ManifestPayloadBytes != 17 {
+				t.Fatalf("valid sibling lost: %+v", row)
+			}
+		} else if row.ManifestPayloadBytes != nil || row.SourceVersion != "" || row.MetadataStatus != "incomplete" {
+			t.Fatalf("bad metadata presented as known: %+v", row)
+		}
+	}
+	link := filepath.Join(root, "upgrade-20260101T000000.000000006")
+	if err := os.Symlink(t.TempDir(), link); err == nil {
+		got, err := ListUpgradeBackups(context.Background(), dir)
+		if err != nil || len(got.Backups) != 5 || len(got.Issues) != 5 {
+			t.Fatalf("followed link: %+v %v", got, err)
+		}
+	}
+}
+
+func TestUpgradeBackupInventoryAllowsParentAliasButRejectsLinkedBackups(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "instance")
+	if err := (Store{Dir: dir}).Write(t.Context(), Record{DeploymentID: "test", Driver: DriverNative}); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(filepath.Dir(dir), alias); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	root := filepath.Join(dir, "backups")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListUpgradeBackups(t.Context(), filepath.Join(alias, "instance")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListUpgradeBackups(t.Context(), dir); !errors.Is(err, ErrNotManaged) {
+		t.Fatalf("linked backup root: %v", err)
+	}
+}
+
+func TestUpgradeBackupInventoryNativeAndMissingReference(t *testing.T) {
+	record, dir := upgradeFixture(t)
+	got, err := ListUpgradeBackups(context.Background(), dir)
+	if err != nil || got.Partial || len(got.Backups) != 0 {
+		t.Fatalf("empty=%+v err=%v", got, err)
+	}
+	state := UpgradeState{DeploymentID: record.DeploymentID, SourceVersion: record.CoreVersion, TargetVersion: "v4.10.10", Phase: "recovery_required", BackupDir: filepath.Join(dir, "backups", "upgrade-20260101T000000.000000001")}
+	if err := WriteUpgradeState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ListUpgradeBackups(context.Background(), dir)
+	if err != nil || !got.Partial || len(got.Issues) != 1 || got.Issues[0].Code != "referenced_backup_missing" {
+		t.Fatalf("lost reference=%+v err=%v", got, err)
+	}
+	record.Driver = DriverNative
+	if err := (Store{Dir: dir}).Write(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
+	for index, children := range [][]string{{"data"}, {"data", "failed-data"}, {"failed-data"}} {
+		for _, child := range children {
+			if err := os.MkdirAll(filepath.Join(dir, "backups", fmt.Sprintf("native-20260101T000000.%09d", index), child), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, err = ListUpgradeBackups(context.Background(), dir)
+	if err != nil || !got.Partial || len(got.Backups) != 3 {
+		t.Fatalf("native=%+v err=%v", got, err)
+	}
+	for _, row := range got.Backups {
+		if row.ManifestPayloadBytes != nil || row.SourceVersion != "" || row.CurrentState != nil || row.CurrentStateReferenced || row.DataPresent == nil || row.FailedDataPresent == nil {
+			t.Fatalf("native inference=%+v", row)
+		}
+		if strings.HasSuffix(row.Path, "000000002") && (row.MetadataStatus != "incomplete" || *row.DataPresent || !*row.FailedDataPresent) {
+			t.Fatalf("residual marked ready: %+v", row)
+		}
+	}
+	if _, err := ListUpgradeBackups(context.Background(), t.TempDir()); !errors.Is(err, ErrNotManaged) {
+		t.Fatalf("unmanaged=%v", err)
 	}
 }

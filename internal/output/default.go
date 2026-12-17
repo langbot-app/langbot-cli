@@ -323,6 +323,8 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 		}
 	case "install", "adopt", "start", "stop", "restart", "upgrade", "uninstall":
 		return renderLocalAction(w, data)
+	case "upgrade.backups":
+		return renderUpgradeBackups(w, data)
 	case "autostart.status", "autostart.enable", "autostart.disable":
 		if data["mechanism"] == "HKCU Run" && data["autostart"] == false {
 			if _, err := fmt.Fprintln(w, i18n.T("Windows temporarily removes the startup entry while an instance is stopped. If startup is enabled in the deployment settings, starting the instance restores it.")); err != nil {
@@ -764,6 +766,9 @@ func renderActiveEnvironment(w io.Writer, environment map[string]any) error {
 				if step := formatCell(upgrade["failure_step"]); step != "" && step != "-" {
 					label += " (" + step + ")"
 				}
+			}
+			if target, ok := upgrade["target_version"].(string); ok && target != "" {
+				label += " · " + i18n.T("Target version") + " " + formatCell(target)
 			}
 			if err := line(i18n.T("Upgrade"), label); err != nil {
 				return err
@@ -1413,7 +1418,7 @@ func renderExperienceFooter(w io.Writer, value any, command string) error {
 			argv, _ := item["argv"].([]any)
 			parts := []string{}
 			for _, arg := range argv {
-				parts = append(parts, quoteCommandArg(formatCell(arg)))
+				parts = append(parts, QuoteCommandArg(formatCell(arg)))
 			}
 			if _, err := fmt.Fprintln(w, i18n.T("Next steps (")+displayCell(item["description"])+i18n.Punct("）：")+strings.Join(parts, " ")); err != nil {
 				return err
@@ -1423,14 +1428,87 @@ func renderExperienceFooter(w io.Writer, value any, command string) error {
 	return nil
 }
 
-func quoteCommandArg(value string) string {
+// QuoteCommandArg renders one argument for a copyable POSIX shell or PowerShell command.
+func QuoteCommandArg(value string) string {
 	if value != "" && strings.IndexFunc(value, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_=./:\\", r))
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_=./:", r) || runtime.GOOS == "windows" && r == '\\')
 	}) < 0 {
 		return value
 	}
 	if runtime.GOOS == "windows" {
-		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+		return "'" + strings.NewReplacer("'", "''", "‘", "'‘", "’", "'’", "‚", "'‚", "‛", "'‛").Replace(value) + "'"
 	}
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func renderUpgradeBackups(w io.Writer, data map[string]any) error {
+	if err := renderFields(w, data, []string{"dir", "deployment_id", "driver", "backup_root"}); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(w, i18n.T("Payload contents and restoration safety were not verified.")); err != nil {
+		return err
+	}
+	items, _ := data["backups"].([]any)
+	if len(items) == 0 {
+		if _, err := fmt.Fprintln(w, i18n.T("No recorded upgrade backups found.")); err != nil {
+			return err
+		}
+	}
+	for _, item := range items {
+		row, _ := item.(map[string]any)
+		if _, err := fmt.Fprintln(w, displayCell(row["path"])); err != nil {
+			return err
+		}
+		for _, key := range []string{"created_at", "source_version", "manifest_payload_bytes"} {
+			value, exists := row[key]
+			if !exists {
+				value = i18n.T("Unknown")
+			}
+			if _, err := fmt.Fprintf(w, "  %s: %s\n", fieldLabel(key), displayCell(value)); err != nil {
+				return err
+			}
+		}
+		display := map[string]any{}
+		for key, value := range row {
+			display[key] = value
+		}
+		if text, ok := row["metadata_status"].(string); ok {
+			display["metadata_status"] = i18n.T(map[string]string{"recorded": "Recorded metadata", "metadata_only": "Metadata only", "incomplete": "Incomplete metadata"}[text])
+		}
+		if err := renderFields(w, display, []string{"metadata_status", "current_state_referenced", "current_state", "data_present", "failed_data_present"}); err != nil {
+			return err
+		}
+	}
+	if data["partial"] == true {
+		if _, err := fmt.Fprintln(w, i18n.T("Some backup metadata is unavailable; valid entries are retained.")); err != nil {
+			return err
+		}
+	}
+	reasons := map[string]string{
+		"state_unavailable":                   "Current upgrade state is unreadable or too large",
+		"state_identity_mismatch":             "Current upgrade state belongs to another deployment",
+		"unsafe_backup_path":                  "Backup path is unavailable or is a symbolic link",
+		"native_data_unavailable":             "Native backup data directory is missing or unsafe",
+		"snapshot_identity_unavailable":       "Backup deployment identity could not be confirmed",
+		"manifest_unavailable_or_too_large":   "Manifest is missing, unreadable or exceeds 1 MiB",
+		"manifest_invalid":                    "Manifest metadata is invalid",
+		"manifest_source_mismatch":            "Manifest source version differs from the deployment snapshot",
+		"state_source_mismatch":               "Current upgrade state and manifest source versions differ",
+		"backup_directory_unavailable":        "Backup directory could not be fully read",
+		"referenced_backup_missing":           "Backup referenced by current upgrade state is missing",
+		"referenced_backup_identity_mismatch": "Referenced backup belongs to another deployment",
+	}
+	issues, _ := data["issues"].([]any)
+	for _, item := range issues {
+		row, _ := item.(map[string]any)
+		code, _ := row["code"].(string)
+		reason := reasons[code]
+		if reason == "" {
+			reason = code
+		}
+		if _, err := fmt.Fprintf(w, "%s: %s\n", displayCell(row["path"]), i18n.T(reason)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

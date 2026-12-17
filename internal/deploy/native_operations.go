@@ -194,13 +194,21 @@ type nativeUpgradeOperations struct {
 	beforeStart func(Record)
 }
 
-func upgradeNative(ctx context.Context, dir string, current Record, version string, out io.Writer, client *http.Client, operations nativeUpgradeOperations) (string, error) {
-	comparison, err := CompareReleaseVersions(current.CoreVersion, version)
+// CheckNativeUpgradeTarget applies the same release policy to previews and locked upgrades.
+func CheckNativeUpgradeTarget(current, target string) error {
+	comparison, err := CompareReleaseVersions(current, target)
 	if err != nil {
-		return "", err
+		return Problem{Kind: "input", Msg: err.Error()}
 	}
 	if comparison >= 0 {
-		return "", errors.New(i18n.T("target version must be newer"))
+		return Problem{Kind: "precondition", Msg: i18n.T("Target version must be newer than current version")}
+	}
+	return nil
+}
+
+func upgradeNative(ctx context.Context, dir string, current Record, version string, out io.Writer, client *http.Client, operations nativeUpgradeOperations) (string, error) {
+	if err := CheckNativeUpgradeTarget(current.CoreVersion, version); err != nil {
+		return "", err
 	}
 	next := current
 	next.ApplyUpgradeIndexOverride()

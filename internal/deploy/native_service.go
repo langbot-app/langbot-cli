@@ -22,8 +22,18 @@ import (
 )
 
 func NativeRunning(dir string) bool {
-	lock := flock.New(filepath.Join(dir, "native.run.lock"))
-	if locked, err := lock.TryLock(); err == nil && locked {
+	// Probe an existing supervisor lock without creating one in a stopped deployment.
+	flags := os.O_RDONLY
+	switch runtime.GOOS {
+	case "aix", "solaris", "illumos":
+		flags = os.O_RDWR // Exclusive file locks require write access on these systems.
+	}
+	lock := flock.New(filepath.Join(dir, "native.run.lock"), flock.SetFlag(flags))
+	locked, err := lock.TryLock()
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if locked {
 		_ = lock.Unlock()
 		return false
 	}
@@ -165,61 +175,84 @@ func InstallNativeService(ctx context.Context, dir string, record Record) error 
 }
 
 func nativeSystemctl(ctx context.Context, record Record, args ...string) error {
-	if record.ServiceManager == "systemd-user" {
-		args = append([]string{"--user"}, args...)
-	}
-	_, err := runNativeCommand(ctx, exec.CommandContext(ctx, "systemctl", args...), nil)
+	_, err := runNativeCommand(ctx, nativeSystemctlCommand(ctx, record, args...), nil)
 	return err
 }
 
-func NativeStart(ctx context.Context, dir string, record Record) error {
-	if record.Uninstalled {
-		return fmt.Errorf("deployment is uninstalled; reinstall this instance before starting")
+func nativeSystemctlCommand(ctx context.Context, record Record, args ...string) *exec.Cmd {
+	if record.ServiceManager == "systemd-user" {
+		args = append([]string{"--user"}, args...)
 	}
+	return exec.CommandContext(ctx, "systemctl", args...)
+}
+
+func nativeStartManager(record Record) string {
 	if record.Autostart != nil && !*record.Autostart && (record.ServiceManager == "launchd" || record.ServiceManager == "schtasks" || record.ServiceManager == "windows-run") {
-		record.ServiceManager = "process"
+		return "process"
 	}
+	return record.ServiceManager
+}
+
+func NativeStart(ctx context.Context, dir string, record Record) error {
+	_, err := NativeStartWithDispatch(ctx, dir, record)
+	return err
+}
+
+// NativeStartWithDispatch also reports whether a supervisor may already be starting or running.
+func NativeStartWithDispatch(ctx context.Context, dir string, record Record) (bool, error) {
+	if record.Uninstalled {
+		return false, fmt.Errorf("deployment is uninstalled; reinstall this instance before starting")
+	}
+	record.ServiceManager = nativeStartManager(record)
 	if record.ServiceManager == "windows-run" {
 		if err := InstallNativeService(ctx, dir, record); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if NativeRunning(dir) {
-		return nil
+		return true, nil
 	}
 	if err := CheckNativePorts(record); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Remove(filepath.Join(dir, "native.stop")); err != nil && !os.IsNotExist(err) {
-		return err
+		return false, err
 	}
 	var err error
+	var dispatched bool
+	var controller *exec.Cmd
 	switch record.ServiceManager {
 	case "systemd", "systemd-user":
-		err = nativeSystemctl(ctx, record, "start", nativeServiceName(record))
+		controller = nativeSystemctlCommand(ctx, record, "start", nativeServiceName(record))
 	case "launchd":
 		path, pathErr := nativeServicePath(record)
 		if pathErr != nil {
-			return pathErr
+			return false, pathErr
 		}
-		_, err = runNativeCommand(ctx, exec.CommandContext(ctx, "launchctl", "load", path), nil)
+		controller = exec.CommandContext(ctx, "launchctl", "load", path)
 	case "schtasks":
-		_, err = runNativeCommand(ctx, exec.CommandContext(ctx, "schtasks.exe", "/Run", "/TN", nativeServiceName(record)), nil)
+		controller = exec.CommandContext(ctx, "schtasks.exe", "/Run", "/TN", nativeServiceName(record))
 	case "process", "windows-run":
 		binary, binaryErr := os.Executable()
 		if binaryErr != nil {
-			return binaryErr
+			return false, binaryErr
 		}
 		command := exec.Command(binary, "_native-run", dir)
 		detachNative(command)
 		if err = command.Start(); err == nil {
+			dispatched = true
 			err = command.Process.Release()
 		}
 	default:
-		return errors.New(i18n.T("unknown native service manager"))
+		return false, errors.New(i18n.T("unknown native service manager"))
+	}
+	if controller != nil {
+		_, err = runNativeCommand(ctx, controller, nil)
+		// A controller that ran may have accepted the request even if its reply was lost.
+		dispatched = controller.Process != nil
 	}
 	if err != nil {
-		return err
+		return dispatched, err
 	}
 	ready := time.NewTimer(10 * time.Second)
 	defer ready.Stop()
@@ -228,13 +261,51 @@ func NativeStart(ctx context.Context, dir string, record Record) error {
 	for !NativeRunning(dir) {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return true, ctx.Err()
 		case <-ready.C:
-			return fmt.Errorf(i18n.T("native supervisor did not start; inspect %s"), filepath.Join(dir, "logs", "langbot.log"))
+			return true, fmt.Errorf(i18n.T("native supervisor did not start; inspect %s"), filepath.Join(dir, "logs", "langbot.log"))
 		case <-ticker.C:
 		}
 	}
-	return nil
+	return true, nil
+}
+
+// NativeStopAfterDispatch requires evidence of a stopped target before restoring its data.
+func NativeStopAfterDispatch(ctx context.Context, dir string, record Record) error {
+	record.ServiceManager = nativeStartManager(record)
+	if record.ServiceManager != "systemd" && record.ServiceManager != "systemd-user" {
+		if !NativeRunning(dir) {
+			return errors.New(i18n.T("The dispatched native supervisor has not been observed running"))
+		}
+		return NativeStop(ctx, dir, record)
+	}
+	unit := nativeServiceName(record)
+	if err := nativeSystemctl(ctx, record, "stop", unit); err != nil {
+		return err
+	}
+	state, err := nativeSystemctlCommand(ctx, record, "show", "--all", "--property=ActiveState,Job", unit).Output()
+	if err != nil {
+		return err
+	}
+	if !nativeSystemdStopped(string(state)) {
+		return errors.New(i18n.T("The service manager did not confirm an inactive target without a pending job"))
+	}
+	return waitNativeExit(ctx, func() (bool, error) { return !NativeRunning(dir), nil })
+}
+
+func nativeSystemdStopped(state string) bool {
+	var inactive, idle bool
+	for line := range strings.SplitSeq(strings.TrimSpace(state), "\n") {
+		switch strings.TrimSpace(line) {
+		case "ActiveState=inactive":
+			inactive = true
+		case "Job=", "Job=0":
+			idle = true
+		default:
+			return false
+		}
+	}
+	return inactive && idle
 }
 
 func NativeStop(ctx context.Context, dir string, record Record) error {

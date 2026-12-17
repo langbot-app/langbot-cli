@@ -10,7 +10,10 @@ their contents before the Compose switch. The source data ownership is unchanged
 start, stop and uninstall. Failure guidance distinguishes target selection, image
 pull, stopping, backup, switching and health checks. After a recorded interrupted
 upgrade, inspect `upgrade-state.yaml` and preserve the verified backup before any
-manual recovery; the CLI does not automatically retry database migrations.
+manual recovery. If the recorded failure is `backup_preflight` or `backup` before
+the Compose switch, fix the cause and run the suggested same-version `--dry-run`.
+An explicit `--yes` repeats the backup on a confirmed stopped deployment and
+revalidates the target image. Later failures still require manual recovery.
 
 `RestoreDockerUpgradeBackup` verifies the manifest and restores data in a temporary
 container using the backed-up Compose image. Stop all instance services before

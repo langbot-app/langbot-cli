@@ -200,8 +200,8 @@ func nativeAuthFailureFixture(t *testing.T, content string) (*Service, deploy.Re
 	t.Setenv("LANGBOT_HOME", root)
 	// Parallel deploy tests intentionally occupy the default debug and Box ports.
 	record := deploy.Record{Driver: deploy.DriverNative, DeploymentID: "local-auth-failure", Name: "default", CoreVersion: "v4.11.7",
-		Port: freeLifecyclePort(t), NativeDebugPort: freeLifecyclePort(t),
 		DataDir: filepath.Join(dir, "data"), ToolsDir: filepath.Join(root, "tools"), ServiceManager: "systemd-user", Region: "global"}
+	reserveLifecyclePorts(t, &record.Port, &record.NativeDebugPort)
 	record.Endpoint = fmt.Sprintf("http://127.0.0.1:%d", record.Port)
 	deploy.SetInstallDefaults(&record)
 	if err := (deploy.Store{Dir: dir}).Write(context.Background(), record); err != nil {

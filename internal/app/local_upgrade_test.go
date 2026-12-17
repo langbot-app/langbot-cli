@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -107,7 +108,7 @@ type upgradeTransport struct {
 
 func (t upgradeTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	if !t.runner.running {
-		return nil, errors.New("connection refused")
+		return nil, syscall.ECONNREFUSED
 	}
 	data, err := os.ReadFile(t.composeFile)
 	if err != nil {
@@ -268,6 +269,31 @@ func TestUpgradeDryRunDoesNotStopOrPull(t *testing.T) {
 	}
 }
 
+func TestNativeUpgradeRejectsStaleTargetsInPreviewAndExecution(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	record := deploy.Record{DeploymentID: "preview", Driver: deploy.DriverNative, CoreVersion: "v4.11.7"}
+	if err := (deploy.Store{Dir: dir}).Write(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Dependencies{LatestRelease: func(context.Context) (string, error) { return record.CoreVersion, nil }})
+	for _, target := range []string{"v4.11.7", "v4.11.6"} {
+		for _, preview := range []bool{true, false} {
+			value, err := service.Upgrade(ctx, UpgradeOptions{CheckOptions: CheckOptions{LocalDir: dir}, Version: target, DryRun: preview, Yes: !preview})
+			if err == nil || result.AsError(err).Kind != "precondition" {
+				t.Fatalf("target=%s, preview=%v: %v, %v", target, preview, value, err)
+			}
+		}
+	}
+	for _, target := range []string{"", "v4.11.8"} {
+		value, err := service.Upgrade(ctx, UpgradeOptions{CheckOptions: CheckOptions{LocalDir: dir}, Version: target, DryRun: true})
+		data, _ := value.Data.(map[string]any)
+		if err != nil || data["dry_run"] != true || (target == "" && data["up_to_date"] != true) || (target != "" && data["target_version"] != target) {
+			t.Fatalf("target=%q: %v, %v", target, data, err)
+		}
+	}
+}
+
 func TestUpgradeResolvesLatestStableWhenVersionIsOmitted(t *testing.T) {
 	service, _, record, _ := upgradeServiceFixture(t, false)
 	called := false
@@ -387,5 +413,149 @@ func TestUpgradeWithoutVersionIsNoOpWhenAlreadyLatest(t *testing.T) {
 	}
 	if _, err := service.Upgrade(context.Background(), UpgradeOptions{CheckOptions: CheckOptions{Endpoint: record.Endpoint, EndpointSet: true}, Version: record.CoreVersion, Yes: true}); err == nil {
 		t.Fatal("an explicit same --version must still be rejected")
+	}
+}
+
+type failBackupRunner struct {
+	*upgradeRunner
+	failCopy             bool
+	failSecondInspection bool
+	inspections          int
+}
+
+func (r *failBackupRunner) Docker(ctx context.Context, args ...string) (deploy.CommandResult, error) {
+	if args[0] == "run" && !strings.Contains(strings.Join(args, " "), ",dst=/backup") {
+		r.inspections++
+		if r.failSecondInspection && r.inspections == 2 {
+			return deploy.CommandResult{}, errors.New("simulated preflight failure after stopping")
+		}
+	}
+	if r.failCopy && args[0] == "run" && strings.Contains(strings.Join(args, " "), ",dst=/backup") {
+		return deploy.CommandResult{}, errors.New("simulated backup disk full")
+	}
+	return r.upgradeRunner.Docker(ctx, args...)
+}
+
+func TestRetryComposeBackupBeforeSwitch(t *testing.T) {
+	for _, initial := range []string{"running", "stopped", "adopted", "backup_preflight"} {
+		t.Run(initial, func(t *testing.T) {
+			service, runner, _, dir := upgradeServiceFixture(t, false)
+			if initial == "adopted" {
+				service, runner, _, dir = adoptedUpgradeServiceFixture(t)
+			}
+			runner.running = initial != "stopped"
+			control := &failBackupRunner{upgradeRunner: runner, failCopy: initial != "backup_preflight", failSecondInspection: initial == "backup_preflight"}
+			service.deps.LocalRunner = control
+			opts := UpgradeOptions{CheckOptions: CheckOptions{LocalDir: dir}, Version: "v4.10.10", Yes: true}
+			response, err := service.Upgrade(t.Context(), opts)
+			if result.AsError(err).Kind != "recovery_required" || response.Data.(map[string]any)["retry_argv"] == nil {
+				t.Fatalf("failed backup: %v %v", response, err)
+			}
+			statePath := filepath.Join(dir, "upgrade-state.yaml")
+			original, err := os.ReadFile(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed, err := deploy.ReadUpgradeState(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			control.failCopy = false
+			calls := len(runner.calls)
+			preview := opts
+			preview.Yes, preview.DryRun = false, true
+			response, err = service.Upgrade(t.Context(), preview)
+			if err != nil || response.Data.(map[string]any)["before_status"] != failed.BeforeStatus {
+				t.Fatalf("preview: %v %v", response, err)
+			}
+			unchanged, err := os.ReadFile(statePath)
+			if err != nil || string(unchanged) != string(original) {
+				t.Fatal("preview changed failed upgrade")
+			}
+			for _, call := range runner.calls[calls:] {
+				if strings.HasPrefix(call, "docker pull") || call == "compose stop" || strings.HasPrefix(call, "compose up") || strings.Contains(call, ",dst=/backup") {
+					t.Fatalf("preview mutated: %s", call)
+				}
+			}
+			response, err = service.Upgrade(t.Context(), opts)
+			if err != nil || response.Data.(map[string]any)["completed"] != true {
+				t.Fatalf("retry: %v %v", response, err)
+			}
+			end, err := deploy.ReadUpgradeState(dir)
+			if err != nil || end.Phase != "completed" || end.RetriedAfter != failed.FailureStep || end.BeforeStatus != failed.BeforeStatus ||
+				fmt.Sprint(end.BeforeContainers) != fmt.Sprint(failed.BeforeContainers) || end.TargetDigest != failed.TargetDigest || end.TargetImage != failed.TargetImage {
+				t.Fatalf("lost original upgrade identity: %+v", end)
+			}
+			if err := deploy.VerifyUpgradeBackup(end.BackupDir); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRetryBackupRequiresStoppedProject(t *testing.T) {
+	for _, state := range []string{"running", "paused", "restarting", "created", "", "future"} {
+		if backupRetryStopped(deploy.StatusResult{Status: "stopped", EndpointRefused: true, Containers: []deploy.Container{{Service: "sidecar", State: state}}}) {
+			t.Fatalf("accepted %q", state)
+		}
+	}
+	if backupRetryStopped(deploy.StatusResult{Status: "stopped"}) {
+		t.Fatal("unconfirmed endpoint accepted")
+	}
+}
+
+func TestRetryComposeBackupRefusesChangedPlan(t *testing.T) {
+	service, runner, rec, dir := upgradeServiceFixture(t, false)
+	c := &failBackupRunner{upgradeRunner: runner, failCopy: true}
+	service.deps.LocalRunner = c
+	opts := UpgradeOptions{CheckOptions: CheckOptions{LocalDir: dir}, Version: "v4.10.10", Yes: true}
+	_, err := service.Upgrade(t.Context(), opts)
+	if err == nil {
+		t.Fatal("expected failed backup")
+	}
+	old, err := deploy.ReadUpgradeState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.failCopy = false
+	for _, tc := range []struct {
+		name  string
+		alter func(*deploy.UpgradeState)
+	}{
+		{"different workspace data", func(s *deploy.UpgradeState) { s.DataDir = filepath.Join(rec.DataDir, "other") }},
+		{"different deployment", func(s *deploy.UpgradeState) { s.DeploymentID = "other" }},
+		{"changed compose", func(s *deploy.UpgradeState) { s.SourceCompose = "sha256:" + strings.Repeat("c", 64) }},
+		{"changed target", func(s *deploy.UpgradeState) { s.TargetDigest = "sha256:" + strings.Repeat("b", 64) }},
+		{"changed future compose", func(s *deploy.UpgradeState) { s.TargetCompose = "sha256:" + strings.Repeat("b", 64) }},
+		{"already switched", func(s *deploy.UpgradeState) { s.FailureStep = "compose_up" }},
+		{"uncertain phase", func(s *deploy.UpgradeState) { s.Phase = "switching" }},
+		{"no target version", func(s *deploy.UpgradeState) { s.TargetVersion = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := old
+			tc.alter(&state)
+			if err := deploy.WriteUpgradeState(dir, state); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "upgrade-state.yaml")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := len(runner.calls)
+			_, err = service.Upgrade(t.Context(), opts)
+			if err == nil || result.AsError(err).Kind != "recovery_required" {
+				t.Fatalf("changed plan accepted: %v", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || string(before) != string(after) {
+				t.Fatal("failed retry replaced first state")
+			}
+			for _, call := range runner.calls[calls:] {
+				if call == "compose stop" || strings.HasPrefix(call, "compose up") || strings.Contains(call, ",dst=/backup") {
+					t.Fatalf("changed plan mutated: %s", call)
+				}
+			}
+		})
 	}
 }

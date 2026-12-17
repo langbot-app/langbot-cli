@@ -47,6 +47,46 @@ func TestUpdateCacheSharesDeadlineAndDoesNotCacheFailure(t *testing.T) {
 	}
 }
 
+func TestUpdateCacheListsInstalledUpgradableDeployments(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("AppData", home)
+	t.Setenv("HOME", home)
+	var installed string
+	for _, tc := range []struct {
+		name, driver string
+		removed      bool
+		migratedTo   string
+	}{
+		{"live", DriverDockerCompose, false, ""},
+		{"removed", DriverNative, true, ""},
+		{"legacy", DriverNativeProcess, false, ""},
+		{"migrated", DriverNative, false, filepath.Join(home, "live")},
+	} {
+		dir := filepath.Join(home, tc.name)
+		err := (Store{Dir: dir}).Write(context.Background(), Record{
+			Driver: tc.driver, CoreVersion: "v4.11.7", Uninstalled: tc.removed, MigratedTo: tc.migratedTo,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = (Locator{}).Write(dir); err != nil {
+			t.Fatal(err)
+		}
+		if tc.name == "live" {
+			installed = dir
+		}
+	}
+	latest := func(context.Context) (string, error) { return "v4.11.8", nil }
+	if err := RefreshUpdateCacheWith(context.Background(), latest, latest); err != nil {
+		t.Fatal(err)
+	}
+	got := ReadUpdateCache().Instances
+	if len(got) != 1 || got[installed] != "v4.11.7" {
+		t.Fatalf("instances = %v", got)
+	}
+}
+
 func TestUpdateCacheRefreshesEachReleaseIndependently(t *testing.T) {
 	for _, failed := range []string{"lbctl", "core"} {
 		t.Run(failed, func(t *testing.T) {

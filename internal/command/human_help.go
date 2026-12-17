@@ -311,4 +311,6 @@ var commandExamples = map[string]string{
 	"pipeline.apply": i18n.Source("  # Update example: {\"uuid\":\"<pipeline-id>\",\"name\":\"my-pipeline\"}\n  # Without uuid, creates a Chat; config depends on the target Core version.\n  lbctl pipeline apply --file pipeline.yaml --dry-run\n  lbctl pipeline apply --file pipeline.yaml"),
 	"model.list":     "  lbctl model list --filter deepseek\n  lbctl model list --type llm --provider <provider-id>\n  lbctl model list -o json",
 	"task.get":       "  lbctl task get 42\n  lbctl task get 42 --wait --wait-timeout 5m",
+
+	"upgrade.backups": "  lbctl upgrade backups --dir ./langbot\n  lbctl upgrade backups --name my-instance -o json",
 }

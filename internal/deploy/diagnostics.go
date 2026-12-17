@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,7 @@ type Problem struct {
 func (p Problem) Error() string { return p.Msg }
 
 type StatusResult struct {
+	EndpointRefused  bool           `json:"-" yaml:"-"`
 	Status           string         `json:"status" yaml:"status"`
 	Dir              string         `json:"dir" yaml:"dir"`
 	RequiredServices []string       `json:"required_services,omitempty" yaml:"required_services,omitempty"`
@@ -120,6 +122,12 @@ func (d Diagnostics) Status(ctx context.Context) (StatusResult, error) {
 	result.Evidence["compose"] = "available"
 	health, healthErr := d.probeHTTP(ctx, record)
 	result.HTTP = health
+	var requestErr *url.Error
+	if errors.As(healthErr, &requestErr) && requestErr.URL == strings.TrimRight(record.Endpoint, "/")+"/api/v1/system/info" {
+		// Winsock returns WSAECONNREFUSED (10061), distinct from Go's POSIX-compatible constant.
+		result.EndpointRefused = errors.Is(requestErr.Err, syscall.ECONNREFUSED) ||
+			(runtime.GOOS == "windows" && errors.Is(requestErr.Err, syscall.Errno(10061)))
+	}
 	if healthErr != nil {
 		result.Evidence["http"] = "unavailable"
 	} else {

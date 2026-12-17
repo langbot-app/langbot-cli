@@ -34,7 +34,8 @@ func TestNativePortsAllowSecondInstanceWithCustomDebugPort(t *testing.T) {
 	box := listenLoopback(t, 5410)
 	defer box.Close()
 
-	record := Record{Port: freeNativePort(t), NativeDebugPort: freeNativePort(t)}
+	// Let each HTTP probe bind its own port. Only the debug and Box ports matter here.
+	record := Record{NativeDebugPort: freeNativePort(t)}
 	if err := CheckNativePorts(record); err != nil {
 		t.Fatalf("second instance rejected: %v", err)
 	}
@@ -43,10 +44,10 @@ func TestNativePortsAllowSecondInstanceWithCustomDebugPort(t *testing.T) {
 	}
 
 	// The default single-instance layout keeps the strict, explicit error.
-	if err := CheckNativePorts(Record{Port: record.Port}); err == nil || !strings.Contains(err.Error(), "5401") {
+	if err := CheckNativePorts(Record{}); err == nil || !strings.Contains(err.Error(), "5401") {
 		t.Fatalf("default instance accepted busy 5401: %v", err)
 	}
-	if warning := NativeBoxRelayWarning(Record{Port: record.Port}); warning != "" {
+	if warning := NativeBoxRelayWarning(Record{}); warning != "" {
 		t.Fatalf("default instance got a relay warning: %q", warning)
 	}
 }
@@ -58,7 +59,7 @@ func TestNativePortsRejectBusyCustomDebugPort(t *testing.T) {
 	}
 	defer listener.Close()
 	port := listener.Addr().(*net.TCPAddr).Port
-	err = CheckNativePorts(Record{Port: freeNativePort(t), NativeDebugPort: port})
+	err = CheckNativePorts(Record{NativeDebugPort: port})
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprint(port)) || !strings.Contains(err.Error(), "--plugin-debug-port") {
 		t.Fatalf("busy custom debug port: %v", err)
 	}

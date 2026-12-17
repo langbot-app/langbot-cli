@@ -107,7 +107,7 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 	// Help requests (`--help`, `-h`, `help`) are what install scripts use to
 	// probe capabilities with stderr discarded; they must not consume the
 	// one-time terms notice, or the user never sees it.
-	if deps.NoticeHome != "" && !hasHelpFlag(args) && (selected == nil || selected.Name() != "help") {
+	if deps.NoticeHome != "" && (selected == nil || commandPath(selected) != "upgrade.backups") && !hasHelpFlag(args) && (selected == nil || selected.Name() != "help") {
 		var notice bytes.Buffer
 		_ = i18n.FirstRun(deps.NoticeHome, &notice, lang)
 		flags.notice, flags.noticeMachine = notice.String(), machine
@@ -1525,6 +1525,19 @@ func newUpgradeCommand(service *app.Service, deps Dependencies, flags *globalFla
 	cmd.Flags().BoolVar(&yes, "yes", false, i18n.T("Confirm shutdown, backup and upgrade"))
 	cmd.Flags().StringVar(&name, "name", "", i18n.T("Local instance name"))
 	cmd.Flags().StringVar(&dir, "dir", "", i18n.T("Local deployment directory"))
+	var backupName, backupDir string
+	backups := &cobra.Command{Use: "backups", Short: i18n.T("List recorded local upgrade backups without contacting services"), Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return emitCall(deps, flags, func() (app.Result, error) {
+				options := connectionOptions(flags)
+				options.LocalName, options.LocalDir = backupName, backupDir
+				return service.UpgradeBackups(cmd.Context(), options)
+			})
+		},
+	}
+	backups.Flags().StringVar(&backupName, "name", "", i18n.T("Local instance name"))
+	backups.Flags().StringVar(&backupDir, "dir", "", i18n.T("Local deployment directory"))
+	cmd.AddCommand(backups)
 	return cmd
 }
 
@@ -1968,17 +1981,21 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 		}
 		if flags.commandPath == "upgrade" {
 			steps = nil
-			step, _ := data["step"].(string)
-			label, command := upgradeRecovery(step)
-			args := []string{command}
-			prefix := base
-			if endpoint, ok := data["recovery_endpoint"].(string); ok && endpoint != "" && command != "upgrade" {
-				prefix = append(append([]string(nil), base...), "--endpoint", endpoint)
+			if retry, ok := data["retry_argv"].([]string); ok {
+				add(i18n.T("After fixing the backup, check whether this upgrade can continue"), base, retry...)
+			} else {
+				step, _ := data["step"].(string)
+				label, command := upgradeRecovery(step)
+				args := []string{command}
+				prefix := base
+				if endpoint, ok := data["recovery_endpoint"].(string); ok && endpoint != "" && command != "upgrade" {
+					prefix = append(append([]string(nil), base...), "--endpoint", endpoint)
+				}
+				if command == "upgrade" {
+					args = append(args, "--help")
+				}
+				add(i18n.T(label), prefix, args...)
 			}
-			if command == "upgrade" {
-				args = append(args, "--help")
-			}
-			add(i18n.T(label), prefix, args...)
 		}
 	} else {
 		switch flags.commandPath {

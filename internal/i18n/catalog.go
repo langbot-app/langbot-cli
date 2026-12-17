@@ -3,6 +3,11 @@ package i18n
 var chinese = map[string]string{
 	"Migrated to":                  "已迁移到",
 	"Record migration destination": "记录迁移目标",
+
+	"The dispatched native supervisor has not been observed running":               "启动请求已派发，尚未观测到目标监督进程运行",
+	"The service manager did not confirm an inactive target without a pending job": "服务管理器未确认目标已停止且没有待处理任务",
+	"Keep the source stopped. Cancel any pending startup and confirm the target at %s is stopped. Then preserve its migrated data and restore its original data from %s before restarting the source if previously running: %w": "请保持源实例停止。取消目标正在等待的启动任务，确认 %s 中的目标实例已停止。保留目标的迁移数据后，从 %s 恢复其原有数据，再按原先运行状态重启源实例：%w",
+
 	"%s: %s; target data restored: %t; source restarted: %t": "%s：%s；目标数据已恢复：%t；源已重启：%t",
 	"; rollback failed: %v":                                  "；回滚失败：%v",
 	"Migrate data to an installed native instance":           "将数据迁移到已安装的 native 实例",
@@ -570,6 +575,15 @@ var chinese = map[string]string{
 	"Failed": "失败",
 	"To replace a Key, create a Workspace API Key in the target LangBot admin page and supply it through the original credential source; do not print or log the Key.": "如需更换 Key，请在目标 LangBot 管理页面的 API Key 管理中创建 Workspace API Key；通过原凭据来源提供，不要打印或记录 Key。",
 	"Multiple matches": "存在多个匹配",
+	"Backup retry requires all Compose services stopped and the instance endpoint refusing connections": "重试备份前，所有 Compose 服务均须停止，且实例地址应明确拒绝连接",
+	"After fixing the backup, check whether this upgrade can continue":                                  "修复备份问题后，检查此次升级是否可以继续",
+	"The source Compose configuration changed since the failed backup":                                  "源 Compose 配置已在备份失败后发生变化",
+	"The verified target image or Compose configuration changed since the failed backup":                "已验证的目标镜像或 Compose 配置已在备份失败后发生变化",
+	"Retry the failed backup using the original explicit --version":                                     "请使用失败升级原先指定的 --version 重试备份",
+	"The saved backup failure does not match this deployment or image":                                  "保存的备份失败记录与当前部署或镜像不匹配",
+
+	"Target version": "目标版本",
+
 	"An upgrade is unfinished; run status and doctor first":     "存在未完成的升级，请先运行 status 和 doctor 诊断",
 	"An upgrade is unfinished; inspect recovery state manually": "存在未完成的升级，需要人工检查恢复现场",
 	"Safety prerequisites or resource state not satisfied":      "安全前置或资源状态不满足",
@@ -1082,7 +1096,11 @@ var chinese = map[string]string{
 	"Confirm permission grants":                                                             "确认授予权限",
 	"Confirm declared plugin permissions and enable; defaults to all, compat mode always grants all": "确认插件声明权限并启用；默认全部，compat 模式总是全部",
 	"Confirm migration": "确认迁移",
-	"Examples:":         "示例：",
+	"Migration runs on this computer. Select local instances with --from and --to and omit remote connection and identity flags.": "迁移在本机执行。请用 --from 和 --to 选择本机实例，并移除远端连接和身份参数。",
+	"Local source instance name or directory":         "本机源实例名称或目录",
+	"Local target native instance name or directory":  "本机目标 Native 实例名称或目录",
+	"Check prerequisites without modifying instances": "预检迁移条件，保留实例现状",
+	"Examples:": "示例：",
 	"Offline version does not accept connection overrides": "离线 version 不接受连接覆盖参数",
 	"Port %d is in use; use %d instead? [Y/n]:":            "端口 %d 被占用，改用 %d？[Y/n]：",
 	"Port available":                                         "端口可用",

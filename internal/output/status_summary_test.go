@@ -85,7 +85,8 @@ func TestStatusSummaryRetainsIdentityMismatchAndRecoveryWarnings(t *testing.T) {
 	value := statusSummaryFixture()
 	data := value["data"].(map[string]any)
 	data["identity"].(map[string]any)["status"] = "mismatch"
-	data["runtime"].(map[string]any)["details"] = map[string]any{"upgrade": map[string]any{"phase": "recovery_required", "failure_step": "backup"}}
+	upgrade := map[string]any{"phase": "recovery_required", "failure_step": "backup"}
+	data["runtime"].(map[string]any)["details"] = map[string]any{"upgrade": upgrade}
 	var out bytes.Buffer
 	if err := RenderCommand(&out, value, FormatDefault, "status"); err != nil {
 		t.Fatal(err)
@@ -94,6 +95,17 @@ func TestStatusSummaryRetainsIdentityMismatchAndRecoveryWarnings(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("warning missing %q: %s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "目标版本") {
+		t.Fatal("unreported target shown")
+	}
+	out.Reset()
+	upgrade["target_version"] = "v4.10.10"
+	if err := RenderCommand(&out, value, FormatDefault, "status"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "升级：需要恢复 (backup) · 目标版本 v4.10.10") {
+		t.Fatal(out.String())
 	}
 }
 
