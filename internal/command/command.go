@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -2035,8 +2036,22 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 		add(i18n.T("Resume observing Bot executions"), connect, arguments...)
 	}
 	if flags.commandPath == "assistant.chat" {
+		if flags.asMember && !slices.Contains(connect, "--as-member") {
+			connect = append(connect, "--as-member")
+		}
 		if id, ok := data["conversation_id"].(string); ok && id != "" {
 			add(i18n.T("Inspect the latest conversation"), connect, "assistant", "chat", id, "-o", "json")
+			if data["status"] == "choice" && err == nil {
+				args := []string{"assistant", "chat", id, "--revision", fmt.Sprint(data["revision"])}
+				plan, _ := data["choice_plan"].(map[string]any)
+				fields, _ := plan["fields"].([]any)
+				for _, raw := range fields {
+					field, _ := raw.(map[string]any)
+					args = append(args, "--choose", fmt.Sprint(field["key"])+"=")
+				}
+				add(i18n.T("Fill in a listed option ID after each = before running"), connect, append(args, "--yes")...)
+				steps[len(steps)-1]["requires_input"] = true
+			}
 			if data["status"] == "approval" {
 				for _, decision := range []string{"approve", "reject"} {
 					add(i18n.T("Review the pending batch"), connect, "assistant", "chat", id, "--"+decision, "--revision", fmt.Sprint(data["revision"]), "--yes")

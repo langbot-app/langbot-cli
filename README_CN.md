@@ -699,10 +699,13 @@ Codex 设备登录和 Assistant 会话使用已保存的成员身份。
 lbctl provider codex login <provider-uuid> --yes
 lbctl assistant chat --message '列出我的机器人' --yes -o json
 lbctl assistant chat <会话ID> -o json
+lbctl assistant chat <会话ID> --choose bot=new --choose model=model-2 --revision 1 --yes
 lbctl assistant chat <会话ID> --approve --revision 1 --yes
 ```
 
 设备登录先显示授权网址与设备代码，再轮询授权结果。`--wait-timeout` 可限制等待时长。在终端运行 `lbctl assistant chat` 可连续输入消息，并逐批审阅工具调用。脚本先读出待审批内容，再携带该修订号，通过 `--approve` 或 `--reject` 提交决定。断线后用会话 ID 查看执行进度。
+
+工作区助手返回 `status: choice` 时，从 `choice_plan.fields` 查看字段键和选项 ID。每个字段传一个 `--choose`，并指定该方案的修订号。如果下一轮提出写操作，再根据新的修订号审阅并确认。
 
 要切换一条已有 Bot 路由，先用 `lbctl bot get <bot-uuid>` 找到绑定 ID。执行 `lbctl bot routes bind <bot-uuid> --binding <id> --agent <agent-uuid> --dry-run` 预览，再用 `--yes` 应用。绑定到聊天时使用 `--pipeline`，绑定到工作流时使用 `--workflow`。此命令要求 Core 提供 `bot.routes.bind` 操作。
 

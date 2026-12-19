@@ -24,7 +24,15 @@ func init() {
 	bind.RequiredOneOf = [][]string{{"agent", "pipeline", "workflow"}}
 	schemaMetaByName["bot.routes.bind"] = bind
 	schemaMetaByName["provider.codex.login"] = writeMeta(operationIDs("provider.codex.start", "provider.codex.poll", "provider.codex.cancel"), schemaWriteOptions{RequiresYes: true, Readbacks: []schemaOperation{readbackID("provider.codex.status")}})
-	schemaMetaByName["assistant.chat"] = writeMeta(operationIDs(conditionalID("assistant.create", &schemaCondition{Argument: "conversation_id", Absent: true}), "assistant.stream"), schemaWriteOptions{RequiresYes: true, Preconditions: []schemaOperation{preconditionID("assistant.get")}})
+	chat := writeMeta(operationIDs(
+		conditionalID("assistant.create", &schemaCondition{Argument: "conversation_id", Absent: true}),
+		conditionalID("assistant.stream", &schemaCondition{Flag: "choose", Absent: true}),
+		schemaOperation{Template: "POST /api/v1/assistant/conversations/{conversation_id}/turn", When: &schemaCondition{Flag: "choose"}},
+	), schemaWriteOptions{RequiresYes: true, Preconditions: []schemaOperation{preconditionID("assistant.get")}})
+	for _, other := range []string{"message", "approve", "reject"} {
+		chat.InputConflicts = append(chat.InputConflicts, schemaConflict{Operands: []schemaOperand{{Flag: "choose", Present: true}, {Flag: other, Present: true}}, Reason: i18n.T("Submit setup choices separately")})
+	}
+	schemaMetaByName["assistant.chat"] = chat
 	for _, name := range []string{"agent.runs.watch", "monitoring.watch", "provider.codex.login"} {
 		meta := schemaMetaByName[name]
 		meta.ConditionalOutputs = []schemaConditionalOutput{

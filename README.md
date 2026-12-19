@@ -726,10 +726,13 @@ Use a saved member session for device login and Assistant conversations.
 lbctl provider codex login <provider-uuid> --yes
 lbctl assistant chat --message 'List my bots' --yes -o json
 lbctl assistant chat <conversation-id> -o json
+lbctl assistant chat <conversation-id> --choose bot=new --choose model=model-2 --revision 1 --yes
 lbctl assistant chat <conversation-id> --approve --revision 1 --yes
 ```
 
 Device login prints the verification URL and code before polling. Use `--wait-timeout` to limit the wait. In a terminal, `lbctl assistant chat` prompts for messages and shows each proposed tool batch. For scripts, inspect the pending calls and pass their current revision with `--approve` or `--reject`. A disconnected chat can be inspected by its conversation ID.
+
+When the Workspace Assistant returns `status: choice`, read the field keys and option IDs in `choice_plan.fields`. Pass one `--choose` per field with that plan’s revision. If the next turn proposes a write, review its new revision before approving it.
 
 To switch one existing Bot route, get its binding ID with `lbctl bot get <bot-uuid>`. Preview with `lbctl bot routes bind <bot-uuid> --binding <id> --agent <agent-uuid> --dry-run`, then apply with `--yes`. Use `--pipeline` for a Chat target or `--workflow` for a workflow. This command requires the Core `bot.routes.bind` operation.
 

@@ -222,6 +222,16 @@ func init() {
 		"Approve the pending batch at this revision":                      "批准该修订号待执行的整批调用",
 		"Reject the pending batch at this revision":                       "拒绝该修订号待执行的整批调用",
 		"Supply a message or resume a conversation. Approval requires its ID and revision": "请提供消息或继续已有会话。审批需要会话 ID 和修订号",
+
+		"Expected conversation revision for approvals and setup choices":                                                "提交审批或搭建选项时的会话修订号",
+		"Choose FIELD=OPTION_ID for each setup field (repeatable, requires --revision)":                                 "为每个搭建字段指定 FIELD=OPTION_ID，可重复，须提供 --revision",
+		"Choose one listed option ID for each setup field":                                                              "请为每个搭建字段各选择一个已列出的选项 ID",
+		"Submit setup choices separately":                                                                               "请单独提交搭建选项",
+		"Submit a message, setup choices or an approval separately. Decisions require a conversation ID and --revision": "请分开提交消息、搭建选项或审批。提交选择或审批时须指定会话 ID 和 --revision",
+		"Fill in a listed option ID after each = before running":                                                        "按方案列出的选项 ID 填写每个等号右侧，再执行命令",
+
+		"This Core could not find the setup choice endpoint for this conversation": "当前 Core 找不到此会话的搭建选项提交接口",
+
 		"Bot route ID is ambiguous": "有多条 Bot 路由使用同一 ID",
 		"Bot route was not found":   "找不到指定的 Bot 路由",
 		"Select an existing route with --binding. Find its ID with bot get":                                    "请用 --binding 选择已有路由，可用 bot get 查看路由 ID",

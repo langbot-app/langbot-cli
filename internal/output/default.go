@@ -206,6 +206,10 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			}
 		}
 		return renderValue(w, data["issues"], fieldLabel("issues"))
+	case "assistant.chat":
+		if data["status"] == "choice" {
+			return renderFields(w, data, []string{"conversation_id", "revision", "status", "choice_plan"})
+		}
 	case "list":
 		items, _ := data["instances"].([]any)
 		return renderResourceList(w, "instances", items)
