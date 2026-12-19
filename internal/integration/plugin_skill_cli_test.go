@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,103 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestSkillRestoreUsesPinnedPackageAndCurrentBase(t *testing.T) {
+	const archive = "retained-binary-zip\x00\xff"
+	for _, tc := range []struct {
+		mode, flag, contains string
+		success              bool
+		// Requests in order: download, preview, publish, readback.
+		calls [4]int32
+	}{
+		{"preview", "--dry-run", `"server_write": false`, true, [4]int32{1, 1, 0, 0}},
+		{"publish", "--yes", `"verified": true`, true, [4]int32{1, 1, 1, 1}},
+		{"already-current", "--yes", `"already_current": true`, true, [4]int32{1, 1, 0, 0}},
+		{"missing", "--yes", "", false, [4]int32{1, 0, 0, 0}},
+		{"stale", "--yes", "skill_revision_conflict", false, [4]int32{1, 1, 0, 0}},
+		{"preview-mismatch", "--yes", "verification_failed", false, [4]int32{1, 1, 0, 0}},
+		{"publish-mismatch", "--yes", `"verified": false`, false, [4]int32{1, 1, 1, 1}},
+		{"unconfirmed", "", "--yes", false, [4]int32{}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			mode := tc.mode
+			var downloads, previews, publishes, readbacks atomic.Int32
+			want, base := "sha256:original", "sha256:current"
+			if mode == "already-current" {
+				base = want
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/system/context":
+					fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"instance-a","workspace_uuid":"workspace-a","api_key_id":"key-a","permissions":["resource.manage","resource.view"]}}`)
+				case "GET /api/v1/system/capabilities":
+					fmt.Fprint(w, capabilitiesJSON("skill.package.preview", "skill.package.publish", "skill.get"))
+				case "GET /api/v1/skills/demo/package":
+					downloads.Add(1)
+					if r.URL.Query().Get("revision") != want {
+						t.Errorf("downloaded revision %v", r.URL.Query())
+					}
+					if mode == "missing" {
+						w.WriteHeader(404)
+						return
+					}
+					w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(archive))))
+					w.Header().Set("X-LangBot-Skill-Revision", want)
+					io.WriteString(w, archive)
+				case "POST /api/v1/skills/demo/package/preview", "POST /api/v1/skills/demo/package":
+					preview := strings.HasSuffix(r.URL.Path, "/preview")
+					if preview {
+						previews.Add(1)
+					} else {
+						publishes.Add(1)
+					}
+					file, _, err := r.FormFile("file")
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					content, err := io.ReadAll(file)
+					file.Close()
+					if err != nil || string(content) != archive || r.FormValue("base_revision") != base {
+						t.Error("incorrect package or base revision")
+					}
+					if mode == "stale" {
+						w.WriteHeader(409)
+						fmt.Fprint(w, `{"code":-1}`)
+						return
+					}
+					proposed := want
+					if mode == "preview-mismatch" || !preview && mode == "publish-mismatch" {
+						proposed = "different"
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"skill_name":"demo","base_revision":%q,"proposed_revision":%q,"dry_run":%t,"changes":{},"skill":{"name":"demo","revision":%q}}}`, base, proposed, preview, proposed)
+				case "GET /api/v1/skills/demo":
+					readbacks.Add(1)
+					observed := want
+					if mode == "publish-mismatch" {
+						observed = "different"
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"skill":{"name":"demo","revision":%q}}}`, observed)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			cfg := filepath.Join(t.TempDir(), "config.yaml")
+			configureWriteContext(t, cfg, server.URL, "KEY")
+			args := []string{"skill", "restore", "demo", "--revision", want, "--base-revision", base}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			value := run(t, cfg, map[string]string{"KEY": "test-key"}, "", args...)
+			calls := [4]int32{downloads.Load(), previews.Load(), publishes.Load(), readbacks.Load()}
+			if tc.success != (value.code == 0) || calls != tc.calls || !strings.Contains(value.out, tc.contains) {
+				t.Fatalf("outcome: %s calls=%v, want %v", value.out, calls, tc.calls)
+			}
+		})
+	}
+}
 
 func TestSkillDirectoryUploadUsesExistingPreviewAndInstall(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "demo")

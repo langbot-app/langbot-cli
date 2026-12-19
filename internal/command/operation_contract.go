@@ -157,6 +157,7 @@ var friendlyOperationDetails = map[string]operationDetails{
 	"skill.github.preview":              {"read", "resource.manage", false, false, "data"},
 	"skill.package.get":                 {"read", "resource.view", false, false, "revision skill_name"},
 	"skill.reload":                      {"write", "resource.manage", true, false, ""},
+	"skill.revision.list":               {"read", "resource.view", false, false, "after_revision limit skill_name"},
 	"stats.basic":                       {"read", "resource.view", false, false, ""},
 	"system.model.availability":         {"read", "resource.view", false, false, ""},
 	"system.model.recommended":          {"read", "resource.manage", false, false, ""},

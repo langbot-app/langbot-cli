@@ -357,6 +357,8 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			return err
 		}
 		return renderValue(w, data, "")
+	case "skill.revisions":
+		return renderSkillRevisions(w, data)
 	case "knowledge-base.ingest":
 		if data["batch"] == true {
 			return renderIngestBatch(w, data)
@@ -480,6 +482,34 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 	}
 	// 文件正文、日志、检索和未专门编排的响应使用完整的安全详情。
 	return renderValue(w, data, "")
+}
+
+func renderSkillRevisions(w io.Writer, data map[string]any) error {
+	if _, err := fmt.Fprintf(w, i18n.T("Skill: %s\nCurrent revision: %s\n"), displayCell(data["skill_name"]), displayCell(data["current_revision"])); err != nil {
+		return err
+	}
+	items, _ := data["revisions"].([]any)
+	if len(items) == 0 {
+		_, err := fmt.Fprintln(w, i18n.T("No records"))
+		return err
+	}
+	rows := [][]string{{i18n.T("Current"), i18n.T("Revision"), i18n.T("First recorded (UTC)")}}
+	for _, item := range items {
+		row, _ := item.(map[string]any)
+		marker := ""
+		if row["revision"] == data["current_revision"] {
+			marker = "*"
+		}
+		rows = append(rows, []string{marker, displayCell(row["revision"]), displayCell(row["first_recorded_at"])})
+	}
+	if err := renderCells(w, rows); err != nil {
+		return err
+	}
+	if next, _ := data["next_after_revision"].(string); next != "" {
+		_, err := fmt.Fprintf(w, i18n.T("Next page: use --after-revision %s")+"\n", displayCell(next))
+		return err
+	}
+	return nil
 }
 
 func renderIngestBatch(w io.Writer, data map[string]any) error {
@@ -1551,6 +1581,9 @@ func actionSummary(data map[string]any) string {
 		return i18n.T("Operation not fully confirmed; inspect execution state and readback results below.")
 	}
 	if data["dry_run"] == true {
+		if data["operation"] == "skill.package.preview" || data["operation"] == "skill.restore" {
+			return i18n.T("Core previewed the Skill package changes without publishing them.")
+		}
 		if data["business_validation"] == "server_preview" {
 			return i18n.T("Server preview completed; installation not performed.")
 		}

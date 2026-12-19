@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -225,6 +226,8 @@ var capabilityOperationIDs = []string{
 	"skill.preview",
 	"skill.package.preview",
 	"skill.package.publish",
+	SkillRevisionPreview,
+	SkillRevisionRestore,
 	"skill.install.github",
 	"skill.install.upload",
 	"mcp_server.list",
@@ -1768,7 +1771,7 @@ func knownWritePath(method, path string) bool {
 	if method == http.MethodPost && nestedPath(path, pipelinesPath, 1, "run") {
 		return true
 	}
-	if method == http.MethodPost && path == documentUploadPath {
+	if method == http.MethodPost && (path == documentUploadPath || path == operationsPath+"/"+SkillRevisionRestore) {
 		return true
 	}
 	if method == http.MethodPost && nestedPathParts(path, knowledgeBasesPath, 1, []string{"files", "artifact"}) {
@@ -1891,7 +1894,7 @@ func splitWritePath(path string) (string, url.Values, bool) {
 }
 
 func knownPreviewPath(path string) bool {
-	return path == skillsPath+"/install/github/preview" || path == skillsPath+"/install/upload/preview" || nestedPathParts(path, skillsPath, 1, []string{"package", "preview"})
+	return path == operationsPath+"/"+SkillRevisionPreview || path == skillsPath+"/install/github/preview" || path == skillsPath+"/install/upload/preview" || nestedPathParts(path, skillsPath, 1, []string{"package", "preview"})
 }
 
 func safeNestedPath(path, base, suffix string, segments int) bool {
@@ -2729,6 +2732,38 @@ func httpStatusMessage(status int) string {
 	return fmt.Sprintf(i18n.T("Service returned HTTP %d"), status)
 }
 
+// SkillRevisionPackage reads the archive Core retained for one exact revision.
+func (c Client) SkillRevisionPackage(ctx context.Context, target Target, name, revision string) ([]byte, error) {
+	path, err := skillResourcePath(name, "/package")
+	if err != nil {
+		return nil, err
+	}
+	response, cancel, err := c.applicationRequest(ctx, target, http.MethodGet, path+"?revision="+url.QueryEscape(revision), nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		_, err := applicationResponse(response, target, false)
+		return nil, err
+	}
+	if response.Header.Get("X-LangBot-Skill-Revision") != revision {
+		return nil, result.New("incompatible", i18n.T("Core returned a different Skill revision"))
+	}
+	archive, err := io.ReadAll(io.LimitReader(response.Body, maxUploadBytes+1))
+	if err != nil {
+		return nil, result.New("network", i18n.T("Failed to read Skill package"))
+	}
+	if len(archive) > maxUploadBytes {
+		return nil, result.New("input", i18n.T("The retained Skill ZIP exceeds Core's 10 MiB publication limit"))
+	}
+	if response.Header.Get("ETag") != fmt.Sprintf(`"%x"`, sha256.Sum256(archive)) {
+		return nil, result.New("incompatible", i18n.T("Skill package SHA-256 differs from Core's ETag"))
+	}
+	return archive, nil
+}
+
 // SkillPackageUpdate uses the revision-aware complete-package transport.
 func (c Client) SkillPackageUpdate(ctx context.Context, target Target, name, revision, filename string, file io.Reader, preview bool) (map[string]any, error) {
 	if strings.TrimSpace(revision) == "" {
@@ -2751,9 +2786,50 @@ func (c Client) SkillPackageUpdate(ctx context.Context, target Target, name, rev
 	if err != nil {
 		return nil, skillRevisionError(err)
 	}
+	return skillPublicationPlan(resp, target, name, revision, "", preview)
+}
+
+const (
+	SkillRevisionPreview = "skill.revision.preview"
+	SkillRevisionRestore = "skill.revision.restore"
+)
+
+// SkillRestoreRevision previews or activates content that Core already retains.
+func (c Client) SkillRestoreRevision(ctx context.Context, target Target, name, revision, baseRevision string, preview bool) (map[string]any, error) {
+	if !ValidSkillRevision(revision) || !ValidSkillRevision(baseRevision) {
+		return nil, result.New("input", i18n.T("--revision and --base-revision require full sha256: revision IDs"))
+	}
+	body := map[string]any{"skill_name": name, "revision": revision, "base_revision": baseRevision}
+	var resp response
+	var err error
+	if preview {
+		resp, err = c.previewJSON(ctx, target, operationsPath+"/"+SkillRevisionPreview, body)
+	} else {
+		resp, err = c.write(ctx, target, http.MethodPost, operationsPath+"/"+SkillRevisionRestore, body)
+	}
+	if err != nil {
+		return nil, skillRevisionError(err)
+	}
+	return skillPublicationPlan(resp, target, name, baseRevision, revision, preview)
+}
+
+func ValidSkillRevision(value string) bool {
+	digest, ok := strings.CutPrefix(value, "sha256:")
+	return ok && len(digest) == 64 && strings.TrimLeft(digest, "0123456789abcdef") == ""
+}
+
+func skillPublicationPlan(resp response, target Target, name, baseRevision, expectedRevision string, preview bool) (map[string]any, error) {
 	proposed, _ := resp.Data["proposed_revision"].(string)
-	_, hasChanges := resp.Data["changes"].(map[string]any)
-	if resp.Data["skill_name"] != name || resp.Data["base_revision"] != revision || proposed == "" || !hasChanges || resp.Data["dry_run"] != preview {
+	changes, hasChanges := resp.Data["changes"].(map[string]any)
+	valid := resp.Data["skill_name"] == name && resp.Data["base_revision"] == baseRevision && proposed != "" && hasChanges && resp.Data["dry_run"] == preview
+	if expectedRevision != "" {
+		valid = valid && proposed == expectedRevision
+		for _, key := range []string{"added", "modified", "deleted"} {
+			_, ok := changes[key].([]any)
+			valid = valid && ok
+		}
+	}
+	if !valid {
 		err := protocolError(i18n.T("Invalid Skill package update response"), resp.StatusCode, responseRequestID(resp.Header, resp.Body, target.secret()))
 		if !preview {
 			return nil, writeUnknown(result.AsError(err))

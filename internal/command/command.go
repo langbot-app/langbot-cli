@@ -1011,6 +1011,8 @@ func newPluginCommand(service *app.Service, deps Dependencies, flags *globalFlag
 func newSkillCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
 	command := &cobra.Command{Use: "skill", Short: i18n.T("Manage Skills"), Args: cobra.NoArgs}
 	command.AddCommand(newSkillPushCommand(service, deps, flags))
+	command.AddCommand(newSkillRevisionsCommand(service, deps, flags))
+	command.AddCommand(newSkillRestoreCommand(service, deps, flags))
 	command.AddCommand(&cobra.Command{Use: "list", Short: i18n.T("List Skills"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return emitCall(deps, flags, func() (app.Result, error) { return service.SkillList(cmd.Context(), connectionOptions(flags)) })
 	}})
@@ -1089,7 +1091,7 @@ func newSkillCommand(service *app.Service, deps Dependencies, flags *globalFlags
 		})
 	}}
 	fileWrite.Example = "  lbctl skill file read demo SKILL.md -o json\n  lbctl skill file write demo SKILL.md --file content.md --base-revision <revision>"
-	fileWrite.Flags().StringVar(&contentFile, "file", "", i18n.T("Content file; use - to read stdin"))
+	fileWrite.Flags().StringVar(&contentFile, "file", "", i18n.T("UTF-8 text file or - for stdin. Use skill push --dir for binary resources"))
 	fileWrite.Flags().StringVar(&baseRevision, "base-revision", "", i18n.T("Base revision from skill get or skill file read; omitted uses the current revision"))
 	fileWrite.Flags().BoolVar(&fileDryRun, "dry-run", false, i18n.T("Check prerequisites without writing"))
 	fileCommand.AddCommand(fileWrite)
@@ -2311,6 +2313,108 @@ func newSkillPushCommand(service *app.Service, deps Dependencies, flags *globalF
 	command.Flags().StringVar(&revision, "base-revision", "", i18n.T("Reviewed revision required for complete package replacement"))
 	command.Flags().BoolVar(&dryRun, "dry-run", false, i18n.T("Validate the package and preview added, modified and deleted files"))
 	_ = command.MarkFlagRequired("dir")
+	_ = command.MarkFlagRequired("base-revision")
+	return command
+}
+
+func newSkillRevisionsCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
+	const operation = "skill.revision.list"
+	var limit int
+	var after string
+	command := &cobra.Command{
+		Use: "revisions <name>", Short: i18n.T("List retained Skill revisions"), Args: cobra.ExactArgs(1),
+		Long:    i18n.T("List one page of retained revisions in SHA order. The timestamp records when Core first stored that content, including imports."),
+		Example: "  lbctl skill revisions demo\n  lbctl skill revisions demo --after-revision <next_after_revision>\n  lbctl skill restore demo --revision <revision> --base-revision <current_revision> --dry-run",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return emitCall(deps, flags, func() (app.Result, error) {
+				name := args[0]
+				if err := api.ValidateResourceID(name); err != nil {
+					return app.Result{}, err
+				}
+				if name != strings.TrimSpace(name) {
+					return app.Result{}, result.New("input", i18n.T("Skill name cannot have leading or trailing whitespace"))
+				}
+				if limit < 1 || limit > 100 {
+					return app.Result{}, result.New("input", i18n.T("--limit must be between 1 and 100"))
+				}
+				body := map[string]any{"skill_name": name, "limit": limit}
+				if cmd.Flags().Changed("after-revision") {
+					if !api.ValidSkillRevision(after) {
+						return app.Result{}, result.New("input", i18n.T("--after-revision requires sha256: followed by 64 lowercase hexadecimal digits"))
+					}
+					body["after_revision"] = after
+				}
+				session, err := service.OpenOperations(cmd.Context(), connectionOptions(flags), false)
+				if err != nil {
+					return app.Result{}, err
+				}
+				if err := session.Authorize(friendlyOperationDetails[operation].description()); err != nil {
+					return session.Result(nil), err
+				}
+				value, err := session.Client.OperationCall(cmd.Context(), session.Target, operation, body)
+				if err != nil {
+					failure := result.AsError(err)
+					switch {
+					case failure.HTTPStatus == 404 && failure.ServerCode == "unknown_operation":
+						failure.Kind, failure.Type, failure.Message = "incompatible", "incompatible", i18n.T("This Core version does not provide Skill revision history")
+					case failure.HTTPStatus == 501 && failure.ServerCode == "skill_revision_listing_unavailable":
+						failure.Kind, failure.Type, failure.Message = "incompatible", "incompatible", i18n.T("This Core storage backend cannot list retained Skill revisions")
+					}
+					return session.Result(nil), failure
+				}
+				if !validSkillRevisionPage(value, name, after, limit) {
+					return session.Result(nil), result.New("incompatible", i18n.T("Core returned an invalid page of Skill revisions"))
+				}
+				return session.Result(value), nil
+			})
+		},
+	}
+	command.Flags().IntVar(&limit, "limit", 25, i18n.T("Maximum revisions per page (1-100)"))
+	command.Flags().StringVar(&after, "after-revision", "", i18n.T("Continue after the next_after_revision from the preceding page"))
+	return command
+}
+
+func validSkillRevisionPage(value any, name, after string, limit int) bool {
+	page, _ := value.(map[string]any)
+	current, _ := page["current_revision"].(string)
+	rows, ok := page["revisions"].([]any)
+	if page["skill_name"] != name || !api.ValidSkillRevision(current) || !ok || len(rows) > limit {
+		return false
+	}
+	last := after
+	for _, item := range rows {
+		row, _ := item.(map[string]any)
+		revision, _ := row["revision"].(string)
+		recorded, _ := row["first_recorded_at"].(string)
+		if !api.ValidSkillRevision(revision) || revision <= last || recorded == "" {
+			return false
+		}
+		last = revision
+	}
+	next, exists := page["next_after_revision"]
+	return exists && (next == nil || len(rows) > 0 && next == last)
+}
+
+func newSkillRestoreCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
+	var revision, baseRevision string
+	var dryRun, yes bool
+	command := &cobra.Command{
+		Use: "restore <name>", Short: i18n.T("Restore a retained Skill package revision"), Args: cobra.ExactArgs(1),
+		Example: "  lbctl skill restore demo --revision <previous> --base-revision <current> --dry-run\n  lbctl skill restore demo --revision <previous> --base-revision <current> --yes",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return emitCall(deps, flags, func() (app.Result, error) {
+				if !dryRun && !yes {
+					return app.Result{}, result.New("input", i18n.T("Restoring a Skill requires --yes"))
+				}
+				return service.SkillRestore(cmd.Context(), args[0], revision, baseRevision, dryRun, connectionOptions(flags))
+			})
+		},
+	}
+	command.Flags().StringVar(&revision, "revision", "", i18n.T("Retained Skill revision to restore"))
+	command.Flags().StringVar(&baseRevision, "base-revision", "", i18n.T("Reviewed revision required for complete package replacement"))
+	command.Flags().BoolVar(&dryRun, "dry-run", false, i18n.T("Validate the package and preview added, modified and deleted files"))
+	command.Flags().BoolVar(&yes, "yes", false, i18n.T("Confirm restoring the reviewed Skill revision"))
+	_ = command.MarkFlagRequired("revision")
 	_ = command.MarkFlagRequired("base-revision")
 	return command
 }

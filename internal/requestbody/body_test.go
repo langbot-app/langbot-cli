@@ -2,6 +2,7 @@ package requestbody
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -38,6 +39,24 @@ func TestParseYAMLRejectsUnknownTagsDuplicateKeysAndNonStringKeys(t *testing.T) 
 		if strings.Contains(err.Error(), "secret") {
 			t.Fatalf("Parse(%q) exposed body content: %v", body, err)
 		}
+	}
+}
+
+func TestJSONRequestBodyEncoding(t *testing.T) {
+	for _, name := range []string{"request.json", "-"} {
+		_, err := Parse(name, []byte("{\"content\":\"\xd6\xd0\"}"))
+		if err == nil || result.AsError(err).Kind != "input" || !strings.Contains(err.Error(), "UTF-8") {
+			t.Fatalf("%s accepted malformed UTF-8: %v", name, err)
+		}
+		value, err := Parse(name, []byte(`{"content":"中文🙂�\uFFFD","count":9007199254740993}`))
+		if err != nil || value["content"] != "中文🙂��" || value["count"] != json.Number("9007199254740993") {
+			t.Fatalf("%s changed valid JSON: %#v (%v)", name, value, err)
+		}
+	}
+	// YAML supports a UTF-16 BOM independently of JSON's UTF-8 requirement.
+	value, err := Parse("request.yaml", []byte{0xff, 0xfe, 'a', 0, ':', 0, ' ', 0, 'b', 0})
+	if err != nil || value["a"] != "b" {
+		t.Fatalf("UTF-16 YAML = %#v (%v)", value, err)
 	}
 }
 

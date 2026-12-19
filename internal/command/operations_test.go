@@ -1874,6 +1874,317 @@ func TestAgentDebugCancellationAndTimeoutDoNotRetry(t *testing.T) {
 	}
 }
 
+func TestSkillRestoreRetainedAtomic(t *testing.T) {
+	head, retained := "sha256:"+strings.Repeat("e", 64), "sha256:"+strings.Repeat("1", 64)
+	for _, tc := range []struct {
+		mode, flag, calls, evidence string
+		code                        int
+	}{
+		{"preview", "--dry-run", "preview", "added.txt", 0},
+		{"member", "--yes", "restore get", "verified", 0},
+		{"already", "--yes", "preview", "already_current", 0},
+		{"already-stale", "--yes", "preview", "skill_revision_conflict", 6},
+		{"apply", "--yes", "restore get", "verified", 0},
+		{"stale", "--yes", "restore", "skill_revision_conflict", 6},
+		{"disconnect", "--yes", "restore", "result_unknown", 7},
+		{"wrong-receipt", "--yes", "restore", "result_unknown", 7},
+		{"readback", "--yes", "restore get", "verification_failed", 10},
+		{"bad-plan", "--dry-run", "preview", "incompatible", 8},
+		{"missing", "--yes", "restore", "resource_not_found", 5},
+		{"read-only", "--yes", "", "permission", 4},
+		{"malformed", "--yes", "", "input", 2},
+		{"unconfirmed", "", "", "--yes", 2},
+		{"legacy-mismatch", "--yes", "download zip-preview", "Nothing was published", 10},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			base := head
+			target := retained
+			if strings.HasPrefix(tc.mode, "already") {
+				base = retained
+			}
+			if tc.mode == "malformed" {
+				target = "sha256:123"
+			}
+			var calls []string
+			catalogReads := 0
+			viewOnly := tc.mode == "preview" || tc.mode == "read-only"
+			permissions := []string{"resource.view"}
+			if !viewOnly {
+				permissions = append(permissions, "resource.manage")
+			}
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				var data any
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/system/context":
+					data = map[string]any{"instance_uuid": "instance", "workspace_uuid": "workspace", "api_key_id": "key", "permissions": permissions}
+				case "GET /api/v1/system/capabilities", "GET /api/v1/operations":
+					catalogReads++
+					ids := []string{"skill.get", "skill.revision.preview"}
+					if !viewOnly {
+						ids = append(ids, "skill.revision.restore")
+					}
+					if tc.mode == "legacy-mismatch" {
+						ids = []string{"skill.get", "skill.package.preview", "skill.package.publish"}
+					}
+					operations := map[string]any{}
+					var catalog []any
+					for _, id := range ids {
+						operations[id] = map[string]any{"supported": true}
+						catalog = append(catalog, map[string]any{"id": id})
+					}
+					if r.URL.Path == "/api/v1/operations" {
+						json.NewEncoder(w).Encode(map[string]any{"operations": catalog})
+						return w.Result(), nil
+					}
+					data = map[string]any{"schema_version": 1, "operations": operations}
+				case "GET /api/v1/skills/demo/package":
+					calls = append(calls, "download")
+					archive := "retained package bytes"
+					w.Header().Set("X-LangBot-Skill-Revision", target)
+					w.Header().Set("Content-Type", "application/zip")
+					w.Header().Set("ETag", fmt.Sprintf("\"%x\"", sha256.Sum256([]byte(archive))))
+					io.WriteString(w, archive)
+					return w.Result(), nil
+				case "POST /api/v1/skills/demo/package/preview":
+					calls = append(calls, "zip-preview")
+					data = map[string]any{"skill_name": "demo", "base_revision": base, "proposed_revision": head, "dry_run": true, "changes": map[string]any{}}
+				case "POST /api/v1/operations/skill.revision.preview", "POST /api/v1/operations/skill.revision.restore":
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, map[string]any{"skill_name": "demo", "base_revision": base, "revision": target}) {
+						t.Fatalf("invalid retained-revision request %v: %v", body, err)
+					}
+					op := strings.TrimPrefix(r.URL.Path, "/api/v1/operations/skill.revision.")
+					calls = append(calls, op)
+					if tc.mode == "disconnect" {
+						return nil, io.ErrUnexpectedEOF
+					}
+					if tc.mode == "stale" || tc.mode == "already-stale" || tc.mode == "missing" {
+						status, code := http.StatusConflict, "skill_revision_conflict"
+						if tc.mode == "missing" {
+							status, code = http.StatusNotFound, "resource_not_found"
+						}
+						w.WriteHeader(status)
+						json.NewEncoder(w).Encode(map[string]any{"code": code})
+						return w.Result(), nil
+					}
+					revision := target
+					if tc.mode == "wrong-receipt" || tc.mode == "bad-plan" {
+						revision = head
+					}
+					data = map[string]any{"skill_name": "demo", "base_revision": base, "proposed_revision": revision, "dry_run": op == "preview", "can_publish": !viewOnly, "changes": map[string]any{"added": []string{"added.txt"}, "modified": []string{}, "deleted": []string{}}, "skill": map[string]any{"name": "demo", "revision": revision}}
+				case "GET /api/v1/skills/demo":
+					calls = append(calls, "get")
+					revision := target
+					if tc.mode == "readback" {
+						revision = head
+					}
+					data = map[string]any{"skill": map[string]any{"name": "demo", "revision": revision}}
+				default:
+					if !operationPreflight(w, r, true) {
+						t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+					}
+					return w.Result(), nil
+				}
+				json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+				return w.Result(), nil
+			})
+			args := []string{"skill", "restore", "demo", "--revision", target, "--base-revision", base}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			if tc.mode == "member" {
+				args = append(args, "--as-member")
+			}
+			code, output := operationCLIFormatContext(t, t.Context(), &httptest.Server{URL: "https://test.invalid"}, "", "json", transport, args...)
+			if strings.Join(calls, " ") != tc.calls || catalogReads > 1 || code != tc.code || !strings.Contains(output, tc.evidence) {
+				t.Fatalf("exit %d calls %v catalog reads %d: %s", code, calls, catalogReads, output)
+			}
+		})
+	}
+}
+
+func TestSkillRevisionsOnePage(t *testing.T) {
+	first, head := "sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("e", 64)
+	const recorded = "2026-01-05T10:04:30Z"
+	for _, tc := range []struct {
+		format, lang, after string
+		limit               int
+	}{{"json", "en", "", 25}, {"yaml", "zh-Hans", first, 1}, {"", "en", "", 25}, {"", "zh-Hans", first, 1}, {"", "zh-Hans", head, 1}} {
+		t.Run(tc.format+"/"+tc.lang+"/"+tc.after, func(t *testing.T) {
+			calls := 0
+			revision := first
+			var next any = first
+			if tc.after != "" {
+				revision, next = head, nil
+			}
+			rows := []any{map[string]any{"revision": revision, "first_recorded_at": recorded}}
+			if tc.after == head {
+				rows = []any{}
+			}
+			page := map[string]any{"skill_name": "demo", "current_revision": head, "revisions": rows, "next_after_revision": next}
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if !operationPreflight(w, r, true) {
+					if r.Method != "POST" || r.URL.Path != "/api/v1/operations/skill.revision.list" {
+						t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+					}
+					calls++
+					want := map[string]any{"skill_name": "demo", "limit": float64(tc.limit)}
+					if tc.after != "" {
+						want["after_revision"] = tc.after
+					}
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, want) {
+						t.Fatalf("request = %v, want %v", body, want)
+					}
+					json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": page})
+				}
+				return w.Result(), nil
+			})
+			args := []string{"--lang", tc.lang, "skill", "revisions", "demo"}
+			if tc.after != "" {
+				args = append(args, "--after-revision", tc.after, "--limit", strconv.Itoa(tc.limit))
+			}
+			code, output := operationCLIFormatContext(t, t.Context(), &httptest.Server{URL: "https://test.invalid"}, "", tc.format, transport, args...)
+			if code != 0 || calls != 1 {
+				t.Fatalf("exit %d, %d calls: %s", code, calls, output)
+			}
+			if tc.format != "" {
+				if !reflect.DeepEqual(decodeOperationStream(t, output, tc.format)[0]["data"], page) {
+					t.Fatalf("changed page in %s output: %s", tc.format, output)
+				}
+				return
+			}
+			if !strings.Contains(output, "demo") || !strings.Contains(output, head) || (len(rows) > 0 && !strings.Contains(output, revision)) || (next != nil) != strings.Contains(output, "--after-revision") {
+				t.Fatalf("missing or misleading revision information: %s", output)
+			}
+			if tc.after == head && !strings.Contains(output, "无记录") || tc.after == first && !strings.Contains(output, "*") || tc.lang == "en" && !strings.Contains(output, "First recorded (UTC)") {
+				t.Fatalf("missing current marker, empty state or localized label: %s", output)
+			}
+		})
+	}
+}
+
+func TestSkillRevisionsInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{{}, {"demo", "other"}, {"demo", "--limit", "0"}, {"demo", "--limit", "101"}, {"demo", "--after-revision="}, {"demo", "--after-revision", "sha256:abc"}, {"demo", "--after-revision", "sha256:" + strings.Repeat("F", 64)}} {
+		code, output := operationCLIFormatContext(t, t.Context(), &httptest.Server{URL: "https://test.invalid"}, "", "json", panicRoundTripper{}, append([]string{"skill", "revisions"}, args...)...)
+		if code != 2 {
+			t.Errorf("%v exit %d: %s", args, code, output)
+		}
+	}
+}
+
+func TestSkillRevisionsDistinguishesErrors(t *testing.T) {
+	for _, tc := range []struct {
+		serverCode   string
+		status, exit int
+		message      string
+	}{{"unknown_operation", 404, 8, "This Core version"}, {"skill_revision_listing_unavailable", 501, 8, "storage backend"}, {"resource_not_found", 404, 5, "not_found"}} {
+		transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			if !operationPreflight(w, r, true) {
+				w.Header().Set("X-Request-ID", "revision-request")
+				w.WriteHeader(tc.status)
+				json.NewEncoder(w).Encode(map[string]any{"code": tc.serverCode})
+			}
+			return w.Result(), nil
+		})
+		code, output := operationCLIFormatContext(t, t.Context(), &httptest.Server{URL: "https://test.invalid"}, "", "json", transport, "skill", "revisions", "demo")
+		if code != tc.exit || !strings.Contains(output, tc.message) || !strings.Contains(output, tc.serverCode) || !strings.Contains(output, "revision-request") {
+			t.Errorf("%s exit %d: %s", tc.serverCode, code, output)
+		}
+	}
+}
+
+func TestSkillRevisionsRejectsInconsistentPages(t *testing.T) {
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	row := func(id string) any {
+		return map[string]any{"revision": id, "first_recorded_at": "2026-01-01T00:00:00Z"}
+	}
+	for _, tc := range []struct {
+		name, after string
+		rows        []any
+		next        any
+	}{{"other", "", []any{row(a)}, nil}, {"demo", "", []any{row("truncated")}, nil},
+		{"demo", "", []any{row(b), row(a)}, nil}, {"demo", a, []any{row(a)}, a},
+		{"demo", "", []any{row(a)}, b}, {"demo", "", []any{}, a},
+	} {
+		page := map[string]any{"skill_name": tc.name, "current_revision": b, "revisions": tc.rows, "next_after_revision": tc.next}
+		if validSkillRevisionPage(page, "demo", tc.after, 25) {
+			t.Errorf("accepted invalid page after %q: %v", tc.after, page)
+		}
+	}
+}
+
+func TestSkillFileWritePreservesUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		name, content      string
+		file, dry, invalid bool
+	}{
+		{name: "GBK file", content: "\xd6\xd0", file: true, invalid: true},
+		{name: "PNG stdin", content: "\x89PNG", invalid: true},
+		{name: "invalid preview", content: "\xff", dry: true, invalid: true},
+		{name: "valid unicode with literal replacement character", content: "中文🙂\uFFFD\r\n", file: true},
+		{name: "empty stdin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := memberConfig(t, "https://core.example", "")
+			source := "-"
+			if tc.file {
+				source = filepath.Join(t.TempDir(), "content")
+				if err := os.WriteFile(source, []byte(tc.content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			requests, writes := 0, 0
+			published := "previous revision"
+			deps := Dependencies{In: strings.NewReader(tc.content), Out: &out, Err: &out, Version: "test",
+				LookupEnv: func(name string) (string, bool) { return "fixture-key", name == "TEST_KEY" },
+				Transport: operationTransport(func(r *http.Request) (*http.Response, error) {
+					requests++
+					body := ""
+					switch r.URL.Path {
+					case "/api/v1/system/context":
+						body = `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"fixture","permissions":["resource.manage","resource.view"]}}`
+					case "/api/v1/system/capabilities":
+						body = `{"code":0,"data":{"schema_version":1,"operations":{"skill.files.write":{"supported":true},"skill.files.read":{"supported":true},"skill.get":{"supported":true}}}}`
+					case "/api/v1/skills/demo":
+						body = `{"code":0,"data":{"skill":{"name":"demo","revision":"r1"}}}`
+					case "/api/v1/skills/demo/files/notes.md":
+						if r.Method == http.MethodPut {
+							var change struct{ Content string }
+							if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
+								t.Fatal(err)
+							}
+							writes++
+							published = change.Content
+						}
+						encoded, _ := json.Marshal(published)
+						body = fmt.Sprintf(`{"code":0,"data":{"content":%s}}`, encoded)
+					default:
+						t.Fatalf("unexpected request: %s", r.URL.Path)
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				}),
+			}
+			args := []string{"--config", path, "--context", "test", "-o", "json", "skill", "file", "write", "demo", "notes.md", "--file", source}
+			if tc.dry {
+				args = append(args, "--dry-run")
+			}
+			code := executeChinese(t.Context(), args, deps)
+			if tc.invalid {
+				if code != 2 || requests != 0 || published != "previous revision" || !strings.Contains(out.String(), "UTF-8") {
+					t.Fatalf("invalid input: code=%d requests=%d writes=%d stored=%q output=%s", code, requests, writes, published, out.String())
+				}
+			} else if code != 0 || writes != 1 || published != tc.content {
+				t.Fatalf("valid input: code=%d writes=%d stored=%q output=%s", code, writes, published, out.String())
+			}
+		})
+	}
+}
+
 func TestSkillPackageDownloadWritesArchiveAndRetainsPublicationMetadata(t *testing.T) {
 	var archive bytes.Buffer
 	zipWriter := zip.NewWriter(&archive)

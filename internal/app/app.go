@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/langbot-app/langbot-cli/internal/api"
 	"github.com/langbot-app/langbot-cli/internal/config"
@@ -1828,6 +1829,9 @@ func (s *Service) SkillDelete(ctx context.Context, name string, confirmed, dryRu
 }
 
 func (s *Service) SkillFileWrite(ctx context.Context, name, path, content string, dryRun bool, options CheckOptions, baseRevision ...string) (Result, error) {
+	if !utf8.ValidString(content) {
+		return Result{}, result.New("input", i18n.T("Skill file content must be valid UTF-8. Save text as UTF-8 or use skill push --dir for binary resources"))
+	}
 	if len(baseRevision) > 1 {
 		return Result{}, result.New("input", i18n.T("Skill file write accepts at most one base_revision"))
 	}
@@ -2635,7 +2639,12 @@ func writeResultData(operation, uuid string) map[string]any {
 	return map[string]any{"operation": operation, "uuid": uuid, "verified": false}
 }
 
-func requireCapability(preflight WritePreflight, operation string) error {
+func requireCapability(preflight WritePreflight, operation string, alternatives ...string) error {
+	for _, id := range alternatives {
+		if preflight.Capabilities.Operations[id] {
+			return nil
+		}
+	}
 	supported, known := preflight.Capabilities.Operations[operation]
 	if !known {
 		return result.New("precondition", i18n.T("Server has not explicitly confirmed support for this operation"))
@@ -2735,7 +2744,7 @@ func (s *Service) resourceConnection(ctx context.Context, options CheckOptions) 
 }
 
 // readPreflight 校验读取操作声明的权限和服务端能力，并保留解析后的连接快照。
-func (s *Service) readPreflight(ctx context.Context, operation, permission string, options CheckOptions) (WritePreflight, error) {
+func (s *Service) readPreflight(ctx context.Context, operation, permission string, options CheckOptions, alternatives ...string) (WritePreflight, error) {
 	conn, identity, err := s.connectionWithIdentity(ctx, options)
 	preflight := WritePreflight{Connection: conn, Identity: identity}
 	if err != nil {
@@ -2752,7 +2761,7 @@ func (s *Service) readPreflight(ctx context.Context, operation, permission strin
 	if err := s.probeAudioModel(ctx, &preflight, operation); err != nil {
 		return preflight, err
 	}
-	if err := requireCapability(preflight, operation); err != nil {
+	if err := requireCapability(preflight, operation, alternatives...); err != nil {
 		return preflight, err
 	}
 	return preflight, nil

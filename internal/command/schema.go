@@ -322,6 +322,7 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 
 	"skill.list":           readMeta(operationIDs("skill.list")...),
 	"skill.get":            readMeta(operationIDs("skill.get")...),
+	"skill.revisions":      readMeta(operationIDs("skill.revision.list", preconditionID("operation.invoke"))...),
 	"skill.create":         writeMeta(operationIDs("skill.create"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}, Readbacks: []schemaOperation{readbackID("skill.get")}}),
 	"skill.update":         writeMeta(operationIDs("skill.update"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}, Readbacks: []schemaOperation{readbackID("skill.get")}}),
 	"skill.delete":         writeMeta(operationIDs("skill.delete"), schemaWriteOptions{SupportsDryRun: true, Destructive: true, RequiresYes: true, Readbacks: []schemaOperation{readbackID("skill.get")}}),
@@ -331,6 +332,12 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"skill.preview":        readMeta(operationIDs("skill.preview")...),
 	"skill.push":           writeMeta(operationIDs(conditionalID("skill.package.preview", flagEquals("dry-run", true)), conditionalID("skill.package.publish", flagEquals("dry-run", false)), conditionalID("skill.get", flagEquals("dry-run", false))), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"dir", "base-revision"}}),
 	"skill.install.github": writeMeta(operationIDs("skill.install.github"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}}),
+	"skill.restore": writeMeta(operationIDs(
+		"skill.revision.preview", conditionalID("skill.revision.restore", flagEquals("dry-run", false)),
+		schemaOperation{ID: "skill.package.get", Role: "fallback"}, schemaOperation{ID: "skill.package.preview", Role: "fallback"},
+		schemaOperation{ID: "skill.package.publish", Role: "fallback", When: flagEquals("dry-run", false)},
+		conditionalID("skill.get", flagEquals("dry-run", false)),
+	), schemaWriteOptions{SupportsDryRun: true, RequiresYes: true, Destructive: true, RequiredFlags: []string{"revision", "base-revision"}}),
 	"skill.install.upload": func() schemaCommandMeta {
 		meta := writeMeta(operationIDs("skill.install.upload"), schemaWriteOptions{SupportsDryRun: true})
 		meta.RequiredOneOf = [][]string{{"file", "dir"}}

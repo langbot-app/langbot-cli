@@ -492,6 +492,17 @@ lbctl skill push <name> --dir ./my-skill --base-revision <revision>
 lbctl skill delete <name> --yes
 ```
 
+To recover a Skill, choose a retained revision and use `current_revision` as `--base-revision`. The list shows up to 25 revisions per page by default, sorted by SHA. The timestamp records when Core first stored the content, including imports. Pass a non-null `next_after_revision` to `--after-revision` for the next page. If the instance cannot list its history, use a revision you saved from `skill get` or `skill push`.
+
+Preview the file changes with `--dry-run`. Core with `skill.revision.restore` activates the retained revision directly and lbctl reads back the current SHA. On older Core versions, lbctl previews the saved ZIP (up to 10 MiB) and publishes only if the preview reproduces the requested SHA. A changed base revision stops the restore.
+
+```sh
+lbctl skill revisions demo
+lbctl skill revisions demo --after-revision <next_after_revision> -o json
+lbctl skill restore demo --revision <previous> --base-revision <current> --dry-run
+lbctl skill restore demo --revision <previous> --base-revision <current> --yes
+```
+
 For marketplace plugins, `upgrade --wait` reads the running version, initialization state and component count. Pending permissions produce a nonzero exit and a review command. Add `--confirm-permissions` to grant all declared permissions and wait for initialization. An unchanged version is reported explicitly.
 
 Skill installation with `--dry-run` uses a server-side preview. Plugin installation, upgrade, and deletion support `--wait` to follow asynchronous tasks.

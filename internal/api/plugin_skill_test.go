@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,6 +35,33 @@ func TestPluginGetIncludesOnlyRecognizedComponentKinds(t *testing.T) {
 	plugin, err = client.PluginGet(t.Context(), Target{Endpoint: "http://example.test", APIKey: "key"}, "Fixture", "Receiver")
 	if err != nil || slices.Contains(plugin["component_kinds"].([]string), "Webhook") {
 		t.Fatalf("invalid Webhook metadata should not advertise a usable webhook: %#v, %v", plugin, err)
+	}
+}
+
+func TestSkillRevisionPackageChecksRetainedIdentityAndDigest(t *testing.T) {
+	const content = "\x00\xffzip"
+	correctDigest := fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(content)))
+	for _, test := range []struct {
+		revision, digest string
+		valid            bool
+	}{
+		{"sha256:old", correctDigest, true},
+		{"sha256:other", correctDigest, false},
+		{"sha256:old", `"unrelated"`, false},
+	} {
+		client := Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/skills/demo/package" || r.URL.Query().Get("revision") != "sha256:old" {
+				t.Errorf("unexpected retained package request: %s %s", r.Method, r.URL)
+			}
+			headers := http.Header{}
+			headers.Set("ETag", test.digest)
+			headers.Set("X-LangBot-Skill-Revision", test.revision)
+			return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(content))}, nil
+		})}
+		got, err := client.SkillRevisionPackage(context.Background(), Target{Endpoint: "http://example.test"}, "demo", "sha256:old")
+		if (err == nil) != test.valid || test.valid && string(got) != content {
+			t.Fatalf("revision=%s ETag=%s got=%x err=%v", test.revision, test.digest, got, err)
+		}
 	}
 }
 

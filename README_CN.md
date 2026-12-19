@@ -465,6 +465,17 @@ lbctl skill push <name> --dir ./my-skill --base-revision <revision>
 lbctl skill delete <name> --yes
 ```
 
+恢复 Skill 时，复制目标版本的完整 SHA，将 `current_revision` 作为 `--base-revision`。默认每页最多显示 25 个版本，按 SHA 排序。时间列表示 Core 首次存储该内容的时间，包含导入记录。若 `next_after_revision` 有值，传给 `--after-revision` 可继续翻页。如果实例无法列出历史版本，可使用此前从 `skill get` 或 `skill push` 保存的版本号。
+
+先用 `--dry-run` 核对文件变更。支持 `skill.revision.restore` 的 Core 会直接切换到保留的版本，lbctl 再回读当前 SHA。对旧版 Core，lbctl 先预演重新导入保留的 ZIP（最大 10 MiB），只有预演所得 SHA 与目标完全一致时才发布。如果当前版本已被他人更新，恢复会停止。
+
+```sh
+lbctl skill revisions demo
+lbctl skill revisions demo --after-revision <next_after_revision> -o json
+lbctl skill restore demo --revision <旧版本> --base-revision <当前版本> --dry-run
+lbctl skill restore demo --revision <旧版本> --base-revision <当前版本> --yes
+```
+
 升级应用市场插件时，`upgrade --wait` 会回读运行版本、初始化状态和组件数量。需要新权限时，命令以非零状态退出并给出权限查看命令。加上 `--confirm-permissions` 会授予该插件声明的全部权限并等待初始化。版本相同时会在结果中标明。
 
 Skill 安装的 `--dry-run` 调用服务端预览，不产生安装。Plugin 安装、升级和删除可用 `--wait` 跟踪异步任务。

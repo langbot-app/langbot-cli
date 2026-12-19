@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/langbot-app/langbot-cli/internal/i18n"
 )
 
 func TestGitHubRefsShowSelectionBeforeCompactBranchList(t *testing.T) {
@@ -261,23 +263,39 @@ func TestLongHumanListsPreserveIDsAndMachineNames(t *testing.T) {
 	}
 }
 
-func TestSkillPushPreviewShowsChangesRevisionAndPermissions(t *testing.T) {
-	var out bytes.Buffer
-	err := renderDefault(&out, map[string]any{
-		"ok": true,
-		"data": map[string]any{
-			"operation": "skill.package.preview", "dry_run": true,
-			"base_revision": "sha256:base", "proposed_revision": "sha256:proposed", "can_publish": false,
-			"required_permissions": []any{"resource.view", "resource.manage"},
-			"changes":              map[string]any{"added": []any{"new.bin"}, "modified": []any{"SKILL.md"}, "deleted": []any{"old.bin"}},
-		},
-	}, "skill.push")
-	if err != nil {
-		t.Fatal(err)
+func TestSkillPreviewShowsCoreChangesAndPublicationStatus(t *testing.T) {
+	for _, tc := range []struct{ command, operation, lang, headline string }{
+		{"skill.push", "skill.package.preview", i18n.English, "Core previewed the Skill package changes without publishing them."},
+		{"skill.restore", "skill.restore", i18n.Chinese, "Core 已生成 Skill 变更预览，尚未发布。"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			defer i18n.Use(tc.lang)()
+			var out bytes.Buffer
+			err := renderDefault(&out, map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"operation": tc.operation, "dry_run": true,
+					"base_revision": "sha256:base", "proposed_revision": "sha256:proposed", "can_publish": false,
+					"required_permissions": []any{"resource.view", "resource.manage"},
+					"changes":              map[string]any{"added": []any{"new.bin"}, "modified": []any{"SKILL.md"}, "deleted": []any{"old.bin"}},
+				},
+			}, tc.command)
+			if err != nil || !strings.HasPrefix(out.String(), tc.headline+"\n") {
+				t.Fatalf("headline: %v %s", err, out.String())
+			}
+			for _, value := range []string{"sha256:base", "sha256:proposed", "resource.manage", "new.bin", "SKILL.md", "old.bin"} {
+				if !strings.Contains(out.String(), value) {
+					t.Fatalf("preview omitted %q: %s", value, out.String())
+				}
+			}
+		})
 	}
-	for _, value := range []string{"sha256:base", "sha256:proposed", "resource.manage", "new.bin", "SKILL.md", "old.bin"} {
-		if !strings.Contains(out.String(), value) {
-			t.Fatalf("preview omitted %q: %s", value, out.String())
-		}
+}
+
+func TestSkillUpdatePreflightKeepsLimitedScope(t *testing.T) {
+	defer i18n.Use(i18n.English)()
+	got := actionSummary(map[string]any{"dry_run": true, "operation": "skill.update"})
+	if !strings.HasPrefix(got, "Preflight passed;") || !strings.Contains(got, "server business validation not confirmed") {
+		t.Fatalf("ordinary preflight: %q", got)
 	}
 }
