@@ -55,6 +55,7 @@ var humanFieldLabels = map[string]string{
 	"unconfigured_deployments": i18n.Source("Local deployments without an associated context"),
 	"uuid":                     "ID", "id": "ID", "context": i18n.Source("Environment"), "contexts": i18n.Source("Environments"),
 	"workspace_uuid": "Workspace ID", "expected_workspace_uuid": i18n.Source("Bound Workspace"),
+	"workspaces":    i18n.Source("Workspaces"),
 	"instance_uuid": i18n.Source("Instance ID"), "api_key_id": "API Key ID", "credential_source": i18n.Source("Credential source"),
 	"dir": i18n.Source("Deployment directory"), "endpoint": i18n.Source("URL"), "current": i18n.Source("Current"), "name": i18n.Source("Name"),
 	"server_version": i18n.Source("Core version"), "server_edition": i18n.Source("Edition"), "for_version": i18n.Source("Core version"),

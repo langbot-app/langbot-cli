@@ -481,7 +481,7 @@ func (s *Service) RawInfo(ctx context.Context, options CheckOptions, methodAndPa
 		return Result{Meta: connectionMeta(conn)}, err
 	}
 	client := api.Client{Transport: s.deps.Transport}
-	data, err := client.Raw(ctx, api.Target{Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout}, method, path)
+	data, err := client.Raw(ctx, connectionTarget(conn), method, path)
 	if err != nil {
 		return Result{Meta: connectionMeta(conn)}, err
 	}
@@ -509,9 +509,7 @@ func (s *Service) APIRequest(ctx context.Context, method, path string, body map[
 	if err := requireCapability(WritePreflight{Capabilities: capabilities}, operation.ID); err != nil {
 		return Result{Meta: meta}, err
 	}
-	data, err := (api.Client{Transport: s.deps.Transport}).APIRequest(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, operation, body)
+	data, err := (api.Client{Transport: s.deps.Transport}).APIRequest(ctx, connectionTarget(conn), operation, body)
 	if err != nil {
 		return Result{Meta: meta}, err
 	}
@@ -565,9 +563,7 @@ func (s *Service) BotList(ctx context.Context, options CheckOptions) (Result, er
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	bots, err := (api.Client{Transport: s.deps.Transport}).Bots(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	})
+	bots, err := (api.Client{Transport: s.deps.Transport}).Bots(ctx, connectionTarget(conn))
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -579,9 +575,7 @@ func (s *Service) BotGet(ctx context.Context, identifier string, options CheckOp
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	bot, err := (api.Client{Transport: s.deps.Transport}).Bot(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, identifier)
+	bot, err := (api.Client{Transport: s.deps.Transport}).Bot(ctx, connectionTarget(conn), identifier)
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -593,9 +587,7 @@ func (s *Service) PipelineList(ctx context.Context, options CheckOptions) (Resul
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	pipelines, err := (api.Client{Transport: s.deps.Transport}).Pipelines(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	})
+	pipelines, err := (api.Client{Transport: s.deps.Transport}).Pipelines(ctx, connectionTarget(conn))
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -607,9 +599,7 @@ func (s *Service) PipelineGet(ctx context.Context, identifier string, options Ch
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	pipeline, err := (api.Client{Transport: s.deps.Transport}).Pipeline(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, identifier)
+	pipeline, err := (api.Client{Transport: s.deps.Transport}).Pipeline(ctx, connectionTarget(conn), identifier)
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -630,9 +620,7 @@ func (s *Service) TaskGet(ctx context.Context, identifier string, options CheckO
 	if err := requireCapability(preflight, "task.get"); err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	task, err := (api.Client{Transport: s.deps.Transport}).Task(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, identifier)
+	task, err := (api.Client{Transport: s.deps.Transport}).Task(ctx, connectionTarget(conn), identifier)
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -653,9 +641,7 @@ func (s *Service) TaskList(ctx context.Context, taskType, kind string, options C
 	if err := requireCapability(preflight, "task.list"); err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	tasks, err := (api.Client{Transport: s.deps.Transport}).Tasks(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, api.TaskListFilters{Type: taskType, Kind: kind})
+	tasks, err := (api.Client{Transport: s.deps.Transport}).Tasks(ctx, connectionTarget(conn), api.TaskListFilters{Type: taskType, Kind: kind})
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -679,9 +665,7 @@ func (s *Service) TaskWait(ctx context.Context, identifier string, wait WaitOpti
 	if err := requireCapability(preflight, "task.get"); err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	task, waitErr := waitForTask(ctx, api.Client{Transport: s.deps.Transport}, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, identifier, wait)
+	task, waitErr := waitForTask(ctx, api.Client{Transport: s.deps.Transport}, connectionTarget(conn), identifier, wait)
 	data := map[string]any{"task_id": identifier, "server_cancelled": false}
 	if task != nil {
 		data["task"] = task
@@ -1214,7 +1198,7 @@ func (s *Service) mcpRead(ctx context.Context, name, operation, permission strin
 }
 
 func readTarget(preflight WritePreflight) api.Target {
-	return api.Target{Endpoint: preflight.Connection.Endpoint, APIKey: preflight.Connection.APIKey, UserToken: preflight.Connection.UserToken, Timeout: preflight.Connection.Timeout}
+	return connectionTarget(preflight.Connection)
 }
 
 func fileIdentifier(value any) string {
@@ -2841,18 +2825,18 @@ func readCredential(ctx context.Context, reader io.Reader) (string, error) {
 
 func (s *Service) info(ctx context.Context, conn config.Connection) (api.Info, error) {
 	client := api.Client{Transport: s.deps.Transport}
-	return client.Info(ctx, api.Target{Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout})
+	return client.Info(ctx, connectionTarget(conn))
 }
 
 func (s *Service) identity(ctx context.Context, conn config.Connection) (api.Context, error) {
 	if conn.UserToken != "" {
-		return (api.Client{Transport: s.deps.Transport}).MemberContext(ctx, api.Target{Endpoint: conn.Endpoint, UserToken: conn.UserToken, Timeout: conn.Timeout})
+		return (api.Client{Transport: s.deps.Transport}).MemberContext(ctx, connectionTarget(conn))
 	}
 	if strings.TrimSpace(conn.APIKey) == "" {
 		return api.Context{}, result.AuthSetupError("missing_api_key", "LANGBOT_API_KEY")
 	}
 	client := api.Client{Transport: s.deps.Transport}
-	identity, err := client.Context(ctx, api.Target{Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout})
+	identity, err := client.Context(ctx, connectionTarget(conn))
 	if err != nil && result.AsError(err).Reason == "authentication_rejected" && strings.HasPrefix(conn.CredentialSource, "env:") {
 		result.AddAuthGuidance(result.AsError(err), "authentication_rejected", strings.TrimPrefix(conn.CredentialSource, "env:"))
 	}
@@ -2862,9 +2846,9 @@ func (s *Service) identity(ctx context.Context, conn config.Connection) (api.Con
 func (s *Service) capabilities(ctx context.Context, conn config.Connection) (api.Capabilities, error) {
 	client := api.Client{Transport: s.deps.Transport}
 	if conn.UserToken != "" {
-		return client.MemberCapabilities(ctx, api.Target{Endpoint: conn.Endpoint, UserToken: conn.UserToken, Timeout: conn.Timeout})
+		return client.MemberCapabilities(ctx, connectionTarget(conn))
 	}
-	return client.Capabilities(ctx, api.Target{Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout})
+	return client.Capabilities(ctx, connectionTarget(conn))
 }
 
 func unknownCapabilities() map[string]any {

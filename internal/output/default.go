@@ -948,6 +948,8 @@ func renderDoctorChecks(w io.Writer, checks []any) error {
 
 func commandListKey(command string) string {
 	switch command {
+	case "workspace.list":
+		return "workspaces"
 	case "context.list":
 		return "contexts"
 	case "bot.list":
@@ -976,6 +978,8 @@ func commandListKey(command string) string {
 
 func resourceFields(key string) []string {
 	switch key {
+	case "workspaces":
+		return []string{"name", "uuid"}
 	case "timeline":
 		return []string{"time", "stage", "record_source", "id", "status", "error"}
 	case "instances":

@@ -53,10 +53,22 @@ const (
 
 // Target 是一次请求使用的不可变连接快照。
 type Target struct {
-	UserToken string        `json:"-" yaml:"-"`
-	Endpoint  string        `json:"endpoint" yaml:"endpoint"`
-	APIKey    string        `json:"-" yaml:"-"`
-	Timeout   time.Duration `json:"timeout" yaml:"timeout"`
+	WorkspaceUUID string        `json:"-" yaml:"-"`
+	UserToken     string        `json:"-" yaml:"-"`
+	Endpoint      string        `json:"endpoint" yaml:"endpoint"`
+	APIKey        string        `json:"-" yaml:"-"`
+	Timeout       time.Duration `json:"timeout" yaml:"timeout"`
+}
+
+func (t Target) authenticate(request *http.Request) {
+	if t.UserToken != "" {
+		request.Header.Set("Authorization", "Bearer "+t.UserToken)
+		if t.WorkspaceUUID != "" {
+			request.Header.Set("X-Workspace-Id", t.WorkspaceUUID)
+		}
+	} else if t.APIKey != "" {
+		request.Header.Set("X-API-Key", t.APIKey)
+	}
 }
 
 // Client 只封装 HTTP 传输策略，不保存 context 或凭据状态。
@@ -1504,11 +1516,10 @@ func (c Client) doWithContentType(ctx context.Context, target Target, method, pa
 	if err != nil {
 		return response{}, result.New("input", i18n.T("Unable to construct HTTP request"))
 	}
-	if target.UserToken != "" {
-		request.Header.Set("Authorization", "Bearer "+target.UserToken)
-	} else if target.APIKey != "" {
-		request.Header.Set("X-API-Key", target.secret())
+	if path == infoPath {
+		target.WorkspaceUUID = "" // System info is public and shared across Workspaces.
 	}
+	target.authenticate(request)
 	clientidentity.Apply(request)
 	if requestBody != nil && contentType != "" {
 		request.Header.Set("Content-Type", contentType)

@@ -18,6 +18,12 @@ func init() {
 		"Printing an API key requires --yes":                                                           "查看 API Key 需要指定 --yes",
 		"Confirm printing the API key":                                                                 "确认打印 API Key",
 		"CLI connected to this instance: use lbctl bot list directly":                                  "命令行已连接本实例：可直接使用 lbctl bot list 等命令",
+
+		"This Core does not provide the member Workspace directory":             "当前 Core 不提供成员可访问的工作区列表",
+		"Invalid member Workspace directory response":                           "成员工作区列表的响应格式无效",
+		"workspace list uses the member session and cannot use --api-key-stdin": "workspace list 使用成员会话，不能同时使用 --api-key-stdin",
+		"List Workspace names and IDs available to the signed-in member":        "列出当前登录成员可访问的工作区名称及 ID",
+		"Workspaces": "工作区",
 	} {
 		chinese[key] = value
 		if _, exists := english[value]; !exists {

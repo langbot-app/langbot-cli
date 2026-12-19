@@ -46,11 +46,7 @@ func (c Client) applicationRequest(ctx context.Context, target Target, method, p
 		cancel()
 		return nil, nil, result.New("input", i18n.T("Unable to construct operation request"))
 	}
-	if target.UserToken != "" {
-		request.Header.Set("Authorization", "Bearer "+target.UserToken)
-	} else if target.APIKey != "" {
-		request.Header.Set("X-API-Key", target.secret())
-	}
+	target.authenticate(request)
 	request.Header.Set("Content-Type", contentType)
 	clientidentity.Apply(request)
 	client := &http.Client{Transport: c.Transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}

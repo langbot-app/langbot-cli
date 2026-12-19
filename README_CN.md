@@ -772,6 +772,17 @@ lbctl op list --as-member
 lbctl auth logout
 ```
 
+如果你的成员账号能访问多个工作区，可以先在目标 Core 上列出它们的名称和 ID，再将所选 ID 绑定到已保存的 context。以下示例使用名为 `team` 的 context。
+
+```bash
+lbctl --context team auth login --email you@example.com
+lbctl --context team workspace list
+lbctl context update team --expect-workspace <uuid>
+lbctl --context team --as-member whoami
+```
+
+把 `<uuid>` 换成目标工作区的 ID。同名的工作区按 ID 区分。即使 context 同时配置了 API Key，列举工作区也会使用成员会话。绑定后，后续成员命令会使用所选工作区。最后一步 `whoami` 核对 Core 返回的身份。API Key 使用 Core 为该 Key 绑定的工作区。
+
 登录要求已保存的 context。密码、TOTP/恢复码均隐藏输入；`--totp` 完成 Core 返回的 challenge，密码来自 stdin 时仍需可用的控制终端输入验证码。成员 token 保存到当前 context 配置文件的可选 `user_token` 字段，凭据配置原子写入且权限为 `0600`；API Key 仍只保存环境变量引用。`LANGBOT_USER_TOKEN` 优先于保存的 token。输出会打码；不要将密码或 token 放入命令行参数。
 
 Cloud 禁用密码登录，返回 `password_login_disabled`。先登录目标 Workspace 的 WebUI，在浏览器开发者工具 → Application/Storage → 对应域名的 Local Storage 中复制 `token`，粘贴到 `lbctl auth set-token --stdin` 并以 EOF 结束，或通过受保护的 stdin 管道传入。token 等同密码，不要放进日志或截图。CLI 不自动续期：过期或成员请求被 Core 返回 401/403 时统一报 `requires_member_session`（退出码 3），需重新登录或导入新的 WebUI token；缺少 token 时发请求之前即报错。`auth logout` 清除保存的 token；若使用环境变量还需 `unset LANGBOT_USER_TOKEN`，它不会撤销其他浏览器会话。成员操作通过 `/api/v1/workspaces/current` 核验权限和 Workspace 绑定，不使用仅允许 API Key 的 system 身份探测接口。

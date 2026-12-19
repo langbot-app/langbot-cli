@@ -227,6 +227,15 @@ func newArtifactCollectCommand(service *app.Service, deps Dependencies, flags *g
 }
 
 func addOperationCommands(root *cobra.Command, service *app.Service, deps Dependencies, flags *globalFlags) {
+	commandGroup(root, []string{"workspace"}).AddCommand(&cobra.Command{
+		Use: "list", Short: i18n.T("List Workspace names and IDs available to the signed-in member"),
+		Example: "  lbctl --context team workspace list\n  lbctl context update team --expect-workspace <uuid>",
+		Args:    cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			return emitCall(deps, flags, func() (app.Result, error) {
+				return service.MemberWorkspaces(cmd.Context(), connectionOptions(flags))
+			})
+		},
+	})
 	commandGroup(root, []string{"artifact"}).AddCommand(newArtifactCollectCommand(service, deps, flags))
 	op := commandGroup(root, []string{"op"})
 	var domain, search string

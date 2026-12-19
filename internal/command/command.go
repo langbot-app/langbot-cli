@@ -223,7 +223,7 @@ func newRoot(deps Dependencies, flags *globalFlags, service *app.Service) *cobra
 		if (commandPath == "op.call" || commandPath == "op.stream" || commandPath == "op.describe") && len(args) > 0 {
 			identifier = args[0]
 		}
-		if flags.asMember || memberOperation(identifier) {
+		if flags.asMember || commandPath == "workspace.list" || memberOperation(identifier) {
 			cmd.SetContext(config.AsMember(cmd.Context()))
 		}
 		selectOutput(cmd, flags)

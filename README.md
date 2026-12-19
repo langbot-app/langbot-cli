@@ -808,6 +808,17 @@ lbctl op list --as-member
 lbctl auth logout
 ```
 
+For a member with access to multiple Workspaces, list the names and IDs on the target Core and bind the intended ID to a saved context. For example, with a context named `team`, run:
+
+```bash
+lbctl --context team auth login --email you@example.com
+lbctl --context team workspace list
+lbctl context update team --expect-workspace <uuid>
+lbctl --context team --as-member whoami
+```
+
+Replace `<uuid>` with the ID of the desired Workspace, especially when names are identical. Listing uses the member session even if the context also has an API key. Bind the context once to select that Workspace for subsequent member commands. The final `whoami` checks the identity returned by Core. API keys use their server-assigned Workspace.
+
 Login requires a saved context. Password and TOTP/recovery-code prompts hide input; `--totp` completes Core's challenge, including when the password comes from stdin and a controlling terminal is available. Tokens are stored as the optional `user_token` field in the current context's credential-bearing configuration file, atomically written with mode `0600`. API keys remain references to environment variables or private local deployment files. `LANGBOT_USER_TOKEN` overrides the saved token. Tokens are masked in output; never pass passwords or tokens as command-line arguments.
 
 Cloud disables password login (`password_login_disabled`). Sign into the target Workspace's WebUI, open browser developer tools → Application/Storage → Local Storage for that origin, and copy the `token` value. Paste it into `lbctl auth set-token --stdin` (finish stdin with EOF), or supply it through a protected stdin pipe. Treat it as a password and do not share it in logs or screenshots. The CLI does not refresh sessions: when the token expires or Core rejects a member request with 401/403, the error is `requires_member_session` (exit 3); log in again or import a fresh WebUI token. Missing tokens fail before any network request. `auth logout` removes the saved token; also unset `LANGBOT_USER_TOKEN` if exported. It does not revoke other browser sessions. Member permissions and Workspace binding are checked against `/api/v1/workspaces/current`; API-key-only system discovery endpoints are not used for member operation calls.

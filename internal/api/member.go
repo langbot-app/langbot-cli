@@ -17,6 +17,39 @@ func (target Target) secret() string {
 	return target.APIKey
 }
 
+func (c Client) MemberWorkspaces(ctx context.Context, target Target) ([]any, error) {
+	if target.UserToken == "" {
+		return nil, result.RequiresMemberSession()
+	}
+	// The account directory precedes Workspace selection, including on a bound context.
+	target.WorkspaceUUID = ""
+	value, err := c.applicationJSON(ctx, target, http.MethodGet, "/api/v1/workspaces", nil, false)
+	if err != nil {
+		failure := result.AsError(err)
+		if failure.HTTPStatus == http.StatusNotFound || failure.HTTPStatus == http.StatusMethodNotAllowed {
+			failure.Kind, failure.Type = "incompatible", "incompatible"
+			failure.Message = i18n.T("This Core does not provide the member Workspace directory")
+		}
+		return nil, failure
+	}
+	data, _ := value.(map[string]any)
+	items, ok := data["workspaces"].([]any)
+	if !ok {
+		return nil, result.New("incompatible", i18n.T("Invalid member Workspace directory response"))
+	}
+	workspaces := make([]any, 0, len(items))
+	for _, item := range items {
+		row, _ := item.(map[string]any)
+		id, _ := row["uuid"].(string)
+		name, _ := row["name"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(id) != id || strings.Contains(id, "***") || ValidateResourceID(id) != nil {
+			return nil, result.New("incompatible", i18n.T("Invalid member Workspace directory response"))
+		}
+		workspaces = append(workspaces, map[string]any{"name": name, "uuid": id})
+	}
+	return workspaces, nil
+}
+
 func (c Client) MemberCapabilities(ctx context.Context, target Target) (Capabilities, error) {
 	value, err := c.OperationList(ctx, target, "", "")
 	if err != nil {
@@ -77,6 +110,7 @@ func (c Client) MemberContext(ctx context.Context, target Target) (Context, erro
 }
 
 func (c Client) Login(ctx context.Context, target Target, email, password string, prompt func() (string, error)) (string, error) {
+	target = Target{Endpoint: target.Endpoint, Timeout: target.Timeout}
 	path := "/api/v1/user/auth"
 	body := map[string]any{"user": email, "password": password}
 	for attempt := 0; attempt < 2; attempt++ {
