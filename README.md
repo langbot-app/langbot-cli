@@ -427,10 +427,18 @@ lbctl model chats <uuid>
 lbctl model create --type llm --file model.yaml
 lbctl model update <uuid> --type llm --file model.yaml
 lbctl model test <uuid> --type llm
+lbctl model test --type embedding --file draft.yaml --dry-run
+lbctl model test --type embedding --file draft.yaml
 lbctl model delete <uuid> --type llm --yes
 ```
 
-Model types are `llm`, `embedding`, and `rerank`. Provider/Model output uses server-side redaction and client-side field filtering; model scanning returns structured results.
+Model types are `llm`, `embedding`, `rerank`, `asr`, and `tts`. Provider and model output uses server-side redaction and client-side field filtering. Model scanning returns structured results.
+
+With a model UUID, `model test` calls the saved model. A saved LLM also accepts a file containing only `{"extra_args":{"temperature":0.3}}`. Omit the UUID to exercise a draft without saving it. A live test calls the provider and can incur charges. Use `--dry-run` to check the input and connection without calling the provider.
+
+Draft tests require `provider_secret.manage` in the bound workspace. Testing a saved model also requires `resource.view` to read the selected model.
+
+For an inline provider, the draft contains `name` and a `provider` object with `requester` (for example `openai-chat-completions`), the endpoint in `base_url`, and any credentials that endpoint requires. Embedding and rerank drafts use an inline provider. ASR and TTS can also use `{"name":"my-model","provider_uuid":"<saved-provider-uuid>"}`. For a signed-in Codex LLM, use its saved provider UUID so Core can use that identity. The CLI does not fetch provider credentials.
 
 ### Plugin and Skill
 
@@ -781,7 +789,7 @@ Friendly positionals populate Core input fields; remaining fields go in `--file`
 | System | `storage-analysis`, `model-availability`, `model-recommended`, `plugin-status` |
 | Other existing groups | `task`, `sandbox`, `api`, `raw`, `schema`, `completion` |
 
-Bot setup platforms: `dingtalk`, `lark`, `qqofficial`, `slack`, `wecombot`, `weixin`; QR/authorization information is printed as text. Export kinds: `messages`, `sessions`, `errors`, `llm-calls`, `embedding-calls`, `feedback`. `assistant run` invokes `assistant.run.start`; `assistant stream` uses SSE. ASR/TTS commands probe `/api/v1/provider/models/asr|tts` before enabling CRUD/test rather than using the operation catalog. Unfiltered `model list` keeps its existing three-type aggregate.
+Bot setup platforms: `dingtalk`, `lark`, `qqofficial`, `slack`, `wecombot`, `weixin`; QR/authorization information is printed as text. Export kinds: `messages`, `sessions`, `errors`, `llm-calls`, `embedding-calls`, `feedback`. `assistant run` invokes `assistant.run.start`; `assistant stream` uses SSE. ASR/TTS commands probe the model list route for saved models. If Core omits the draft test from its catalog, the CLI checks the test route with `OPTIONS`. Unfiltered `model list` keeps its existing three-type aggregate.
 
 ### Plugin permissions
 

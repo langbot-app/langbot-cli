@@ -400,10 +400,18 @@ lbctl model chats <uuid>
 lbctl model create --type llm --file model.yaml
 lbctl model update <uuid> --type llm --file model.yaml
 lbctl model test <uuid> --type llm
+lbctl model test --type embedding --file draft.yaml --dry-run
+lbctl model test --type embedding --file draft.yaml
 lbctl model delete <uuid> --type llm --yes
 ```
 
-Model 类型支持 `llm`、`embedding` 和 `rerank`。Provider/Model 输出使用服务端脱敏和客户端字段筛选；模型扫描提供结构化结果。
+Model 类型支持 `llm`、`embedding`、`rerank`、`asr` 和 `tts`。Provider 和 Model 输出使用服务端脱敏和客户端字段筛选。模型扫描提供结构化结果。
+
+指定模型 UUID 时，`model test` 调用已保存的模型。已保存的 LLM 还支持用文件传入 `{"extra_args":{"temperature":0.3}}`。省略 UUID 可以直接测试草稿，草稿不会保存。实测会调用供应商，可能产生费用。`--dry-run` 只检查输入和连接，不调用供应商。
+
+测试草稿需要在绑定的 Workspace 中具备 `provider_secret.manage` 权限。测试已保存的模型还需要 `resource.view` 才能读取所选模型。
+
+使用内嵌供应商时，草稿需要 `name` 和 `provider` 对象。在对象中填写 `requester`（例如 `openai-chat-completions`）、端点 `base_url` 和该端点所需的凭据。嵌入和重排模型使用内嵌供应商。ASR 和 TTS 也支持 `{"name":"my-model","provider_uuid":"<已保存的供应商 UUID>"}`。对已登录的 Codex LLM，可指定对应的供应商 UUID，由 Core 使用已登录的身份。CLI 不读取已保存的供应商凭据。
 
 ### Plugin 与 Skill
 
@@ -745,7 +753,7 @@ lbctl assistant chat <会话ID> --approve --revision 1 --yes
 | System | `storage-analysis`、`model-availability`、`model-recommended`、`plugin-status` |
 | 其他原有命令 | `task`、`sandbox`、`api`、`raw`、`schema`、`completion` |
 
-Bot setup 平台：`dingtalk`、`lark`、`qqofficial`、`slack`、`wecombot`、`weixin`，二维码/授权信息以文本输出。导出类型：`messages`、`sessions`、`errors`、`llm-calls`、`embedding-calls`、`feedback`。`assistant run` 调用 `assistant.run.start`，`assistant stream` 使用 SSE。ASR/TTS 不走操作目录，而是在 CRUD/test 前探测 `/api/v1/provider/models/asr|tts` 路由；不指定类型的 `model list` 保持原有三类聚合。
+Bot setup 平台：`dingtalk`、`lark`、`qqofficial`、`slack`、`wecombot`、`weixin`，二维码/授权信息以文本输出。导出类型：`messages`、`sessions`、`errors`、`llm-calls`、`embedding-calls`、`feedback`。`assistant run` 调用 `assistant.run.start`，`assistant stream` 使用 SSE。操作已保存的 ASR/TTS 模型时，CLI 会探测模型列表路由。测试草稿时，如果 Core 的能力目录缺少该项，CLI 会用 `OPTIONS` 探测测试路由。不指定类型的 `model list` 保持原有三类聚合。
 
 ### 插件安装与权限确认
 

@@ -1036,7 +1036,16 @@ var chinese = map[string]string{
 	"Sandbox configuration":                              "沙箱配置",
 	"Streaming operation failed; inspect operation logs": "流式操作失败；请检查操作日志",
 	"Test MCP Server connection":                         "测试 MCP Server 连接",
-	"Test a Model":                                       "测试 Model",
+
+	"The draft extra_args must be an object.":                                                                "草稿中的 extra_args 必须是对象。",
+	"Test a saved model or a draft with a provider call":                                                     "调用模型供应商测试已保存的模型或草稿",
+	"JSON/YAML model draft; omit the saved UUID. With a saved LLM, supply only extra_args. Use - for stdin.": "JSON/YAML 模型草稿，使用草稿时省略已保存模型的 UUID。测试已保存的 LLM 时仅支持 extra_args。用 - 读取标准输入。",
+	"To test a model draft, omit the saved UUID. A saved LLM accepts only an extra_args object.":             "要测试模型草稿，请省略已保存模型的 UUID。测试已保存的 LLM 时仅支持传入 extra_args 对象。",
+	"Provide a saved model UUID or pass --file with a model draft containing a name and provider.":           "请提供已保存模型的 UUID，或用 --file 指定含模型名称和供应商的草稿。",
+	"The draft provider must be an object.":                                                                  "草稿中的 provider 必须是对象。",
+	"Embedding and rerank drafts require an inline provider with a requester.":                               "嵌入和重排模型草稿需要在 provider 对象中提供 requester。",
+	"The draft needs a provider requester or a supported saved provider UUID.":                               "草稿需要 provider.requester，或此模型类型支持的已保存供应商 UUID。",
+
 	"Test creates, executes and deletes a temporary E2B sandbox, consuming quota and potentially incurring charges; explicitly pass --yes":                                                                                                                                                                                                         "测试会创建、执行并删除临时 E2B 沙箱，消耗配额并可能计费；请显式提供 --yes",
 	"Test consumes E2B quota and may incur charges; requires --yes. Core creates a temporary sandbox, executes verification and deletes it without saving configuration. Test or cleanup failure returns nonzero and preserves diagnostics. Use --timeout 2m to allow creation and cleanup; after a timeout inspect server state before retrying.": "测试消耗 E2B 配额并可能产生费用，需要 --yes。由 Core 创建临时沙箱、执行验证命令并删除；不保存配置。测试或清理失败返回非零退出码并保留诊断。可用 --timeout 2m 留出创建与清理时间；超时后先核查服务端状态，不要直接重试。",
 	"Cleanup diagnostics":               "清理诊断",

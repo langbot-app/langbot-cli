@@ -230,6 +230,15 @@ func (c Client) ModelTest(ctx context.Context, target Target, modelType, uuid st
 	return redactSafeValue(resp.Data, target.secret()), nil
 }
 
+// CheckModelDraftTest discovers a native route when the Core catalog omits audio model operations.
+func (c Client) CheckModelDraftTest(ctx context.Context, target Target, modelType string) error {
+	base, err := modelBasePath(modelType)
+	if err != nil {
+		return err
+	}
+	return c.checkPostRoute(ctx, target, base+"/_/test")
+}
+
 func projectProvider(value map[string]any, secret string) map[string]any {
 	projected := projectSafeFields(value, []string{
 		"uuid", "name", "requester", "base_url", "api_keys", "created_at", "updated_at",

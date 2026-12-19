@@ -429,7 +429,7 @@ func newModelCommand(service *app.Service, deps Dependencies, flags *globalFlags
 	command.AddCommand(deleteCommand)
 	var testType, testFile string
 	var testDryRun bool
-	test := &cobra.Command{Use: "test <uuid>", Short: i18n.T("Test a Model"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	test := &cobra.Command{Use: "test [uuid]", Short: i18n.T("Test a saved model or a draft with a provider call"), Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(testType) == "" {
 			return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("model test requires --type")))
 		}
@@ -437,12 +437,16 @@ func newModelCommand(service *app.Service, deps Dependencies, flags *globalFlags
 		if err != nil {
 			return emitCommand(deps, flags, app.Result{}, err)
 		}
+		var uuid string
+		if len(args) == 1 {
+			uuid = args[0]
+		}
 		return emitCall(deps, flags, func() (app.Result, error) {
-			return service.ModelTest(cmd.Context(), strings.ToLower(strings.TrimSpace(testType)), args[0], body, testDryRun, connectionOptions(flags))
+			return service.ModelTest(cmd.Context(), strings.ToLower(strings.TrimSpace(testType)), uuid, body, testDryRun, connectionOptions(flags))
 		})
 	}}
 	test.Flags().StringVar(&testType, "type", "", i18n.T("Model type: llm, embedding, rerank, asr or tts (required)"))
-	test.Flags().StringVar(&testFile, "file", "", i18n.T("JSON/YAML request body file; use - to read stdin; defaults to an empty object"))
+	test.Flags().StringVar(&testFile, "file", "", i18n.T("JSON/YAML model draft; omit the saved UUID. With a saved LLM, supply only extra_args. Use - for stdin."))
 	test.Flags().BoolVar(&testDryRun, "dry-run", false, i18n.T("Check prerequisites without calling the service"))
 	command.AddCommand(test)
 	return command

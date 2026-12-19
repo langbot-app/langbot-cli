@@ -335,6 +335,15 @@ func TestSchemaIsOfflineStableAndDescribesCommands(t *testing.T) {
 	if !commands["model.test"].Mutating || !commands["model.test"].SupportsDryRun || !commands["model.test"].RequiresSavedContext {
 		t.Fatalf("model test metadata is inaccurate: %#v", commands["model.test"])
 	}
+	testModel := commands["model.test"]
+	if testModel.Arguments.Min != 0 || testModel.Arguments.Max != 1 || !strings.Contains(testModel.Examples, "--file draft.yaml") {
+		t.Fatalf("model draft test is missing from schema: %#v", testModel)
+	}
+	for _, op := range testModel.Operations {
+		if op.Template == "model.{type}.get" && (op.When == nil || op.When.Argument != "uuid" || !op.When.Present || op.When.NotEquals != "_") {
+			t.Fatalf("model.get must be conditional on a saved target: %#v", op)
+		}
+	}
 	if envelope.Data.ExitCodes["server"] != 10 || envelope.Data.ExitCodes["result_unknown"] != 7 || envelope.Data.ExitCodeDescriptions["internal"] == "" {
 		t.Fatalf("error exit code definitions are incomplete: %#v %#v", envelope.Data.ExitCodes, envelope.Data.ExitCodeDescriptions)
 	}

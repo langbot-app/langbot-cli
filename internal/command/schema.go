@@ -65,6 +65,7 @@ type schemaCondition struct {
 	Equals    any      `json:"equals,omitempty"`
 	OneOf     []string `json:"one_of,omitempty"`
 	Absent    bool     `json:"absent,omitempty"`
+	Present   bool     `json:"present,omitempty"`
 	Argument  string   `json:"argument,omitempty"`
 	NotEquals any      `json:"not_equals,omitempty"`
 }
@@ -439,10 +440,6 @@ func readbackTemplate(template string, values []string) schemaOperation {
 	return schemaOperation{Template: template, Values: values, Role: "readback"}
 }
 
-func preconditionTemplate(template string, values []string) schemaOperation {
-	return schemaOperation{Template: template, Values: values, Role: "precondition"}
-}
-
 func readMeta(operations ...schemaOperation) schemaCommandMeta {
 	return schemaCommandMeta{Operations: operations, RequiresConnection: true}
 }
@@ -481,7 +478,10 @@ func modelMeta(operation string, requiredFlags ...string) schemaCommandMeta {
 		meta.Operations = append(meta.Operations, schemaOperation{Template: "model.{type}.get", Values: modelTypes, Role: "readback"})
 	}
 	if operation == "test" {
-		meta.Operations = append(meta.Operations, preconditionTemplate("model.{type}.get", modelTypes))
+		meta.Operations = append(meta.Operations, schemaOperation{
+			Template: "model.{type}.get", Values: modelTypes, Role: "precondition",
+			When: &schemaCondition{Argument: "uuid", Present: true, NotEquals: "_"},
+		})
 	}
 	if operation == "list" {
 		meta.Operations = append(meta.Operations, schemaOperation{Template: "model.{type}.list", Values: []string{"llm", "embedding", "rerank"}, When: &schemaCondition{Flag: "type", Absent: true}})

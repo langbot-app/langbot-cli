@@ -2588,6 +2588,31 @@ func (s *Service) WritePreflight(ctx context.Context, operation string, options 
 
 // writePreflight 校验写操作所需的权限、能力和连接绑定。
 func (s *Service) writePreflight(ctx context.Context, operation, permission string, options CheckOptions) (WritePreflight, error) {
+	readPermission := "resource.view"
+	if operation == "workspace.sandbox.update" || operation == "workspace.sandbox.reset" {
+		readPermission = "workspace.view"
+	} else if operation == "workspace.sandbox.check" || operation == "workspace.sandbox.test" {
+		readPermission = ""
+	}
+	preflight, err := s.boundWriteAccess(ctx, permission, readPermission, options)
+	if err != nil {
+		return preflight, err
+	}
+	if err := s.probeAudioModel(ctx, &preflight, operation); err != nil {
+		return preflight, err
+	}
+	if err := requireCapability(preflight, operation); err != nil {
+		return preflight, err
+	}
+	if readback := readbackCapability(operation); readback != "" {
+		if err := requireCapability(preflight, readback); err != nil {
+			return preflight, result.New("precondition", i18n.T("Server has not explicitly confirmed read-after-write support"))
+		}
+	}
+	return preflight, nil
+}
+
+func (s *Service) boundWriteAccess(ctx context.Context, permission, readPermission string, options CheckOptions) (WritePreflight, error) {
 	if options.EndpointSet {
 		return WritePreflight{}, result.New("precondition", i18n.T("Writes cannot use a temporary endpoint"))
 	}
@@ -2632,12 +2657,6 @@ func (s *Service) writePreflight(ctx context.Context, operation, permission stri
 	if permission != "" && !hasPermission(identity, permission) {
 		return WritePreflight{Connection: conn, Identity: identity}, result.New("permission", i18n.T("Current API Key lacks ")+permission+i18n.T(" permission"))
 	}
-	readPermission := "resource.view"
-	if operation == "workspace.sandbox.update" || operation == "workspace.sandbox.reset" {
-		readPermission = "workspace.view"
-	} else if operation == "workspace.sandbox.check" || operation == "workspace.sandbox.test" {
-		readPermission = ""
-	}
 	if readPermission != "" && !hasPermission(identity, readPermission) {
 		return WritePreflight{Connection: conn, Identity: identity}, result.New("permission", i18n.T("Current API Key lacks the readback permission: ")+readPermission+i18n.T(" permission"))
 	}
@@ -2645,19 +2664,7 @@ func (s *Service) writePreflight(ctx context.Context, operation, permission stri
 	if err != nil {
 		return WritePreflight{Connection: conn, Identity: identity}, err
 	}
-	preflight := WritePreflight{Connection: conn, Identity: identity, Capabilities: capabilities}
-	if err := s.probeAudioModel(ctx, &preflight, operation); err != nil {
-		return preflight, err
-	}
-	if err := requireCapability(preflight, operation); err != nil {
-		return preflight, err
-	}
-	if readback := readbackCapability(operation); readback != "" {
-		if err := requireCapability(preflight, readback); err != nil {
-			return preflight, result.New("precondition", i18n.T("Server has not explicitly confirmed read-after-write support"))
-		}
-	}
-	return preflight, nil
+	return WritePreflight{Connection: conn, Identity: identity, Capabilities: capabilities}, nil
 }
 
 func readbackCapability(operation string) string {
@@ -2683,9 +2690,6 @@ func readbackCapability(operation string) string {
 	case operation == "provider.scan_models":
 		return "provider.get"
 	case strings.HasPrefix(operation, "model.") && (strings.HasSuffix(operation, ".create") || strings.HasSuffix(operation, ".update") || strings.HasSuffix(operation, ".delete")):
-		modelType := strings.Split(operation, ".")[1]
-		return "model." + modelType + ".get"
-	case strings.HasPrefix(operation, "model.") && strings.HasSuffix(operation, ".test"):
 		modelType := strings.Split(operation, ".")[1]
 		return "model." + modelType + ".get"
 	case operation == "plugin.delete":

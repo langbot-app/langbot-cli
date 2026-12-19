@@ -486,7 +486,11 @@ func (c Client) KnowledgeBaseRetrieve(ctx context.Context, target Target, identi
 // CheckDocumentUpload checks the native multipart route. Core omits file upload
 // operations from the member catalog, but advertises POST on the native route.
 func (c Client) CheckDocumentUpload(ctx context.Context, target Target) error {
-	response, cancel, err := c.applicationRequest(ctx, target, http.MethodOptions, documentUploadPath, nil, "")
+	return c.checkPostRoute(ctx, target, documentUploadPath)
+}
+
+func (c Client) checkPostRoute(ctx context.Context, target Target, path string) error {
+	response, cancel, err := c.applicationRequest(ctx, target, http.MethodOptions, path, nil, "")
 	if err != nil {
 		return err
 	}
