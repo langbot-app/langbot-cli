@@ -2035,23 +2035,33 @@ func (body cancelOnResponseClose) Close() error {
 }
 
 func TestSkillPackageDownloadCancellationPreservesDestination(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if operationPreflight(writer, request, true) {
-			return
-		}
-		fmt.Fprint(writer, `{"code":0,"data":{"content":"YWJj","revision":"sha256:r1"}}`)
-	}))
-	defer server.Close()
+	server := &httptest.Server{URL: "https://skill.invalid"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	transport := operationTransport(func(request *http.Request) (*http.Response, error) {
-		response, err := http.DefaultTransport.RoundTrip(request)
-		if err == nil && request.URL.Path == "/api/v1/operations/skill.package.get" {
-			response.Body = cancelOnResponseClose{ReadCloser: response.Body, cancel: cancel}
-		}
-		return response, err
-	})
 	directory := t.TempDir()
+	encoded := strings.Repeat("YWJj", (1<<20)/4+1)
+	transport := operationTransport(func(request *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if operationPreflight(w, request, true) {
+			return w.Result(), nil
+		}
+		if request.URL.Path != "/api/v1/operations/skill.package.get" || request.Method != http.MethodPost {
+			t.Fatalf("unexpected request %s %s", request.Method, request.URL.Path)
+		}
+		fmt.Fprintf(w, `{"code":0,"data":{"content":%q,"revision":"sha256:r1"}}`, encoded)
+		response := w.Result()
+		response.Body = cancelOnResponseClose{ReadCloser: response.Body, cancel: func() {
+			matches, err := filepath.Glob(filepath.Join(directory, ".lbctl-output-*"))
+			if err != nil || len(matches) != 1 {
+				t.Fatalf("expected one staged output before cancellation: %v %v", matches, err)
+			}
+			if stat, err := os.Stat(matches[0]); err != nil || stat.Size() != int64(len(encoded)) {
+				t.Fatalf("encoded archive was not staged: %v %v", stat, err)
+			}
+			cancel()
+		}}
+		return response, nil
+	})
 	destination := filepath.Join(directory, "demo.zip")
 	if err := os.WriteFile(destination, []byte("previous package"), 0o600); err != nil {
 		t.Fatal(err)

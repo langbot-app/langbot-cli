@@ -4,10 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
@@ -164,6 +169,265 @@ func (c Client) AssistantSetupChoices(ctx context.Context, target Target, id str
 		return nil, classifyWriteError(err)
 	}
 	return value, nil
+}
+
+// The filesystem SDK exports stored ZIP entries: at most 256 MiB of file
+// data, 2,048 local/central headers, two copies of each UTF-8 path, and EOCD.
+// The stored manifest bounds all path bytes and can expand in JSON escaping.
+const maxSkillManifestBytes = 4 << 20
+const maxSkillDownloadBytes = (256 << 20) + 76*2048 + 2*maxSkillManifestBytes + 22
+const maxSkillDownloadMetadata = 6*maxSkillManifestBytes + maxResponseBytes
+
+// SkillPackageExport returns the encoded archive separately so the caller can
+// stream it to disk without copying it through redaction or the output envelope.
+func (c Client) SkillPackageExport(ctx context.Context, target Target, body map[string]any, openOutput func() (*os.File, error)) (*SkillPackageFile, error) {
+	reader, err := applicationBody(body)
+	if err != nil {
+		return nil, err
+	}
+	res, cancel, err := c.applicationRequest(ctx, target, http.MethodPost, operationsPath+"/skill.package.get", reader, "application/json")
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		failure := *res
+		failure.Body = io.NopCloser(io.LimitReader(res.Body, maxResponseBytes))
+		_, err := applicationResponse(&failure, target, false)
+		return nil, err
+	}
+	return readSkillPackageExport(ctx, res, target, maxSkillDownloadBytes, maxSkillDownloadMetadata, openOutput)
+}
+
+func readSkillPackageExport(ctx context.Context, res *http.Response, target Target, maxArchive, maxMeta int, openOutput func() (*os.File, error)) (*SkillPackageFile, error) {
+	maxWire := int64(base64.StdEncoding.EncodedLen(maxArchive) + maxMeta)
+	tooLarge := func() error {
+		return protocolError(i18n.T("Service response is too large"), res.StatusCode, responseRequestID(res.Header, envelope{}, target.secret()))
+	}
+	if res.ContentLength > maxWire {
+		return nil, tooLarge()
+	}
+	source := &skillResponseReader{Reader: res.Body}
+	limited := &io.LimitedReader{R: source, N: maxWire + 1}
+	var metaReader io.Reader = limited
+	var archiveReader io.Reader
+	var archiveLength int
+	var err error
+	staged := skillPackageSpool{open: openOutput}
+	if res.ContentLength <= 0 || res.ContentLength > maxResponseBytes {
+		metaReader, archiveReader, archiveLength, err = splitSkillPackageContent(limited, maxArchive, maxMeta, &staged)
+		if err != nil {
+			switch {
+			case limited.N == 0:
+				return nil, tooLarge()
+			case source.err != nil:
+				return nil, transportError(ctx, source.err)
+			default:
+				return nil, err
+			}
+		}
+	}
+	decoder := json.NewDecoder(metaReader)
+	decoder.UseNumber()
+	var wire struct {
+		Code      json.RawMessage
+		Data      any
+		RequestID string `json:"request_id"`
+	}
+	err = decoder.Decode(&wire)
+	if err == nil {
+		var trailing json.RawMessage
+		if err = decoder.Decode(&trailing); err == io.EOF {
+			err = nil
+		} else if err == nil {
+			err = result.New("incompatible", i18n.T("Invalid operation response format"))
+		}
+	}
+	if limited.N == 0 {
+		return nil, tooLarge()
+	}
+	id := responseRequestID(res.Header, envelope{RequestID: wire.RequestID}, target.secret())
+	if err != nil {
+		if source.err != nil {
+			return nil, transportError(ctx, source.err)
+		}
+		return nil, protocolError(i18n.T("Invalid operation response format"), res.StatusCode, id)
+	}
+	total := maxWire + 1 - limited.N
+	if res.ContentLength > 0 && total != res.ContentLength {
+		return nil, protocolError(i18n.T("Invalid operation response format"), res.StatusCode, id)
+	}
+	if !isSuccessCode(wire.Code) {
+		if total > maxResponseBytes {
+			return nil, tooLarge()
+		}
+		if len(wire.Code) == 0 {
+			return nil, protocolError(i18n.T("Invalid operation response format"), res.StatusCode, id)
+		}
+		return nil, businessError(wire.Code, id, res.StatusCode, target.secret())
+	}
+	if staged.err != nil {
+		return nil, staged.err
+	}
+	data, _ := wire.Data.(map[string]any)
+	encoded, ok := data["content"].(string)
+	if archiveReader == nil {
+		archiveReader, archiveLength = strings.NewReader(encoded), len(encoded)
+	}
+	if total-int64(archiveLength) > int64(maxMeta) || archiveLength > base64.StdEncoding.EncodedLen(maxArchive) {
+		return nil, tooLarge()
+	}
+	if !ok {
+		return nil, result.New("input", i18n.T("Output does not contain the specified base64 field"))
+	}
+	delete(data, "content")
+	p := &SkillPackageFile{encoded: archiveReader, max: int64(maxArchive)}
+	p.checksum, p.hasChecksum = data["sha256"]
+	p.size, p.hasSize = data["size"]
+	p.Metadata = redactConnectionSecret(data, target.secret()).(map[string]any)
+	return p, nil
+}
+
+type skillResponseReader struct {
+	io.Reader
+	err error
+}
+
+// The regular Core response starts with unescaped base64. Stage that field
+// in the caller's atomic output file so memory scales with metadata. ReadAt
+// can later decode over the same file: each four bytes shrink to three.
+type skillPackageSpool struct {
+	open func() (*os.File, error)
+	file *os.File
+	err  error
+}
+
+func (s *skillPackageSpool) write(block []byte) {
+	if s.err != nil || len(block) == 0 {
+		return
+	}
+	if s.file == nil {
+		s.file, s.err = s.open()
+	}
+	if s.err == nil {
+		if _, err := s.file.Write(block); err != nil {
+			s.err = result.New("input", i18n.T("Unable to save decoded file"))
+		}
+	}
+}
+
+func (s *skillPackageSpool) reader(size int) io.Reader {
+	if s.err != nil || s.file == nil {
+		// A local error is reported only after checking the server envelope.
+		// Omitting the previously scanned string bytes leaves it valid JSON.
+		return strings.NewReader("")
+	}
+	return io.NewSectionReader(s.file, 0, int64(size))
+}
+
+func splitSkillPackageContent(body io.Reader, maxArchive, maxMeta int, staged *skillPackageSpool) (metadata, archive io.Reader, size int, err error) {
+	const prefix = `{"code":0,"data":{"content":"`
+	reader := bufio.NewReaderSize(body, 64<<10)
+	start, _ := reader.Peek(len(prefix))
+	if string(start) != prefix {
+		return reader, nil, 0, nil
+	}
+	_, _ = reader.Discard(len(prefix))
+	replay := func(tail io.Reader) io.Reader {
+		return io.MultiReader(strings.NewReader(prefix), staged.reader(size), tail)
+	}
+	invalid := func() error { return result.New("incompatible", i18n.T("Invalid operation response format")) }
+	tooLarge := func() error { return result.New("incompatible", i18n.T("Service response is too large")) }
+	for {
+		block, readErr := reader.ReadSlice('"')
+		if bytes.IndexByte(block, '\\') >= 0 {
+			return replay(io.MultiReader(bytes.NewReader(block), reader)), nil, 0, nil
+		}
+		if readErr == nil {
+			block = block[:len(block)-1]
+		} else if readErr != bufio.ErrBufferFull {
+			return nil, nil, 0, invalid()
+		}
+		for _, char := range block {
+			if char < 0x20 {
+				return nil, nil, 0, invalid()
+			}
+		}
+		size += len(block)
+		if size > base64.StdEncoding.EncodedLen(maxArchive) {
+			return nil, nil, 0, tooLarge()
+		}
+		staged.write(block)
+		if readErr == nil {
+			break
+		}
+	}
+	// The original quote is part of the envelope. Account for it before
+	// reading a possibly untrusted manifest; the large field is already held.
+	budget := maxMeta - len(prefix) - 1
+	if budget < 0 {
+		return nil, nil, 0, tooLarge()
+	}
+	tail, readErr := io.ReadAll(io.LimitReader(reader, int64(budget)+1))
+	if readErr != nil {
+		return nil, nil, 0, readErr
+	}
+	if len(tail) > budget {
+		return nil, nil, 0, tooLarge()
+	}
+	const stub = prefix + "\""
+	meta := func() io.Reader { return io.MultiReader(strings.NewReader(stub), bytes.NewReader(tail)) }
+	// A duplicate (including an escaped key) must use standard JSON field
+	// selection. Otherwise the first archive could be paired with later metadata.
+	var check struct {
+		Data struct{ Content skillContentCount }
+	}
+	if json.NewDecoder(meta()).Decode(&check) != nil || check.Data.Content != 1 {
+		return replay(io.MultiReader(strings.NewReader("\""), bytes.NewReader(tail))), nil, 0, nil
+	}
+	return meta(), staged.reader(size), size, nil
+}
+
+type skillContentCount int
+
+func (count *skillContentCount) UnmarshalJSON([]byte) error { (*count)++; return nil }
+
+func (r *skillResponseReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
+
+// SkillPackageFile holds the single encoded value decoded from the response.
+type SkillPackageFile struct {
+	Metadata             map[string]any
+	encoded              io.Reader
+	checksum, size       any
+	hasChecksum, hasSize bool
+	max                  int64
+}
+
+func (p *SkillPackageFile) WriteTo(w io.Writer) (int64, error) {
+	h := sha256.New()
+	r := base64.NewDecoder(base64.StdEncoding, p.encoded)
+	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(r, p.max+1))
+	if err != nil {
+		var corrupt base64.CorruptInputError
+		if errors.As(err, &corrupt) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return n, result.New("incompatible", i18n.T("Output field is not valid base64"))
+		}
+		return n, result.New("input", i18n.T("Unable to save decoded file"))
+	}
+	if n > p.max {
+		return n, result.New("incompatible", i18n.T("Service response is too large"))
+	}
+	if p.hasChecksum && p.checksum != hex.EncodeToString(h.Sum(nil)) || p.hasSize && p.size != json.Number(strconv.FormatInt(n, 10)) {
+		return n, result.New("incompatible", i18n.T("Downloaded Skill package differs from Core's checksum or size"))
+	}
+	return n, nil
 }
 
 func (c Client) applicationJSON(ctx context.Context, target Target, method, path string, body map[string]any, bare bool) (any, error) {

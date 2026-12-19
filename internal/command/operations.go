@@ -215,6 +215,61 @@ func commandGroup(root *cobra.Command, path []string) *cobra.Command {
 	return root
 }
 
+type operationOutput struct {
+	destination string
+	file        *os.File
+}
+
+func (out *operationOutput) open() (*os.File, error) {
+	if out.file == nil {
+		file, err := os.CreateTemp(filepath.Dir(out.destination), ".lbctl-output-*")
+		if err != nil {
+			return nil, result.New("input", i18n.T("Unable to save decoded file"))
+		}
+		out.file = file
+	}
+	return out.file, nil
+}
+
+func (out *operationOutput) cleanup() {
+	if out.file != nil {
+		out.file.Close()
+		os.Remove(out.file.Name())
+	}
+}
+
+func (out *operationOutput) save(ctx context.Context, write func(*os.File) (int64, error), metadata map[string]any) (map[string]any, error) {
+	saveError := func() error { return result.New("input", i18n.T("Unable to save decoded file")) }
+	file, err := out.open()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.Seek(0, 0); err != nil {
+		return nil, saveError()
+	}
+	n, err := write(file)
+	if err != nil {
+		if typed, ok := err.(*result.Error); ok {
+			return nil, typed
+		}
+		return nil, saveError()
+	}
+	if file.Truncate(n) != nil || file.Sync() != nil || file.Close() != nil {
+		return nil, saveError()
+	}
+	if err := ctx.Err(); err != nil {
+		if err == context.DeadlineExceeded {
+			return nil, result.New("network", i18n.T("Request timed out"))
+		}
+		return nil, result.New("network", i18n.T("Request cancelled"))
+	}
+	if os.Rename(file.Name(), out.destination) != nil {
+		return nil, saveError()
+	}
+	metadata["file"], metadata["bytes"] = out.destination, n
+	return metadata, nil
+}
+
 func newArtifactCollectCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
 	var manifest, directory string
 	command := &cobra.Command{Use: "collect", Short: i18n.T("Collect explicitly listed Artifacts into a directory"), Args: cobra.NoArgs,
@@ -574,6 +629,16 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 					}
 				}
 			}
+			if spec.id == "skill.package.get" && destination != "" {
+				out := operationOutput{destination: destination}
+				defer out.cleanup()
+				pkg, err := session.Client.SkillPackageExport(cmd.Context(), session.Target, body, out.open)
+				if err != nil {
+					return session.Result(nil), err
+				}
+				saved, err := out.save(cmd.Context(), func(f *os.File) (int64, error) { return pkg.WriteTo(f) }, pkg.Metadata)
+				return session.Result(saved), err
+			}
 			if app.OperationWrites(description) {
 				if err := confirmOperation(deps, yes, file == "-" || flags.apiKeyStdin); err != nil {
 					return session.Result(beforeDebug), err
@@ -651,38 +716,12 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 				if decodeErr != nil {
 					return session.Result(nil), result.New("incompatible", i18n.T("Output field is not valid base64"))
 				}
-				outputFile, saveErr := os.CreateTemp(filepath.Dir(destination), ".lbctl-output-*")
-				if saveErr != nil {
-					return session.Result(nil), result.New("input", i18n.T("Unable to save decoded file"))
-				}
-				defer os.Remove(outputFile.Name())
-				defer outputFile.Close()
-				_, writeErr := outputFile.Write(decoded)
-				if writeErr == nil {
-					writeErr = outputFile.Sync()
-				}
-				closeErr := outputFile.Close()
-				if writeErr != nil || closeErr != nil {
-					return session.Result(nil), result.New("input", i18n.T("Unable to save decoded file"))
-				}
-				if cancelErr := cmd.Context().Err(); cancelErr != nil {
-					message := "Request cancelled"
-					if cancelErr == context.DeadlineExceeded {
-						message = "Request timed out"
-					}
-					return session.Result(nil), result.New("network", i18n.T(message))
-				}
-				if os.Rename(outputFile.Name(), destination) != nil {
-					return session.Result(nil), result.New("input", i18n.T("Unable to save decoded file"))
-				}
-				saved := map[string]any{}
-				if spec.id == "skill.package.get" {
-					saved = object
-					delete(saved, outputField)
-				}
-				saved["file"] = destination
-				saved["bytes"] = len(decoded)
-				value = saved
+				out := operationOutput{destination: destination}
+				defer out.cleanup()
+				value, err = out.save(cmd.Context(), func(f *os.File) (int64, error) {
+					n, err := f.Write(decoded)
+					return int64(n), err
+				}, map[string]any{})
 			}
 			return session.Result(value), err
 		}

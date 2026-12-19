@@ -475,7 +475,7 @@ Skill 安装的 `--dry-run` 调用服务端预览，不产生安装。Plugin 安
 
 `skill push` 用本地完整目录更新已有 Skill，包含二进制资源和可执行权限。目录中缺少的文件会从新发布版本删除。编辑前读取当前修订，并显式传入 `--base-revision`，`SKILL.md` 中的 `name` 必须与命令参数一致。`--dry-run` 校验包，列出新增、修改、删除的路径、预计修订及发布权限。发布需要 `resource.manage` 和 `resource.view`，随后读取并验证发布修订。发生修订冲突时，请查看并合并最新包后重试。Core 需要声明 `skill.package.preview` 与 `skill.package.publish` 能力。
 
-Core 提供修订号时，Skill 查询会返回 `revision`。基于先前读取内容编辑时，文件写入可传 `--base-revision`，更新请求可带 `base_revision`。发生冲突返回 `skill_revision_conflict`，请读取最新内容、合并修改，再携最新修订号重试。省略修订号时，CLI 在写入前读取当前修订。`skill package get -O` 保存 ZIP 并覆盖已有目标文件。
+Core 提供修订号时，Skill 查询会返回 `revision`。基于先前读取内容编辑时，文件写入可传 `--base-revision`，更新请求可带 `base_revision`。发生冲突返回 `skill_revision_conflict`，请读取最新内容、合并修改，再携最新修订号重试。省略修订号时，CLI 在写入前读取当前修订。导出大包时使用 `skill package get <name> -O skill.zip`。若 Core 提供 ZIP 校验和或大小，lbctl 会先核对再替换目标文件，并在输出中保留发布信息和实际保存的字节数。
 
 从分支安装时，使用 `OWNER/REPO --branch REF`。Core 会通过实例配置的 GitHub 下载源获取分支。插件位于仓库根目录时可省略 `--subdir`。`--wait` 完成后，可用 `lbctl plugin permissions get <author> <name>` 审阅已安装插件的权限。
 
