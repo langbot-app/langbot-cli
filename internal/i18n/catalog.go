@@ -518,6 +518,15 @@ var chinese = map[string]string{
 	"Deleting a Provider requires --yes":       "删除 Provider 需要 --yes",
 	"Delete a Skill":                           "删除 Skill",
 	"Deleting a Skill requires --yes":          "删除 Skill 需要 --yes",
+
+	"Restoring a Plugin requires --yes":        "恢复插件需要 --yes",
+	"Restore a Plugin unloaded for inactivity": "恢复因闲置而卸载的插件",
+	"Restore the saved installation and keep its configuration, permissions and enable setting. Use --wait to verify the result. No new permissions are granted.": "使用保留的安装记录恢复插件，沿用原有配置、权限和启用状态。用 --wait 等待任务完成并回读验证。不会授予新权限。",
+	"Confirm restoring the saved Plugin installation":                          "确认恢复已保留的插件安装",
+	"Preview restoring this Plugin":                                            "预览恢复此插件",
+	"Core did not confirm an idle-unloaded Plugin with a saved enable setting": "Core 未确认插件处于闲置卸载状态并保留了原启用设置",
+	"Core did not confirm the restored Plugin and its original enable setting": "无法确认插件已恢复并保留原启用设置",
+
 	"Plugin is still readable after the deletion task completed": "删除任务完成后 Plugin 仍可读取",
 	"MCP Server is still readable after deletion":                "删除后 MCP Server 仍可读取",
 	"Model is still readable after deletion":                     "删除后 Model 仍可读取",

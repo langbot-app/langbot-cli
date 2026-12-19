@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -335,6 +336,13 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			return renderValue(w, item, i18n.T("Error "))
 		}
 		return nil
+	case "plugin.get":
+		if plugin, ok := data["plugin"].(map[string]any); ok && plugin["status"] == "tombstoned" {
+			view := maps.Clone(plugin)
+			view["status"] = unloadedPluginStatus(plugin, true)
+			delete(view, "tombstone")
+			return renderValue(w, view, fieldLabel("plugin"))
+		}
 	case "doctor":
 		if environment, ok := data["environment"].(map[string]any); ok {
 			if err := renderActiveEnvironment(w, environment); err != nil {
@@ -1252,6 +1260,9 @@ func renderResourceList(w io.Writer, key string, items []any) error {
 			if key == "instances" && field == "status" {
 				line[i] = localStatusLabel(line[i])
 			}
+			if key == "plugins" && field == "status" && row[field] == "tombstoned" {
+				line[i] = unloadedPluginStatus(row, false)
+			}
 			if field == "credential_state" {
 				line[i] = credentialLabel(line[i])
 			}
@@ -1268,6 +1279,21 @@ func renderResourceList(w io.Writer, key string, items []any) error {
 		cells = append(cells, line)
 	}
 	return renderCells(w, cells)
+}
+
+func unloadedPluginStatus(plugin map[string]any, detail bool) string {
+	tombstone, _ := plugin["tombstone"].(map[string]any)
+	status := i18n.T("Unloaded")
+	if tombstone["reason"] == "workspace_idle" {
+		status = i18n.T("Unloaded (Workspace idle)")
+		if days := tombstone["idle_days"]; detail && days != nil {
+			status = fmt.Sprintf(i18n.T("Unloaded after %s days of Workspace inactivity"), displayCell(days))
+		}
+	}
+	if stamp, ok := tombstone["tombstoned_at"].(string); detail && ok {
+		status += " · " + displayCell(stamp)
+	}
+	return status
 }
 
 func presentResourceFields(fields []string, items []any) []string {

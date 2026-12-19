@@ -1520,6 +1520,87 @@ func (s *Service) PluginDelete(ctx context.Context, author, name string, deleteD
 	return finished, verificationError(i18n.T("Plugin is still readable after the deletion task completed"))
 }
 
+// PluginRestore reuses the saved installation. Restoration never grants permissions.
+func (s *Service) PluginRestore(ctx context.Context, author, name string, confirmed, dryRun bool, wait WaitOptions, options CheckOptions) (Result, error) {
+	if !dryRun && !confirmed {
+		return Result{}, result.New("input", i18n.T("Restoring a Plugin requires --yes"))
+	}
+	if dryRun && wait.Wait {
+		return Result{}, result.New("input", i18n.T("dry-run cannot wait for asynchronous tasks"))
+	}
+	for _, id := range []string{author, name} {
+		if err := api.ValidateResourceID(id); err != nil {
+			return Result{}, err
+		}
+	}
+	preflight, err := s.WritePreflight(ctx, "plugin.get", options)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	client, target := s.writeClient(preflight)
+	// Restore is a native HTTP route outside the member operation catalog.
+	if _, listed := preflight.Capabilities.Operations["plugin.restore"]; !listed && target.UserToken != "" {
+		err = client.CheckPluginRestore(ctx, target, author, name)
+	} else {
+		err = requireCapability(preflight, "plugin.restore")
+	}
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	if wait.Wait {
+		if err := requireCapability(preflight, "task.get"); err != nil {
+			return Result{Meta: preflight.Meta()}, err
+		}
+	}
+	plugin, err := client.PluginGet(ctx, target, author, name)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	data := map[string]any{
+		"operation": "plugin.restore", "author": author, "name": name, "plugin": plugin,
+		"dry_run": dryRun, "server_write": false, "verified": false,
+	}
+	value := Result{Data: data, Meta: preflight.Meta()}
+	enabled, known := plugin["enabled"].(bool)
+	if plugin["status"] != "tombstoned" || !known {
+		return value, result.New("precondition", i18n.T("Core did not confirm an idle-unloaded Plugin with a saved enable setting"))
+	}
+	data["preconditions_confirmed"] = true
+	if dryRun {
+		return value, nil
+	}
+	id, err := client.PluginRestore(ctx, target, author, name)
+	if err != nil {
+		markAsyncSubmissionFailure(data, err)
+		if data["submitted"] == "unknown" {
+			data["server_write"] = "unknown"
+		}
+		return value, err
+	}
+	finished, err := s.finishTask(ctx, client, target, id, wait.Wait, wait, data, value.Meta)
+	if err != nil || !wait.Wait {
+		return finished, err
+	}
+	restored, err := client.PluginGet(ctx, target, author, name)
+	if err != nil {
+		return finished, readbackError(err)
+	}
+	data["plugin"] = restored
+	status, _ := restored["status"].(string)
+	if restored["enabled"] != enabled || enabled && status != "initialized" ||
+		!enabled && status != "pending_confirmation" && status != "disabled" {
+		return finished, verificationError(i18n.T("Core did not confirm the restored Plugin and its original enable setting"))
+	}
+	// Core may report pending_confirmation as the status of a disabled
+	// installation even when its permissions were already approved.
+	data["enabled"] = enabled
+	if pending, ok := restored["pending_confirmation"].(bool); ok {
+		data["pending_confirmation"] = pending
+	}
+	data["verified"] = true
+	return finished, nil
+}
+
 func (s *Service) SkillList(ctx context.Context, options CheckOptions) (Result, error) {
 	preflight, err := s.readPreflight(ctx, "skill.list", "resource.view", options)
 	if err != nil {

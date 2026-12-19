@@ -167,6 +167,34 @@ func TestDefaultUninstallOutputIsConcise(t *testing.T) {
 	}
 }
 
+func TestUnloadedPluginListAndDetail(t *testing.T) {
+	const stamp = "2026-12-01T01:02:03.456Z"
+	plugin := map[string]any{"author": "Example", "name": "Idle", "enabled": true, "status": "tombstoned", "tombstone": map[string]any{"reason": "workspace_idle", "idle_days": 30, "tombstoned_at": stamp}}
+	unknown := map[string]any{"name": "Other", "enabled": false, "status": "tombstoned"}
+	var out bytes.Buffer
+	if err := RenderCommand(&out, map[string]any{"ok": true, "data": map[string]any{"plugins": []any{plugin, unknown}}}, FormatDefault, "plugin.list"); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); !strings.Contains(s, "已开启") || !strings.Contains(s, "已因闲置卸载") || !strings.Contains(s, "已关闭") || !strings.Contains(s, "已卸载") || strings.Contains(s, stamp) {
+		t.Fatalf("list: %s", s)
+	}
+	envelope := map[string]any{"ok": true, "data": map[string]any{"plugin": plugin}}
+	out.Reset()
+	if err := RenderCommand(&out, envelope, FormatDefault, "plugin.get"); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); !strings.Contains(s, "工作区闲置 30 天后已卸载 · "+stamp) || strings.Contains(s, "Tombstone") {
+		t.Fatalf("detail: %s", s)
+	}
+	out.Reset()
+	if err := RenderCommand(&out, envelope, FormatJSON, "plugin.get"); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); !strings.Contains(s, `"status": "tombstoned"`) || !strings.Contains(s, `"idle_days": 30`) || !strings.Contains(s, `"enabled": true`) {
+		t.Fatalf("JSON: %s", s)
+	}
+}
+
 func TestUninstallPurgeSummaryFollowsDataPurged(t *testing.T) {
 	for _, test := range []struct {
 		purged bool

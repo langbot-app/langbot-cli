@@ -183,6 +183,7 @@ var capabilityOperationIDs = []string{
 	"plugin.install.marketplace",
 	"plugin.install.local",
 	"plugin.upgrade",
+	"plugin.restore",
 	"plugin.get",
 	"plugin.list",
 	"plugin.config.get",
@@ -708,6 +709,22 @@ func (c Client) PluginUpgrade(ctx context.Context, target Target, author, name s
 		return "", err
 	}
 	return c.taskWrite(ctx, target, http.MethodPost, path+"/upgrade", nil)
+}
+
+func (c Client) CheckPluginRestore(ctx context.Context, target Target, author, name string) error {
+	path, err := pluginResourcePath(author, name, "/restore")
+	if err != nil {
+		return err
+	}
+	return c.checkPostRoute(ctx, target, path)
+}
+
+func (c Client) PluginRestore(ctx context.Context, target Target, author, name string) (string, error) {
+	path, err := pluginResourcePath(author, name, "/restore")
+	if err != nil {
+		return "", err
+	}
+	return c.taskWrite(ctx, target, http.MethodPost, path, nil)
 }
 
 // PluginGet 返回插件的安全存在性信息。
@@ -1843,8 +1860,10 @@ func knownWritePath(method, path string) bool {
 				return true
 			}
 		}
-		if strings.HasPrefix(path, pluginsPath+"/") && strings.HasSuffix(path, "/upgrade") {
-			return safeNestedPath(path, pluginsPath, "/upgrade", 2)
+		for _, suffix := range []string{"/upgrade", "/restore"} {
+			if strings.HasPrefix(path, pluginsPath+"/") && strings.HasSuffix(path, suffix) {
+				return safeNestedPath(path, pluginsPath, suffix, 2)
+			}
 		}
 		if strings.HasPrefix(path, skillsPath+"/install/") {
 			return path == skillsPath+"/install/github" || path == skillsPath+"/install/upload"
@@ -2309,6 +2328,25 @@ func projectKnowledgeBase(value map[string]any, secret string) map[string]any {
 
 func projectPlugin(value map[string]any, author, name, secret string) map[string]any {
 	projected := projectScalarFields(value, []string{"author", "name", "version", "description", "debug", "enabled", "status", "created_at", "updated_at"}, secret)
+	if tombstone, ok := value["tombstone"].(map[string]any); ok && projected["status"] == "tombstoned" {
+		detail := map[string]any{}
+		if tombstone["reason"] == "workspace_idle" && !containsSecret("workspace_idle", secret) {
+			detail["reason"] = "workspace_idle"
+		}
+		if stamp, ok := tombstone["tombstoned_at"].(string); ok && !containsSecret(stamp, secret) {
+			if _, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
+				detail["tombstoned_at"] = stamp
+			}
+		}
+		if value, ok := tombstone["idle_days"].(json.Number); ok {
+			if days, err := value.Int64(); err == nil && days > 0 {
+				detail["idle_days"] = days
+			}
+		}
+		if len(detail) > 0 {
+			projected["tombstone"] = detail
+		}
+	}
 	if installation, ok := value["install_info"].(map[string]any); ok {
 		if version, ok := installation["plugin_version"].(string); ok && version != "" && !containsSecret(version, secret) {
 			projected["installed_version"] = version
@@ -2330,18 +2368,18 @@ func projectPlugin(value map[string]any, author, name, secret string) map[string
 			}
 		}
 	}
-	if _, ok := projected["author"]; !ok && author != "" {
-		projected["author"] = author
-	} else if _, ok := projected["author"]; !ok {
-		if candidate, ok := metadata["author"].(string); ok && !containsSecret(candidate, secret) {
-			projected["author"] = candidate
+	for key, requested := range map[string]string{"author": author, "name": name} {
+		// A request path can fill a missing identity, never a contradictory one.
+		if actual, present := metadata[key]; present && requested != "" && actual != requested {
+			return nil
 		}
-	}
-	if _, ok := projected["name"]; !ok && name != "" {
-		projected["name"] = name
-	} else if _, ok := projected["name"]; !ok {
-		if candidate, ok := metadata["name"].(string); ok && !containsSecret(candidate, secret) {
-			projected["name"] = candidate
+		if _, exists := projected[key]; exists {
+			continue
+		}
+		if candidate, ok := metadata[key].(string); ok && !containsSecret(candidate, secret) {
+			projected[key] = candidate
+		} else if requested != "" {
+			projected[key] = requested
 		}
 	}
 	for _, key := range []string{"version", "description"} {

@@ -469,6 +469,8 @@ lbctl plugin install github acme/plugins --branch staging --subdir plugins/searc
 lbctl plugin install marketplace --file plugin.yaml --wait
 lbctl plugin install local --file plugin.zip --wait
 lbctl plugin upgrade <author> <name> --wait
+lbctl plugin restore <author> <name> --dry-run
+lbctl plugin restore <author> <name> --yes --wait
 lbctl plugin logs <author> <name>
 lbctl plugin webhooks <author> <name>
 lbctl plugin delete <author> <name> --yes --wait
@@ -493,6 +495,8 @@ lbctl skill delete <name> --yes
 For marketplace plugins, `upgrade --wait` reads the running version, initialization state and component count. Pending permissions produce a nonzero exit and a review command. Add `--confirm-permissions` to grant all declared permissions and wait for initialization. An unchanged version is reported explicitly.
 
 Skill installation with `--dry-run` uses a server-side preview. Plugin installation, upgrade, and deletion support `--wait` to follow asynchronous tasks.
+
+When `plugin get` reports `tombstoned`, `plugin restore` reuses that one installation, including its saved configuration, permissions and enable setting. The preview checks the target without starting a task. Use `--wait` to verify the result. Disabled plugins stay disabled. API keys need Core to advertise `plugin.restore`.
 
 `skill install upload --dir` packages a local directory, including relative paths and hidden files. It skips `.git`, rejects symbolic links, and enforces the 10 MB ZIP upload limit. Choose one of `--file` and `--dir`.
 

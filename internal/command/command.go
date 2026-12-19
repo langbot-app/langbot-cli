@@ -985,6 +985,26 @@ func newPluginCommand(service *app.Service, deps Dependencies, flags *globalFlag
 	newTaskFlags(upgrade, &upgradeDryRun, &upgradeWait, &upgradePollInterval, &upgradeWaitTimeout)
 	upgrade.Flags().BoolVar(&upgradeConfirm, "confirm-permissions", false, i18n.T("Wait for upgrade and confirm all declared plugin permissions"))
 	command.AddCommand(upgrade)
+	var restoreDryRun, restoreYes bool
+	var restoreWait app.WaitOptions
+	restore := &cobra.Command{
+		Use: "restore <author> <name>", Short: i18n.T("Restore a Plugin unloaded for inactivity"),
+		Long:    i18n.T("Restore the saved installation and keep its configuration, permissions and enable setting. Use --wait to verify the result. No new permissions are granted."),
+		Example: "  lbctl plugin restore example demo --dry-run\n  lbctl plugin restore example demo --yes --wait",
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateWaitFlags(restoreDryRun, restoreWait.Wait, restoreWait.PollInterval, restoreWait.WaitTimeout); err != nil {
+				return emitCommand(deps, flags, app.Result{}, err)
+			}
+			return emitCall(deps, flags, func() (app.Result, error) {
+				return service.PluginRestore(cmd.Context(), args[0], args[1], restoreYes, restoreDryRun, restoreWait, connectionOptions(flags))
+			})
+		},
+	}
+	newTaskFlags(restore, &restoreDryRun, &restoreWait.Wait, &restoreWait.PollInterval, &restoreWait.WaitTimeout)
+	restore.Flags().Lookup("dry-run").Usage = i18n.T("Check prerequisites without writing")
+	restore.Flags().BoolVar(&restoreYes, "yes", false, i18n.T("Confirm restoring the saved Plugin installation"))
+	command.AddCommand(restore)
 	return command
 }
 
@@ -2242,6 +2262,23 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 		add(i18n.T("Inspect the installed plugin"), connect, "plugin", "get", author, name)
 		if data["readiness"] == "pending_confirmation" {
 			add(i18n.T("Review plugin permissions"), connect, "plugin", "permissions", "get", author, name)
+		}
+	}
+	if (flags.commandPath == "plugin.get" || flags.commandPath == "plugin.restore") && err == nil && flags.endpoint == "" {
+		plugin, _ := data["plugin"].(map[string]any)
+		author, _ := plugin["author"].(string)
+		name, _ := plugin["name"].(string)
+		if api.ValidateResourceID(author) == nil && api.ValidateResourceID(name) == nil {
+			ids := []string{author, name}
+			if strings.HasPrefix(author, "-") || strings.HasPrefix(name, "-") {
+				ids = append([]string{"--"}, ids...)
+			}
+			if flags.commandPath == "plugin.get" && plugin["status"] == "tombstoned" {
+				steps = nil
+				add(i18n.T("Preview restoring this Plugin"), connect, append([]string{"plugin", "restore", "--dry-run"}, ids...)...)
+			} else if flags.commandPath == "plugin.restore" && data["pending_confirmation"] == true {
+				add(i18n.T("Review plugin permissions"), connect, append([]string{"plugin", "permissions", "get"}, ids...)...)
+			}
 		}
 	}
 	if len(steps) > 0 {

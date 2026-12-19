@@ -2498,6 +2498,89 @@ func TestGenericOperationsModesAndConfirmation(t *testing.T) {
 	}
 }
 
+func TestPluginRestore(t *testing.T) {
+	const plugin = "/api/v1/plugins/author/demo"
+	for _, tc := range []struct {
+		name               string
+		flags              string
+		exit, gets, writes int
+	}{
+		{"confirmation", "", 2, 0, 0},
+		{"preview", "--dry-run", 0, 1, 0},
+		{"unlisted", "--yes", 6, 0, 0},
+		{"member without post", "--as-member --yes", 6, 0, 0},
+		{"active", "--yes", 6, 1, 0},
+		{"wrong manifest", "--yes", 8, 1, 0},
+		{"submitted", "--yes", 0, 1, 1},
+		{"enabled", "--yes --wait", 0, 2, 1},
+		{"disabled", "--as-member --yes --wait", 0, 2, 1},
+		{"pending", "--yes --wait", 0, 2, 1},
+		{"still unloaded", "--yes --wait", 10, 2, 1},
+		{"unknown", "--yes", 7, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gets, writes := 0, 0
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/system/context":
+					fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"a","workspace_uuid":"workspace","api_key_id":"key","permissions":["resource.view","resource.manage"]}}`)
+				case "GET /api/v1/system/capabilities":
+					ops := `"plugin.get":{"supported":true},"task.get":{"supported":true}`
+					if tc.name != "unlisted" {
+						ops += `,"plugin.restore":{"supported":true}`
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"schema_version":1,"operations":{%s}}}`, ops)
+				case "GET /api/v1/workspaces/current":
+					fmt.Fprint(w, `{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":["resource.manage","resource.view"]}}`)
+				case "GET /api/v1/operations":
+					fmt.Fprint(w, `{"operations":[{"id":"plugin.get"},{"id":"task.get"}]}`)
+				case "OPTIONS " + plugin + "/restore":
+					w.Header().Set("Allow", "GET, HEAD, OPTIONS")
+					if tc.name != "member without post" {
+						w.Header().Add("Allow", "POST")
+					}
+				case "GET " + plugin:
+					gets++
+					name, status := "demo", "tombstoned"
+					enabled := tc.name != "disabled" && tc.name != "pending"
+					if tc.name == "wrong manifest" {
+						name = "other"
+					}
+					if tc.name == "active" || writes > 0 && tc.name != "still unloaded" {
+						status = "initialized"
+						if !enabled {
+							status = "pending_confirmation"
+						}
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"plugin":{"manifest":{"manifest":{"metadata":{"author":"author","name":%q}}},"status":%q,"enabled":%t,"permission_status":{"pending_confirmation":%t}}}}`, name, status, enabled, tc.name == "pending")
+				case "POST " + plugin + "/restore":
+					writes++
+					if tc.name == "unknown" {
+						return nil, io.ErrUnexpectedEOF
+					}
+					fmt.Fprint(w, `{"code":0,"data":{"task_id":17}}`)
+				case "GET /api/v1/system/tasks/17":
+					fmt.Fprint(w, `{"code":0,"data":{"id":17,"task_type":"user","kind":"plugin-operation","status":"succeeded","created_at":1.0}}`)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(404)
+				}
+				return w.Result(), nil
+			})
+			args := append([]string{"plugin", "restore", "author", "demo"}, strings.Fields(tc.flags)...)
+			code, out := operationCLITransport(t, &httptest.Server{URL: "https://core.invalid"}, "", transport, args...)
+			if code != tc.exit || gets != tc.gets || writes != tc.writes || (tc.exit == 0 && gets == 2 && !strings.Contains(out, `"verified": true`)) {
+				t.Fatalf("exit=%d gets=%d writes=%d: %s", code, gets, writes, out)
+			}
+			if strings.Contains(out, `"permissions"`) != (tc.name == "pending") {
+				t.Fatalf("wrong approval hint: %s", out)
+			}
+		})
+	}
+}
+
 func TestPluginPermissionApprovalHint(t *testing.T) {
 	for _, test := range []struct {
 		name    string

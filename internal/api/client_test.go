@@ -589,6 +589,35 @@ func TestConfirmedWriteRejectionIsNotClassifiedAsUnknown(t *testing.T) {
 	}
 }
 
+func TestProjectPluginUnloadedStatus(t *testing.T) {
+	const timestamp = "2026-12-01T01:02:03.456Z"
+	for _, tc := range []struct {
+		name, status string
+		enabled      bool
+		tombstone    map[string]any
+		want         map[string]any
+	}{
+		{"idle but enabled", "tombstoned", true, map[string]any{"reason": "workspace_idle", "idle_days": json.Number("30"), "tombstoned_at": timestamp, "private": "secret"}, map[string]any{"reason": "workspace_idle", "idle_days": int64(30), "tombstoned_at": timestamp}},
+		{"idle and disabled", "tombstoned", false, map[string]any{"reason": "workspace_idle"}, map[string]any{"reason": "workspace_idle"}},
+		{"unknown reason", "tombstoned", true, map[string]any{"reason": "sensitive free text", "idle_days": json.Number("-1"), "tombstoned_at": "not a timestamp"}, nil},
+		{"secret in otherwise valid timestamp", "tombstoned", true, map[string]any{"tombstoned_at": timestamp, "idle_days": json.Number("1.5")}, nil},
+		{"loaded", "initialized", true, map[string]any{"reason": "workspace_idle"}, nil},
+		{"awaiting approval", "pending_confirmation", false, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := "secret"
+			if tc.name == "secret in otherwise valid timestamp" {
+				secret = "01:02:03"
+			}
+			row := projectPlugin(map[string]any{"status": tc.status, "enabled": tc.enabled, "tombstone": tc.tombstone}, "Example", "Plugin", secret)
+			got, present := row["tombstone"].(map[string]any)
+			if present != (tc.want != nil) || !reflect.DeepEqual(got, tc.want) || row["status"] != tc.status || row["enabled"] != tc.enabled {
+				t.Fatalf("projected plugin = %#v", row)
+			}
+		})
+	}
+}
+
 func TestExtensionClientRejectsPathInjection(t *testing.T) {
 	client := Client{}
 	target := Target{Endpoint: "http://example.test"}
