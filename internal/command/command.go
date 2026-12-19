@@ -54,6 +54,8 @@ type globalFlags struct {
 	language          string
 	verbose           bool
 	operationError    error
+	memberSession     bool
+	diagnosticDir     string
 
 	asMember    bool
 	listView    listViewOptions
@@ -90,12 +92,18 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 	root.AddCommand(newUpdateCommand(deps, flags))
 	selected, remaining, _ := root.Find(args)
 	var parseErr error
+	var errorOutput string
 	if selected != nil {
 		parseErr = selected.ParseFlags(remaining)
+		if parseErr != nil {
+			errorOutput = outputOnFlagError(selected, remaining)
+			flags.output = errorOutput
+		}
 	}
 	_, formatErr := output.NormalizeFormat(flags.output)
 	machine := (flags.output != "" && formatErr == nil) || (selected != nil && selected.Name() == "schema")
-	if humanHelpRequest(root, selected, parseErr) {
+	helpRequested := humanHelpRequest(root, selected, parseErr)
+	if helpRequested {
 		machine = false
 	}
 	lang := i18n.English
@@ -105,6 +113,11 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 	verbose := flags.verbose
 	restoreLanguage := i18n.UseMode(lang, machine)
 	defer restoreLanguage()
+	// Cobra shows help before it checks positional arguments on command groups.
+	if parseErr == nil && selected != nil && !selected.Runnable() && selected.Flags().NArg() > 0 && !helpRequested {
+		selectOutput(selected, flags)
+		return emit(deps, flags, app.Result{}, unknownSubcommand(selected))
+	}
 	// Help requests (`--help`, `-h`, `help`) are what install scripts use to
 	// probe capabilities with stderr discarded; they must not consume the
 	// one-time terms notice, or the user never sees it.
@@ -152,6 +165,9 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 	passiveUpdateNotice(deps, flags)
 	if err != nil {
 		selectOutput(executed, flags)
+		if parseErr != nil {
+			flags.output, flags.outputSet = errorOutput, errorOutput != ""
+		}
 		var typed *result.Error
 		if !errors.As(err, &typed) {
 			err = commandInputError(executed)
@@ -227,6 +243,7 @@ func newRoot(deps Dependencies, flags *globalFlags, service *app.Service) *cobra
 		if flags.asMember || commandPath == "workspace.list" || memberOperation(identifier) {
 			cmd.SetContext(config.AsMember(cmd.Context()))
 		}
+		flags.memberSession = config.IsMember(cmd.Context())
 		selectOutput(cmd, flags)
 		flags.configSet = cmd.InheritedFlags().Changed("config")
 		if flags.configSet && strings.TrimSpace(flags.config) == "" {
@@ -1372,39 +1389,59 @@ func newContextCheck(service *app.Service, deps Dependencies, flags *globalFlags
 }
 
 func newStatusCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
-	var dir string
 	cmd := &cobra.Command{
 		Use: "status", Short: i18n.T("Show current environment status"), Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return emitCall(deps, flags, func() (app.Result, error) {
 				options := connectionOptions(flags)
-				options.LocalDir = dir
+				options.LocalDir = flags.diagnosticDir
 				options.Human = !flags.outputSet
 				return service.Status(cmd.Context(), options)
 			})
 		},
 	}
-	cmd.Flags().StringVar(&dir, "dir", "", i18n.T("Local deployment directory"))
+	cmd.Flags().StringVar(&flags.diagnosticDir, "dir", "", i18n.T("Local deployment directory"))
 	return cmd
 }
 
 func newDoctorCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
-	var dir, region string
+	var region string
 	cmd := &cobra.Command{
 		Use: "doctor", Short: i18n.T("Diagnose the current environment"), Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return emitCall(deps, flags, func() (app.Result, error) {
 				options := connectionOptions(flags)
-				options.LocalDir = dir
+				options.LocalDir = flags.diagnosticDir
 				warnRegion(cmd, deps)
 				options.Region = region
 				return service.Doctor(cmd.Context(), options)
 			})
 		},
 	}
-	cmd.Flags().StringVar(&dir, "dir", "", i18n.T("Local deployment directory"))
+	cmd.Flags().StringVar(&flags.diagnosticDir, "dir", "", i18n.T("Local deployment directory"))
 	cmd.Flags().StringVar(&region, "region", "", i18n.T("Region: auto, cn or global"))
 	return cmd
+}
+
+func localDoctorRecovery(checks []deploy.Check) (string, []string) {
+	daemonUnavailable := false
+	for _, check := range checks {
+		if check.Status != "error" {
+			continue
+		}
+		switch check.Name {
+		case "docker_cli":
+			return "Install the Docker CLI or add it to PATH, then verify its version", []string{"docker", "--version"}
+		case "permission":
+			return "Restore this user's access to the local Docker daemon, then verify it", []string{"docker", "info", "--format", "{{.ServerVersion}}"}
+		case "docker_daemon":
+			daemonUnavailable = true
+		}
+	}
+	if daemonUnavailable {
+		return "Check which Docker endpoint is selected and whether its local daemon is running", []string{"docker", "context", "ls"}
+	}
+	return "", nil
 }
 
 func newInstallCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
@@ -1942,18 +1979,51 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 	if _, err := time.ParseDuration(flags.timeout); flags.timeout != "" && err == nil {
 		connect = append(connect, "--timeout", flags.timeout)
 	}
+	target := connect
+	if flags.memberSession {
+		connect = append(connect, "--as-member")
+	} else if flags.apiKeyStdin {
+		connect = append(connect, "--api-key-stdin")
+	}
 	steps := []map[string]any{}
 	add := func(label string, prefix []string, args ...string) {
+		if len(prefix) > len(target) && prefix[len(target)] == "--api-key-stdin" {
+			label = fmt.Sprintf(i18n.T("%s (provide the same API Key again on stdin)"), label)
+		}
 		argv := append(append([]string(nil), prefix...), args...)
 		steps = append(steps, map[string]any{"description": label, "argv": argv})
 	}
 	data, _ := value.Data.(map[string]any)
-	if err != nil {
-		e := result.AsError(err)
+	diagnosed, _ := data["environment"].(app.ActiveEnvironment)
+	failure := result.AsError(err)
+	if checks, batch := data["checks"].([]map[string]any); flags.commandPath == "context.check" && batch && err != nil {
+		for _, check := range checks {
+			if name, ok := check["context"].(string); ok && name != "" && check["error"] != nil {
+				add(i18n.T("Recheck the failed environment"), connect, "context", "check", "--", name)
+			}
+		}
+	} else if err != nil && value.NextRead != nil {
+		add(value.NextRead.Description, connect, value.NextRead.Args...)
+	} else if flags.diagnosticDir != "" && failure != nil && (failure.Kind == "network" || failure.Kind == "permission" || diagnosed.Runtime.Management == "local_managed") {
+		local := slices.Clone(base)
+		if flags.timeout != "" {
+			local = append(local, "--timeout", flags.timeout)
+		}
+		if flags.commandPath == "status" {
+			add(i18n.T("Diagnose the current target"), local, "doctor", "--dir", flags.diagnosticDir)
+		} else if checks, ok := data["checks"].([]deploy.Check); ok {
+			label, argv := localDoctorRecovery(checks)
+			if len(argv) != 0 {
+				add(i18n.T(label), nil, argv...)
+			} else {
+				add(i18n.T("Read logs for this deployment"), local, "logs", "--dir", flags.diagnosticDir)
+			}
+		}
+	} else if e := failure; e != nil {
 		switch e.Kind {
 		case "auth":
 			if e.Type == "requires_member_session" || e.Type == "password_login_disabled" {
-				add(i18n.T("Import a valid member session"), connect, "auth", "set-token", "--stdin")
+				add(i18n.T("Import a valid member session"), target, "auth", "set-token", "--stdin")
 			} else {
 				add(i18n.T("Verify credentials for the current target"), connect, "whoami")
 			}
@@ -1973,8 +2043,14 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 				add(label, base, "install", "--help")
 			} else if e.Message == i18n.T("Server has not explicitly confirmed support for this operation") || e.Message == i18n.T("Server explicitly does not support this operation") {
 				add(i18n.T("Show capabilities supported by current target"), connect, "capabilities")
+			} else if e.Reason == "workspace_unbound" {
+				add(i18n.T("Verify the Workspace UUID, then use context update with --expect-workspace to bind this context"), connect, "whoami")
 			} else if data["readiness"] == nil {
-				add(i18n.T("Check target and Workspace binding"), connect, "context", "show")
+				add(i18n.T("Check target and Workspace binding"), target, "context", "show")
+			}
+		case "server":
+			if id, ok := data["task_id"].(string); ok && id != "" && (e.Type == "wait_timeout" || e.Type == "wait_cancelled") {
+				add(i18n.T("Query a submitted task without resubmitting"), connect, "task", "get", id)
 			}
 		case "network", "result_unknown":
 			if id, ok := data["task_id"].(string); ok && id != "" {
@@ -2032,6 +2108,27 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 			add(i18n.T("Check the selected instance"), base, "status")
 		case "context.remove":
 			add(i18n.T("Show remaining environments"), base, "context", "list")
+		case "plugin.install.github":
+			if data["step"] == "completed" && data["enabled"] != true {
+				add(i18n.T("Find the installed plugin's author, name and approval status"), connect, "plugin", "list")
+			}
+		case "plugin.get":
+			plugin, _ := data["plugin"].(map[string]any)
+			author, _ := plugin["author"].(string)
+			name, _ := plugin["name"].(string)
+			if api.ValidateResourceID(author) == nil && api.ValidateResourceID(name) == nil {
+				identifiers := []string{author, name}
+				if strings.HasPrefix(author, "-") || strings.HasPrefix(name, "-") {
+					identifiers = append([]string{"--"}, identifiers...)
+				}
+				kinds, _ := plugin["component_kinds"].([]string)
+				switch {
+				case plugin["pending_confirmation"] == true || plugin["status"] == "pending_confirmation":
+					add(i18n.T("Review plugin permissions"), connect, append([]string{"plugin", "permissions", "get"}, identifiers...)...)
+				case plugin["enabled"] == true && slices.Contains(kinds, "Webhook"):
+					add(i18n.T("Show this plugin's webhook URLs"), connect, append([]string{"plugin", "webhooks"}, identifiers...)...)
+				}
+			}
 		}
 		if data["submitted"] == true && data["step"] != "completed" {
 			if id, ok := data["task_id"].(string); ok && id != "" {
@@ -2043,16 +2140,10 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 		processor, _ := data["processor_id"].(string)
 		run, _ := data["run_id"].(string)
 		if processor != "" && run != "" {
-			if flags.asMember {
-				connect = append(connect, "--as-member")
-			}
 			add(i18n.T("Resume observing Agent run events"), connect, "agent", "runs", "watch", processor, run, "--after-sequence", fmt.Sprint(data["last_sequence"]))
 		}
 	}
 	if flags.commandPath == "monitoring.watch" && err != nil && data["start_time"] != nil {
-		if flags.asMember {
-			connect = append(connect, "--as-member")
-		}
 		arguments := []string{"monitoring", "watch", "--bot", fmt.Sprint(data["bot_id"]), "--start-time", fmt.Sprint(data["start_time"]), "--poll-interval", fmt.Sprint(data["poll_interval"]), "--max-pages", fmt.Sprint(data["max_pages"]), "--max-details", fmt.Sprint(data["max_details"])}
 		if flags.output != "" {
 			arguments = append(arguments, "-o", flags.output)
@@ -2101,9 +2192,6 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 	if flags.commandPath == "plugin.upgrade" && data["readiness"] != nil && err != nil {
 		author, _ := data["author"].(string)
 		name, _ := data["name"].(string)
-		if flags.asMember {
-			connect = append(connect, "--as-member")
-		}
 		add(i18n.T("Inspect the installed plugin"), connect, "plugin", "get", author, name)
 		if data["readiness"] == "pending_confirmation" {
 			add(i18n.T("Review plugin permissions"), connect, "plugin", "permissions", "get", author, name)

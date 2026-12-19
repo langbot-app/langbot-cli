@@ -2,6 +2,7 @@ package output
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/langbot-app/langbot-cli/internal/i18n"
@@ -75,6 +77,9 @@ func renderDefault(w io.Writer, value any, command string) error {
 		meta, _ := envelope["meta"].(map[string]any)
 		for key, item := range object {
 			if key == "local_auth_error" {
+				continue
+			}
+			if key == "business_validation" && item == "not_run" && object["step"] == "completed" && envelope["ok"] == true {
 				continue
 			}
 			if key == "error" && envelope["ok"] == false && reflect.DeepEqual(item, envelope["error"]) {
@@ -315,6 +320,13 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 	case "knowledge-base.ingest":
 		if data["batch"] == true {
 			return renderIngestBatch(w, data)
+		}
+	case "task.get":
+		formatTaskCreationTime(data["task"])
+	case "task.list":
+		tasks, _ := data["tasks"].([]any)
+		for _, task := range tasks {
+			formatTaskCreationTime(task)
 		}
 	case "logs":
 		if lines, ok := data["lines"].([]any); ok {
@@ -1149,6 +1161,15 @@ func presentResourceFields(fields []string, items []any) []string {
 	return selected
 }
 
+func formatTaskCreationTime(value any) {
+	task, _ := value.(map[string]any)
+	if epoch, ok := task["created_at"].(json.Number); ok {
+		if seconds, err := epoch.Float64(); err == nil {
+			task["created_at"] = time.Unix(int64(seconds), 0).Format(time.RFC3339)
+		}
+	}
+}
+
 func renderFields(w io.Writer, data map[string]any, fields []string) error {
 	for _, field := range fields {
 		if value, exists := data[field]; exists {
@@ -1192,7 +1213,11 @@ func renderValueAt(w io.Writer, value any, label, indent string) error {
 			}
 		}
 		for _, key := range sortedKeys(v) {
-			if err := renderValueAt(w, v[key], fieldLabel(key), childIndent(indent, label)); err != nil {
+			childLabel := fieldLabel(key)
+			if label == fieldLabel("plugins") && strings.Contains(key, "/") {
+				childLabel = formatCell(key)
+			}
+			if err := renderValueAt(w, v[key], childLabel, childIndent(indent, label)); err != nil {
 				return err
 			}
 		}

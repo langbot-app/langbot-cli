@@ -25,10 +25,33 @@ var chinese = map[string]string{
 	"Back up the external database and align both Core versions before retrying, or migrate from a SQLite source.":              "请自行备份外部数据库，把源和目标对齐到同一 Core 版本后重试；或改用 SQLite 源。",
 	"External database is not copied. Both instances share it; keep the source stopped and do not run both instances together.": "数据库未复制，源和目标共用同一个库；请保持源停用，勿同时启动两者。",
 	"Upgrade the target first: lbctl upgrade --dir %q":                                                                          "请先升级目标：lbctl upgrade --dir %q",
-	"Version must be a positive integer":                                                                                        "版本号必须为正整数",
-	"Filter by workflow; repeatable":                                                                                            "按工作流筛选，可多次指定",
-	"Choose --workflow or pipeline_ids in --file":                                                                               "请选择 --workflow 或在 --file 中指定 pipeline_ids",
-	"Target workflow UUID": "目标工作流 UUID",
+
+	"Scan a Skill in the Workspace import directory on the Core server":                        "扫描 Core 服务端当前 Workspace 导入目录中的 Skill",
+	"Import a Skill from the Workspace import directory on the Core server":                    "从 Core 服务端当前 Workspace 的导入目录导入 Skill",
+	"Optional JSON/YAML input object (- reads stdin)":                                          "可选的 JSON/YAML 输入对象（- 从标准输入读取）",
+	"JSON/YAML input with data.name and, for an existing Skill, base_revision (- reads stdin)": "JSON/YAML 输入，需提供 data.name；更新已有 Skill 时还需提供 base_revision（- 从标准输入读取）",
+
+	"Use the absolute path that Core sees inside this Workspace's import directory. For Docker deployments, use the container path. To preview a directory on this computer, use the upload example below.": "请使用当前 Workspace 导入目录内的绝对路径。Docker 部署请填写 Core 容器内的路径。要预览这台电脑上的目录，请使用下方的 upload 示例。",
+
+	"Recheck the failed environment": "重新检查这个失败的环境",
+
+	"Verify the Workspace UUID, then use context update with --expect-workspace to bind this context": "核对 Workspace UUID 后，用 context update 的 --expect-workspace 参数绑定此环境",
+
+	"%s (provide the same API Key again on stdin)":            "%s（请通过标准输入再次提供同一把 API Key）",
+	"Current API Key lacks %s permission":                     "当前 API Key 缺少 %s 权限",
+	"Current API Key lacks %s permission for readback":        "当前 API Key 缺少写后回读所需的 %s 权限",
+	"Current member session lacks %s permission":              "当前成员会话缺少 %s 权限",
+	"Current member session lacks %s permission for readback": "当前成员会话缺少写后回读所需的 %s 权限",
+
+	"Unknown subcommand": "未知子命令",
+	"Did you mean ":      "你是想运行 ",
+	"Find the installed plugin's author, name and approval status": "查看已安装插件的作者、名称和审批状态",
+
+	"Version must be a positive integer":          "版本号必须为正整数",
+	"Filter by workflow; repeatable":              "按工作流筛选，可多次指定",
+	"Choose --workflow or pipeline_ids in --file": "请选择 --workflow 或在 --file 中指定 pipeline_ids",
+	"Target workflow UUID":                        "目标工作流 UUID",
+
 	"Choose one of --agent, --pipeline or --workflow and a valid binding ID": "请选择 --agent、--pipeline 或 --workflow 之一，并提供有效的绑定 ID",
 	"Handling":                              "处理方式",
 	"Policy layer":                          "策略层级",
@@ -78,10 +101,10 @@ var chinese = map[string]string{
 	"Environment overrides take precedence over config.yaml: %s":     "以下环境变量优先于 config.yaml，文件中的相应值不会生效：%s",
 	"For Compose, set LANGBOT_BOX_ENABLED in .env, select the matching Box profile, and recreate the services with docker compose up -d.": "Compose 部署请在 .env 中设置 LANGBOT_BOX_ENABLED；启用时使用 all profile，禁用时使用 basic 配置，再用 docker compose up -d 重建服务。",
 	"Editor failed": "编辑器未正常退出",
-	"\n--dry-run performs only the declared checks without writing; passing preflight does not guarantee business validation or execution success.":                                                                                                               "\n--dry-run 只执行该操作声明的检查，不写入；预检通过不代表业务校验或实际执行成功。",
-	"  # Minimal request.yaml: {\"name\":\"my-bot\"}\n  lbctl bot update <bot-id> --file request.yaml --dry-run\n  lbctl bot update <bot-id> --file request.yaml\n  # Get adapter_config before editing to preserve needed values; *** is redacted.":              "  # request.yaml 的最小示例：{\"name\":\"my-bot\"}\n  lbctl bot update <bot-id> --file request.yaml --dry-run\n  lbctl bot update <bot-id> --file request.yaml\n  # 修改 adapter_config 前先 get，保留仍需使用的配置；*** 为脱敏值。",
-	"  # Update example: {\"uuid\":\"<pipeline-id>\",\"name\":\"my-pipeline\"}\n  # Without uuid, creates a Chat; config depends on the target Core version.\n  lbctl pipeline apply --file pipeline.yaml --dry-run\n  lbctl pipeline apply --file pipeline.yaml": "  # 更新示例：{\"uuid\":\"<pipeline-id>\",\"name\":\"my-pipeline\"}\n  # 无 uuid 时创建；config 字段以目标 Core 版本为准。\n  lbctl pipeline apply --file pipeline.yaml --dry-run\n  lbctl pipeline apply --file pipeline.yaml",
-	"  lbctl bot get <bot-id>\n  # Inspect event_bindings for the bound Agent or Chat\n  lbctl agent get <agent-id>\n  lbctl pipeline get <pipeline-id>":                                                                                                          "  lbctl bot get <bot-id>\n  # 根据 event_bindings 查看关联的 Agent 或 聊天\n  lbctl agent get <agent-id>\n  lbctl pipeline get <pipeline-id>",
+	"\n--dry-run performs only the declared checks without writing; passing preflight does not guarantee business validation or execution success.":                                                                                                                                                                                                                               "\n--dry-run 只执行该操作声明的检查，不写入；预检通过不代表业务校验或实际执行成功。",
+	"  # Minimal request.yaml: {\"name\":\"my-bot\"}\n  lbctl bot update <bot-id> --file request.yaml --dry-run\n  lbctl bot update <bot-id> --file request.yaml\n  # Get adapter_config before editing to preserve needed values; *** is redacted.":                                                                                                                              "  # request.yaml 的最小示例：{\"name\":\"my-bot\"}\n  lbctl bot update <bot-id> --file request.yaml --dry-run\n  lbctl bot update <bot-id> --file request.yaml\n  # 修改 adapter_config 前先 get，保留仍需使用的配置；*** 为脱敏值。",
+	"  # {\"uuid\":\"<pipeline-id>\",\"name\":\"my-pipeline\"} renames a Chat. Omit uuid to create one.\n  # An update replaces each supplied top-level config section in full.\n  # A partial config.ai can erase the models and prompts you omit.\n  lbctl pipeline apply --file pipeline.yaml --dry-run  # preflight checks only\n  lbctl pipeline apply --file pipeline.yaml": "  # {\"uuid\":\"<pipeline-id>\",\"name\":\"my-pipeline\"} 修改聊天名称。省略 uuid 会新建聊天。\n  # 更新时，请求中的每个 config 一级配置段都会被整体替换。\n  # 只提交部分 config.ai 可能清除同段中未列出的模型和提示词。\n  lbctl pipeline apply --file pipeline.yaml --dry-run  # 仅检查前置条件\n  lbctl pipeline apply --file pipeline.yaml",
+	"  lbctl bot get <bot-id>\n  # Inspect event_bindings for the bound Agent or Chat\n  lbctl agent get <agent-id>\n  lbctl pipeline get <pipeline-id>":                                                                                                                                                                                                                          "  lbctl bot get <bot-id>\n  # 根据 event_bindings 查看关联的 Agent 或 聊天\n  lbctl agent get <agent-id>\n  lbctl pipeline get <pipeline-id>",
 	"  Task %s":           "  任务 %s",
 	" --help for usage":   " --help 查看用法",
 	" · managed by lbctl": " · lbctl 管理",
@@ -157,7 +180,13 @@ var chinese = map[string]string{
 	"Docker daemon is available":                                           "Docker daemon 可用",
 	"Docker daemon permission check failed":                                "Docker daemon 权限检查失败",
 	"Docker image registry":                                                "Docker 镜像仓库",
-	"E2B API Key environment variable is unset or empty":                   "E2B API Key 环境变量未设置或为空",
+
+	"Install the Docker CLI or add it to PATH, then verify its version":               "安装 Docker CLI 或将它加入 PATH，再检查版本",
+	"Restore this user's access to the local Docker daemon, then verify it":           "恢复当前用户访问本机 Docker daemon 的权限，再验证连接",
+	"Check which Docker endpoint is selected and whether its local daemon is running": "查看当前 Docker 端点，并确认本机 Docker daemon 已运行",
+	"Read logs for this deployment":                                                   "查看此部署的日志",
+
+	"E2B API Key environment variable is unset or empty":                                                 "E2B API Key 环境变量未设置或为空",
 	"E2B execution or cleanup was not confirmed; inspect template_validation, reason and cleanup_reason": "E2B 执行或清理未确认成功，请查看 template_validation、reason 和 cleanup_reason",
 	"E2B connection": "E2B 连接",
 	"Use lbctl sandbox config check for platform sandboxes. An explicit workspace test requires a key. Omit the file to test the current configuration.":                      "平台沙箱请用 lbctl sandbox config check。显式测试 workspace 时需提供密钥。省略文件可测试当前配置。",

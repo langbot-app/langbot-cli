@@ -318,7 +318,7 @@ lbctl pipeline copy <uuid>
 lbctl pipeline delete <uuid> --yes
 ```
 
-`pipeline apply` updates when the request body contains `uuid`, and creates otherwise.
+`pipeline apply` uses `uuid` to update an existing Chat. Omit `uuid` to create one. On update, supply the full contents of each top-level `config` section you change. For example, sending only the knowledge bases inside `config.ai` can erase the models and prompts in that section. `--dry-run` checks prerequisites only.
 
 ### Knowledge Base
 
@@ -642,7 +642,7 @@ lbctl pipeline run PIPELINE_UUID --message 'Answer this question using the knowl
 
 Test runs use a saved, Workspace-bound context and require `runtime.operate` and `resource.view`. They call the configured models and tools. Each run creates a fresh session. Results include the reply, session ID, query ID, and available message IDs; failures return a nonzero exit code.
 
-Core waits up to 60 seconds; CLI `--timeout` controls the HTTP request wait. A timeout means **execution status is unknown**. Inspect runtime records using returned message/session identifiers on the LangBot WebUI monitoring page (`/home/monitoring`). After a client timeout, you can also search recent records by Chat and time.
+Core waits up to 60 seconds. The CLI allows two minutes for the run response by default. Set `--timeout`, `LANGBOT_TIMEOUT`, or the saved context timeout to change that wait. A failed run with a recorded message ID can be inspected with `lbctl monitoring message MESSAGE_ID`. When Core returns a session ID after a timeout, use `lbctl monitoring messages --pipeline PIPELINE_UUID --session SESSION_ID`. An empty result leaves the execution status unknown. If the connection ends before a receipt arrives, search by Chat and time in monitoring before considering another run.
 
 Core declares the `pipeline.run` capability; use `--dry-run` to check prerequisites.
 

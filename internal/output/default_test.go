@@ -129,6 +129,7 @@ func TestHumanActionNeverConfusesPreflightOrSubmissionWithCompletion(t *testing.
 		{map[string]any{"dry_run": true}, false, "操作未完整确认", "预检通过"},
 		{map[string]any{"submitted": true, "task_id": "42"}, true, "请求已提交", "操作已完成"},
 		{map[string]any{"submitted": true, "step": "completed", "task_id": "42"}, true, "任务已完成", "请查看任务状态确认"},
+		{map[string]any{"submitted": true, "step": "completed", "business_validation": "not_run"}, true, "任务已完成", "未执行"},
 		{map[string]any{"dry_run": true, "business_validation": "server_preview"}, true, "服务端预览已完成", "未确认服务端业务校验"},
 		{map[string]any{"verified": false, "verification": map[string]any{"observable_fields_match": true, "unverified_fields": []string{"token"}}}, true, "隐藏字段未验证", "回读验证通过"},
 	} {

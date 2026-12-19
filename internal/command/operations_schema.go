@@ -47,6 +47,9 @@ func init() {
 		meta := readMeta(operationIDs(spec.id)...)
 		details := friendlyOperationDetails[spec.id]
 		meta.Operations = append(meta.Operations, preconditionID("operation.invoke"))
+		if spec.id == "skill.directory.import" {
+			meta.RequiredFlags = requiredFlagSet("file")
+		}
 		meta.InputConflicts = []schemaConflict{{Operands: []schemaOperand{{Flag: "file", Equals: "-"}, {Flag: "api-key-stdin", Equals: true}}, Reason: i18n.T("stdin can only have one reader")}}
 		var outputFlag, conflict string
 		switch spec.id {

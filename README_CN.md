@@ -291,7 +291,7 @@ lbctl pipeline copy <uuid>
 lbctl pipeline delete <uuid> --yes
 ```
 
-`pipeline apply` 的请求体包含 `uuid` 时更新，否则创建。
+`pipeline apply` 通过 `uuid` 更新已有聊天，省略 `uuid` 会新建聊天。更新时，需要提交所改动的每个 `config` 一级配置段的完整内容。例如，只提交 `config.ai` 中的知识库列表，可能会清除同段中的模型和提示词。`--dry-run` 仅检查前置条件。
 
 ### Knowledge Base
 
@@ -615,7 +615,7 @@ lbctl pipeline run PIPELINE_UUID --message '请根据知识库回答这个问题
 
 试运行要求已保存且绑定 Workspace 的 context，以及 `runtime.operate` 和 `resource.view` 权限；会实际调用模型和配置的工具。每次新建会话，不复用之前的历史。返回回复、会话 ID、查询 ID 和可用的消息 ID；执行失败返回非零退出码。
 
-Core 最多等待 60 秒，CLI 的 `--timeout` 控制单次 HTTP 请求等待时间。超时表示**执行状态未知**；后续可在 LangBot Web 管理界面的监控页（`/home/monitoring`）用返回的消息或会话标识查询运行记录。客户端超时时，也可按 聊天 和时间查近期记录。
+Core 最多等待 60 秒，CLI 默认给试跑请求留出两分钟接收回执。可通过 `--timeout`、`LANGBOT_TIMEOUT` 或当前 context 的超时设置调整等待时间。试跑失败时，可用 `lbctl monitoring message MESSAGE_ID` 查看回执中的消息。若 Core 等待超时并返回了会话 ID，可用 `lbctl monitoring messages --pipeline PIPELINE_UUID --session SESSION_ID` 查询。结果为空时，执行状态仍然未知。若连接在收到回执前中断，可先按聊天和时间查找监控记录，再决定是否重新试跑。
 
 服务端需要声明 `pipeline.run` capability；可用 `--dry-run` 检查前置条件。
 

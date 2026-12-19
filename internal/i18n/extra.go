@@ -191,6 +191,9 @@ func init() {
 		"Back up data": "备份数据", "Download update": "下载更新", "Replace executable": "替换可执行文件", "Write deployment assets": "写入部署资产",
 		"Windows reports the startup entry as inactive while the instance is stopped; start the instance to restore it.": "Windows 在实例停止期间将启动项显示为未激活；启动实例后会恢复。",
 
+		"Inspect the recorded message for this failed Chat run":                                      "查看此次聊天试跑失败的消息详情",
+		"Look up messages in this Chat session. An empty result leaves the execution status unknown": "查询此次聊天试跑的会话消息。结果为空时，执行状态仍然未知",
+
 		"Trace a Bot session using recorded identities":                            "按记录标识溯源 Bot 会话",
 		"monitoring trace requires --bot and --session":                            "会话溯源需要 --bot 和 --session",
 		"since must be a positive duration":                                        "since 必须是大于零的时长",
@@ -282,6 +285,9 @@ func init() {
 		"Stopped waiting for plugin initialization":                                                            "已停止等待插件初始化",
 		"Inspect the installed plugin":                                                                         "查看已安装插件",
 		"Review plugin permissions":                                                                            "审阅插件权限",
+		"Show this plugin's webhook URLs":                                                                      "查看此插件的 Webhook 地址",
+		"Component kinds":                                                                                      "组件类型",
+		"Full webhook URL":                                                                                     "Webhook 完整地址",
 		"Review permissions in this Workspace's WebUI, or use lbctl plugin permissions confirm. Run this command again to check the resulting state.": "可在此 Workspace 的 WebUI 中审阅权限，也可使用 lbctl plugin permissions confirm。随后再次运行此命令核对状态。",
 
 		"Watch Bot execution states and recorded deliveries":                                              "值守 Bot 执行状态及已记录投递",

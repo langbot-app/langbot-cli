@@ -2,6 +2,8 @@ package command
 
 import (
 	"errors"
+	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +21,18 @@ func helpHint(cmd *cobra.Command) string {
 		path = cmd.CommandPath()
 	}
 	return i18n.T("Run ") + path + i18n.T(" --help for usage")
+}
+
+func unknownSubcommand(cmd *cobra.Command) error {
+	message := i18n.T("Unknown subcommand")
+	// Only echo known command names. Other arguments can contain credentials.
+	if name := cmd.Flags().Arg(0); len(name) <= 64 {
+		cmd.SuggestionsMinimumDistance = 1
+		if suggestions := cmd.SuggestionsFor(name); len(suggestions) == 1 {
+			return result.New("input", message+i18n.Punct("；")+i18n.T("Did you mean ")+cmd.CommandPath()+" "+suggestions[0]+"? "+helpHint(cmd))
+		}
+	}
+	return result.New("input", message+i18n.Punct("；")+helpHint(cmd))
 }
 
 func humanHelpRequest(root, selected *cobra.Command, parseErr error) bool {
@@ -68,6 +82,30 @@ func commandFlagError(cmd *cobra.Command, cause error) error {
 		}
 	})
 	return result.New("input", message+i18n.Punct("；")+helpHint(cmd))
+}
+
+// Normal flag parsing stops at the first error. Read the requested format
+// without applying any flags or treating another flag's value as an option.
+func outputOnFlagError(cmd *cobra.Command, args []string) string {
+	probe := pflag.NewFlagSet("", pflag.ContinueOnError)
+	probe.SetOutput(io.Discard)
+	probe.AddFlagSet(cmd.Flags())
+	probe.ParseErrorsAllowlist.UnknownFlags = true
+	// pflag rejects malformed long option names even when skipping unknown flags.
+	args = slices.Clone(args)
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "---") || strings.HasPrefix(arg, "--=") {
+			args[i] = "-"
+		}
+	}
+	var format string
+	_ = probe.ParseAll(args, func(flag *pflag.Flag, value string) error {
+		if flag.Name == "output" {
+			format = value
+		}
+		return nil
+	})
+	return format
 }
 
 func configureHumanHelp(root *cobra.Command) {
@@ -191,6 +229,15 @@ func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFl
 	var visit func(*cobra.Command)
 	visit = func(cmd *cobra.Command) {
 		name := commandPath(cmd)
+		if name == "skill.directory.scan" || name == "skill.directory.import" {
+			cmd.Short = i18n.T("Scan a Skill in the Workspace import directory on the Core server")
+			cmd.Flags().Lookup("file").Usage = i18n.T("Optional JSON/YAML input object (- reads stdin)")
+			if name == "skill.directory.import" {
+				cmd.Short = i18n.T("Import a Skill from the Workspace import directory on the Core server")
+				cmd.Flags().Lookup("file").Usage = i18n.T("JSON/YAML input with data.name and, for an existing Skill, base_revision (- reads stdin)")
+			}
+			cmd.Long = cmd.Short + "\n" + i18n.T("Use the absolute path that Core sees inside this Workspace's import directory. For Docker deployments, use the container path. To preview a directory on this computer, use the upload example below.")
+		}
 		if schemaMetaByName[name].SupportsDryRun {
 			if cmd.Long == "" {
 				cmd.Long = cmd.Short
@@ -299,6 +346,9 @@ func flagEnum(command, flag string) []string {
 }
 
 var commandExamples = map[string]string{
+	"skill.directory.scan":   "  lbctl skill directory scan <server-skill-dir>\n  lbctl skill install upload --dir ./my-skill --dry-run",
+	"skill.directory.import": "  # input.json: {\"data\":{\"name\":\"my-skill\"}}\n  lbctl skill directory import <server-skill-dir> --file input.json --yes\n  lbctl skill install upload --dir ./my-skill --dry-run",
+
 	"agent.debug":    "  lbctl agent debug <agent-uuid> --message 'Hello' --yes\n  lbctl agent debug <agent-uuid> --file debug.json --yes\n  lbctl agent debug <agent-uuid> --message 'Summarize the attachments' --attach ./report.pdf --attach ./image.png --yes\n  lbctl agent debug <agent-uuid> --file debug.json --attach ./report.pdf --yes",
 	"context.list":   "  lbctl context list\n  lbctl context list --discover\n  lbctl --config ./config.yaml context list",
 	"context.show":   "  lbctl context show\n  lbctl context show production",
@@ -308,7 +358,7 @@ var commandExamples = map[string]string{
 	"bot.list":       "  lbctl bot list\n  lbctl bot list --filter LangBot\n  lbctl bot list -o json",
 	"bot.get":        i18n.Source("  lbctl bot get <bot-id>\n  # Inspect event_bindings for the bound Agent or Chat\n  lbctl agent get <agent-id>\n  lbctl pipeline get <pipeline-id>"),
 	"bot.update":     i18n.Source("  # Minimal request.yaml: {\"name\":\"my-bot\"}\n  lbctl bot update <bot-id> --file request.yaml --dry-run\n  lbctl bot update <bot-id> --file request.yaml\n  # Get adapter_config before editing to preserve needed values; *** is redacted."),
-	"pipeline.apply": i18n.Source("  # Update example: {\"uuid\":\"<pipeline-id>\",\"name\":\"my-pipeline\"}\n  # Without uuid, creates a Chat; config depends on the target Core version.\n  lbctl pipeline apply --file pipeline.yaml --dry-run\n  lbctl pipeline apply --file pipeline.yaml"),
+	"pipeline.apply": i18n.Source("  # {\"uuid\":\"<pipeline-id>\",\"name\":\"my-pipeline\"} renames a Chat. Omit uuid to create one.\n  # An update replaces each supplied top-level config section in full.\n  # A partial config.ai can erase the models and prompts you omit.\n  lbctl pipeline apply --file pipeline.yaml --dry-run  # preflight checks only\n  lbctl pipeline apply --file pipeline.yaml"),
 	"model.list":     "  lbctl model list --filter deepseek\n  lbctl model list --type llm --provider <provider-id>\n  lbctl model list -o json",
 	"model.test":     "  lbctl model test <uuid> --type llm\n  lbctl model test --type embedding --file draft.yaml --dry-run\n  lbctl model test --type embedding --file draft.yaml",
 	"task.get":       "  lbctl task get 42\n  lbctl task get 42 --wait --wait-timeout 5m",

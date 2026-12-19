@@ -14,21 +14,221 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/langbot-app/langbot-cli/internal/app"
 	"go.yaml.in/yaml/v3"
 )
 
 type operationTransport func(*http.Request) (*http.Response, error)
+
+func TestPluginGetSuggestsOnlyApplicableReadAction(t *testing.T) {
+	deps := normalizeDependencies(Dependencies{LookupEnv: func(string) (string, bool) { return "", false }})
+	for _, tc := range []struct {
+		name, author     string
+		kinds            []string
+		enabled, pending bool
+		action           []string
+	}{
+		{"webhook", "CaseSensitive", []string{"Webhook", "Tool"}, true, false, []string{"plugin", "webhooks"}},
+		{"pending", "CaseSensitive", []string{"Webhook"}, true, true, []string{"plugin", "permissions", "get"}},
+		{"disabled", "CaseSensitive", []string{"Webhook"}, false, false, nil},
+		{"parser", "CaseSensitive", []string{"Parser"}, true, false, nil},
+		{"legacy", "CaseSensitive", nil, true, false, nil},
+		{"unknown identity", "", []string{"Webhook"}, true, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin := map[string]any{"name": "Receiver", "author": tc.author, "enabled": tc.enabled, "component_kinds": tc.kinds, "pending_confirmation": tc.pending}
+			value := enrichResult(deps, &globalFlags{commandPath: "plugin.get", context: "qa", apiKeyStdin: true}, app.Result{Data: map[string]any{"plugin": plugin}}, nil)
+			steps, _ := value.Meta["next_steps"].([]map[string]any)
+			if tc.action == nil {
+				if len(steps) != 0 {
+					t.Fatal(steps)
+				}
+				return
+			}
+			want := append([]string{"lbctl", "--context", "qa", "--api-key-stdin"}, tc.action...)
+			want = append(want, tc.author, "Receiver")
+			if len(steps) != 1 || !reflect.DeepEqual(steps[0]["argv"], want) {
+				t.Fatal(steps)
+			}
+		})
+	}
+}
 
 func artifactMetadataResponse(w http.ResponseWriter, identifier, digest string, size int) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
 		"id": identifier, "name": "../../same-name.bin", "size": size, "digest": digest,
 	}})
+}
+
+func TestPipelineRunMonitoringReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, id, pipeline, capability string
+		member                                 bool
+		code                                   int
+		action                                 []string
+	}{
+		{"failed", "failed", "-record", "p", "monitoring.message_details", false, 10, []string{"monitoring", "message", "--", "-record"}},
+		{"member failure", "failed", "record", "p", "monitoring.message.detail", true, 10, []string{"monitoring", "message", "--", "record"}},
+		{"Core timeout", "unknown", "person_websocket_p:fixture", "p", "monitoring.messages", false, 7, []string{"monitoring", "messages", "--pipeline", "p", "--session", "person_websocket_p:fixture"}},
+		{"no capability", "failed", "record", "p", "", false, 10, nil},
+		{"invalid message", "failed", "invalid/id", "p", "monitoring.message_details", false, 10, nil},
+		{"different target", "unknown", "session", "other", "monitoring.messages", false, 7, nil},
+		{"lost response", "", "", "", "monitoring.messages", false, 7, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := memberConfig(t, "https://core.example", "fixture-member")
+			auth := "--api-key-stdin"
+			if tc.member {
+				auth = "--as-member"
+			}
+			var out bytes.Buffer
+			posted := 0
+			deps := Dependencies{In: strings.NewReader("fixture-key\n"), Out: &out, Err: &out, Version: "test", LookupEnv: func(string) (string, bool) { return "", false },
+				Transport: operationTransport(func(r *http.Request) (*http.Response, error) {
+					var body string
+					switch r.URL.Path {
+					case "/api/v1/system/context":
+						body = `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"fixture","permissions":["resource.view","runtime.operate"]}}`
+					case "/api/v1/workspaces/current":
+						body = `{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":["resource.view","runtime.operate"]}}`
+					case "/api/v1/system/capabilities":
+						ops := map[string]any{"pipeline.get": map[string]bool{"supported": true}, "pipeline.run": map[string]bool{"supported": true}}
+						if tc.capability != "" {
+							ops[tc.capability] = map[string]bool{"supported": true}
+						}
+						encoded, _ := json.Marshal(ops)
+						body = fmt.Sprintf(`{"code":0,"data":{"schema_version":1,"operations":%s}}`, encoded)
+					case "/api/v1/operations":
+						body = fmt.Sprintf(`{"operations":[{"id":"pipeline.get"},{"id":"pipeline.run"},{"id":%q}]}`, tc.capability)
+					case "/api/v1/pipelines/p/run":
+						posted++
+						if tc.status == "" {
+							return nil, io.ErrUnexpectedEOF
+						}
+						field := "message_id"
+						if tc.status == "unknown" {
+							field = "session_id"
+						}
+						body = fmt.Sprintf(`{"code":0,"data":{"status":%q,"pipeline_uuid":%q,%q:%q}}`, tc.status, tc.pipeline, field, tc.id)
+					default:
+						t.Fatalf("unexpected request: %s", r.URL.Path)
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				}),
+			}
+			code := executeChinese(t.Context(), []string{"--config", path, "--context", "test", auth, "-o", "json", "pipeline", "run", "p", "--message", "fixture"}, deps)
+			var receipt struct {
+				Meta struct {
+					NextSteps []struct{ Argv []string } `json:"next_steps"`
+				}
+			}
+			if err := json.Unmarshal(out.Bytes(), &receipt); err != nil || code != tc.code || posted != 1 {
+				t.Fatalf("code=%d run requests=%d: %s", code, posted, out.String())
+			}
+			if tc.action == nil {
+				for _, step := range receipt.Meta.NextSteps {
+					if slices.Contains(step.Argv, "monitoring") {
+						t.Fatalf("fabricated locator %v", step.Argv)
+					}
+				}
+				return
+			}
+			want := append([]string{"lbctl", "--config", path, "--context", "test", auth}, tc.action...)
+			if len(receipt.Meta.NextSteps) != 1 || !reflect.DeepEqual(receipt.Meta.NextSteps[0].Argv, want) {
+				t.Fatalf("incorrect readback: %s", out.String())
+			}
+		})
+	}
+}
+
+func TestPipelineRunRequestDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, flag, env, saved string
+		preflight, run         time.Duration
+		parent, dry            bool
+	}{
+		{name: "built-in", preflight: 30 * time.Second, run: 2 * time.Minute},
+		{name: "explicit default value", flag: "30s", preflight: 30 * time.Second, run: 30 * time.Second},
+		{name: "environment default value", env: "30s", preflight: 30 * time.Second, run: 30 * time.Second},
+		{name: "saved default value", saved: "30s", preflight: 30 * time.Second, run: 30 * time.Second},
+		{name: "flag before environment and context", flag: "11s", env: "20s", saved: "40s", preflight: 11 * time.Second, run: 11 * time.Second},
+		{name: "environment before context", env: "20s", saved: "40s", preflight: 20 * time.Second, run: 20 * time.Second},
+		{name: "shorter parent", preflight: 30 * time.Second, run: 2 * time.Minute, parent: true},
+		{name: "preview", preflight: 30 * time.Second, dry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			fixture := fmt.Sprintf(`version: 1
+contexts:
+  test:
+    endpoint: https://core.example
+    expected_workspace_uuid: workspace
+    credential: {type: env, name: TEST_KEY}
+    timeout: %q
+`, tc.saved)
+			if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			var parentDeadline time.Time
+			if tc.parent {
+				parentDeadline = time.Now().Add(5 * time.Second)
+				bounded, cancel := context.WithDeadline(ctx, parentDeadline)
+				defer cancel()
+				ctx = bounded
+			}
+			var out bytes.Buffer
+			reads, writes := 0, 0
+			start := time.Now()
+			deps := Dependencies{Out: &out, Err: &out, Version: "test", LookupEnv: func(name string) (string, bool) {
+				if name == "LANGBOT_TIMEOUT" {
+					return tc.env, tc.env != ""
+				}
+				return "fixture-key", name == "TEST_KEY"
+			}, Transport: operationTransport(func(r *http.Request) (*http.Response, error) {
+				want := tc.preflight
+				body := ""
+				switch r.URL.Path {
+				case "/api/v1/system/context":
+					reads++
+					body = `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"fixture","permissions":["resource.view","runtime.operate"]}}`
+				case "/api/v1/system/capabilities":
+					reads++
+					body = `{"code":0,"data":{"schema_version":1,"operations":{"pipeline.run":{"supported":true},"pipeline.get":{"supported":true}}}}`
+				case "/api/v1/pipelines/p/run":
+					writes++
+					want = tc.run
+					body = `{"code":0,"data":{"status":"completed"}}`
+				default:
+					t.Fatalf("unexpected request: %s", r.URL.Path)
+				}
+				deadline, ok := r.Context().Deadline()
+				if !ok || tc.parent && !deadline.Equal(parentDeadline) || !tc.parent && (deadline.Before(start.Add(want)) || deadline.After(time.Now().Add(want))) {
+					t.Fatalf("%s deadline %v, expected wait %v", r.URL.Path, deadline, want)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			args := []string{"--config", path, "--context", "test", "-o", "json", "pipeline", "run", "p", "--message", "fixture"}
+			if tc.flag != "" {
+				args = append(args, "--timeout", tc.flag)
+			}
+			if tc.dry {
+				args = append(args, "--dry-run")
+			}
+			code := executeChinese(ctx, args, deps)
+			if code != 0 || reads != 2 || tc.dry && writes != 0 || !tc.dry && writes != 1 {
+				t.Fatalf("code=%d reads=%d writes=%d: %s", code, reads, writes, out.String())
+			}
+		})
+	}
 }
 
 func TestArtifactCollectBinaryDuplicatesAndExistingFiles(t *testing.T) {

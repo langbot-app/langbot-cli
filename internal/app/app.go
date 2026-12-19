@@ -46,8 +46,16 @@ type Dependencies struct {
 }
 
 type Result struct {
-	Data any
-	Meta map[string]any
+	Data     any
+	Meta     map[string]any
+	NextRead *ReadSuggestion
+}
+
+// ReadSuggestion is a follow-up for the same remote identity. The command
+// layer adds the selected connection flags before presenting it to the user.
+type ReadSuggestion struct {
+	Description string
+	Args        []string
 }
 
 // WaitOptions 控制异步任务的本地轮询，不会向服务端发送取消请求。
@@ -500,7 +508,7 @@ func (s *Service) APIRequest(ctx context.Context, method, path string, body map[
 		return Result{Meta: meta}, err
 	}
 	if operation.Permission != "" && !hasPermission(identity, operation.Permission) {
-		return Result{Meta: meta}, result.New("permission", i18n.T("Current API Key lacks ")+operation.Permission+i18n.T(" permission"))
+		return Result{Meta: meta}, missingPermission(conn, operation.Permission, false)
 	}
 	capabilities, err := s.capabilities(ctx, conn)
 	if err != nil {
@@ -2412,9 +2420,30 @@ func (s *Service) PipelineCopy(ctx context.Context, uuid string, dryRun bool, op
 			expected[field] = value
 		}
 	}
+	if prefs, ok := expected["extensions_preferences"].(map[string]any); ok {
+		copied, _ := pipeline["extensions_preferences"].(map[string]any)
+		expected["extensions_preferences"] = expectedCopiedPreferences(prefs, copied)
+	}
 	finished, verifyErr := verifyResourceWrite(preflight, data, expected, pipeline)
 	data["verification"].(map[string]any)["scope"] = "copied_fields"
 	return finished, verifyErr
+}
+
+// Core can materialize missing extension preferences when copying a pipeline.
+// Only accept known defaults returned by this Core. Explicit settings stay exact.
+func expectedCopiedPreferences(source, copied map[string]any) map[string]any {
+	expected := maps.Clone(source)
+	for key, value := range map[string]any{
+		"enable_all_plugins": true, "enable_all_mcp_servers": true, "enable_all_skills": true,
+		"mcp_resource_agent_read_enabled": true, "allow_reminders": true,
+		"plugins": []any{}, "mcp_servers": []any{}, "skills": []any{}, "mcp_resources": []any{},
+		"workspace_operations": []any{}, "allowed_platform_tools": []any{},
+	} {
+		if _, explicit := source[key]; !explicit && reflect.DeepEqual(copied[key], value) {
+			expected[key] = value
+		}
+	}
+	return expected
 }
 
 func (s *Service) PipelineDelete(ctx context.Context, uuid string, confirmed, dryRun bool, options CheckOptions) (Result, error) {
@@ -2563,7 +2592,7 @@ func (s *Service) resourceConnection(ctx context.Context, options CheckOptions) 
 		return conn, identity, err
 	}
 	if !hasPermission(identity, "resource.view") {
-		return conn, identity, result.New("permission", i18n.T("Current API Key lacks resource.view permission"))
+		return conn, identity, missingPermission(conn, "resource.view", false)
 	}
 	return conn, identity, nil
 }
@@ -2576,7 +2605,7 @@ func (s *Service) readPreflight(ctx context.Context, operation, permission strin
 		return preflight, err
 	}
 	if permission != "" && !hasPermission(identity, permission) {
-		return preflight, result.New("permission", i18n.T("Current API Key lacks ")+permission+i18n.T(" permission"))
+		return preflight, missingPermission(conn, permission, false)
 	}
 	capabilities, err := s.capabilities(ctx, conn)
 	if err != nil {
@@ -2663,12 +2692,8 @@ func (s *Service) boundWriteAccess(ctx context.Context, permission, readPermissi
 	if err != nil {
 		return WritePreflight{}, err
 	}
-	saved, ok := file.Contexts[contextName]
-	if !ok {
+	if _, ok := file.Contexts[contextName]; !ok {
 		return WritePreflight{}, result.New("precondition", i18n.T("Writes require a saved context"))
-	}
-	if strings.TrimSpace(saved.ExpectedWorkspaceUUID) == "" {
-		return WritePreflight{}, result.New("precondition", i18n.T("Writes require a Workspace-bound context"))
 	}
 	conn, err := config.Resolve(file, configOptions, s.deps.LookupEnv)
 	if err != nil {
@@ -2676,6 +2701,9 @@ func (s *Service) boundWriteAccess(ctx context.Context, permission, readPermissi
 	}
 	if conn.Temporary {
 		return WritePreflight{Connection: conn}, result.New("precondition", i18n.T("Writes cannot use a temporary connection"))
+	}
+	if strings.TrimSpace(conn.ExpectedWorkspaceUUID) == "" {
+		return WritePreflight{Connection: conn}, workspaceUnboundError()
 	}
 	conn, err = s.withCredential(ctx, conn, configOptions)
 	if err != nil {
@@ -2689,10 +2717,10 @@ func (s *Service) boundWriteAccess(ctx context.Context, permission, readPermissi
 		return WritePreflight{Connection: conn, Identity: identity}, err
 	}
 	if permission != "" && !hasPermission(identity, permission) {
-		return WritePreflight{Connection: conn, Identity: identity}, result.New("permission", i18n.T("Current API Key lacks ")+permission+i18n.T(" permission"))
+		return WritePreflight{Connection: conn, Identity: identity}, missingPermission(conn, permission, false)
 	}
 	if readPermission != "" && !hasPermission(identity, readPermission) {
-		return WritePreflight{Connection: conn, Identity: identity}, result.New("permission", i18n.T("Current API Key lacks the readback permission: ")+readPermission+i18n.T(" permission"))
+		return WritePreflight{Connection: conn, Identity: identity}, missingPermission(conn, readPermission, true)
 	}
 	capabilities, err := s.capabilities(ctx, conn)
 	if err != nil {
@@ -2765,6 +2793,19 @@ func hasPermission(identity api.Context, required string) bool {
 		}
 	}
 	return false
+}
+
+func missingPermission(conn config.Connection, permission string, readback bool) error {
+	message := "Current API Key lacks %s permission"
+	switch {
+	case conn.UserToken != "" && readback:
+		message = "Current member session lacks %s permission for readback"
+	case conn.UserToken != "":
+		message = "Current member session lacks %s permission"
+	case readback:
+		message = "Current API Key lacks %s permission for readback"
+	}
+	return result.New("permission", fmt.Sprintf(i18n.T(message), permission))
 }
 
 func resourceMeta(conn config.Connection, identity api.Context) map[string]any {
@@ -3069,6 +3110,12 @@ func identityView(identity api.Context) map[string]any {
 		"api_key_id":     identity.APIKeyID,
 		"permissions":    identity.Permissions,
 	}
+}
+
+func workspaceUnboundError() error {
+	err := result.New("precondition", i18n.T("Writes require a Workspace-bound context"))
+	err.Reason = "workspace_unbound"
+	return err
 }
 
 func workspaceBindingError(conn config.Connection, identity api.Context) error {

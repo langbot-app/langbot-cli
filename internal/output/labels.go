@@ -65,6 +65,7 @@ var humanFieldLabels = map[string]string{
 	"bases": i18n.Source("Knowledge bases"), "files": i18n.Source("Files"), "servers": i18n.Source("MCP Servers"), "plugins": i18n.Source("Plugins"),
 	"skills": i18n.Source("Skills"), "tasks": i18n.Source("Tasks"), "operations": i18n.Source("Capabilities"), "checks": i18n.Source("Check result"),
 	"adapter": i18n.Source("Adapter"), "use_pipeline_uuid": "Chat ID", "is_default": i18n.Source("Default"),
+	"component_kinds": i18n.Source("Component kinds"), "webhook_full_url": i18n.Source("Full webhook URL"),
 	"reachable": i18n.Source("Connection reachable"), "diagnostic_ok": i18n.Source("Check passed"), "identity": i18n.Source("Identity"), "capabilities": i18n.Source("Capability manifest"),
 	"reason": i18n.Source("Description"), "error": i18n.Source("Error "), "type": i18n.Source("Type"), "service": i18n.Source("Service"),
 	"created_at": i18n.Source("Created at"), "updated_at": i18n.Source("Updated at"), "version": i18n.Source("Version"), "author": i18n.Source("Author"),

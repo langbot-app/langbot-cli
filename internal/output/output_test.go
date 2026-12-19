@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -402,6 +403,42 @@ func TestRenderPipelineListYAML(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "pipeline-secret") {
 		t.Fatalf("resource YAML exposed sensitive configuration: %s", out.String())
+	}
+}
+
+func TestPluginRegistrationLabelsPreserveIdentifiers(t *testing.T) {
+	var out bytes.Buffer
+	id := "demo_team/Support_v2"
+	value := map[string]any{"ok": true, "data": map[string]any{
+		"plugins": map[string]any{id: map[string]any{"commands": []string{"lookup"}}},
+	}}
+	if err := RenderCommand(&out, value, FormatDefault, "op.call"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{id, fieldLabel("plugins"), fieldLabel("commands")} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q from plugin registrations: %s", want, out.String())
+		}
+	}
+}
+
+func TestTaskCreationTimeIsReadableInHumanOutput(t *testing.T) {
+	task := map[string]any{"id": 7, "created_at": 1796202720.784172}
+	for command, data := range map[string]any{
+		"task.list": map[string]any{"tasks": []any{task}},
+		"task.get":  map[string]any{"task": task},
+	} {
+		value := map[string]any{"ok": true, "data": data}
+		var human, machine bytes.Buffer
+		if err := RenderCommand(&human, value, FormatDefault, command); err != nil {
+			t.Fatal(err)
+		}
+		if err := RenderCommand(&machine, value, FormatJSON, command); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(human.String(), time.Unix(1796202720, 0).Format(time.RFC3339)) || !strings.Contains(machine.String(), "1796202720.784172") {
+			t.Fatalf("%s creation time = %s / %s", command, &human, &machine)
+		}
 	}
 }
 

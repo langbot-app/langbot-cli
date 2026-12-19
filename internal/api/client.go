@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -697,7 +698,40 @@ func (c Client) getPlugin(ctx context.Context, target Target, author, name strin
 	if projected["author"] != author || projected["name"] != name {
 		return nil, protocolError(i18n.T("Server Plugin identity does not match the request"), resp.StatusCode, responseRequestID(resp.Header, resp.Body, target.secret()))
 	}
+	if components, ok := plugin["components"].([]any); ok {
+		if kinds := pluginComponentKinds(components); len(kinds) > 0 {
+			projected["component_kinds"] = kinds
+		}
+	}
 	return projected, nil
+}
+
+var webhookComponentName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+func pluginComponentKinds(components []any) []string {
+	seen := map[string]bool{}
+	for _, value := range components {
+		component, _ := value.(map[string]any)
+		envelope, _ := component["manifest"].(map[string]any)
+		manifest, _ := envelope["manifest"].(map[string]any)
+		kind, _ := manifest["kind"].(string)
+		switch kind {
+		case "Webhook":
+			metadata, _ := manifest["metadata"].(map[string]any)
+			name, _ := metadata["name"].(string)
+			if webhookComponentName.MatchString(name) {
+				seen[kind] = true
+			}
+		case "Command", "EventListener", "KnowledgeEngine", "Page", "Parser", "Runner", "Tool":
+			seen[kind] = true
+		}
+	}
+	kinds := make([]string, 0, len(seen))
+	for kind := range seen {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	return kinds
 }
 
 func (c Client) Plugins(ctx context.Context, target Target) ([]map[string]any, error) {

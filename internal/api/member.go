@@ -61,20 +61,21 @@ func (c Client) MemberCapabilities(ctx context.Context, target Target) (Capabili
 		return Capabilities{}, result.New("incompatible", i18n.T("Invalid member operation catalog response"))
 	}
 	capabilities := Capabilities{SchemaVersion: 1, Operations: map[string]bool{"operation.invoke": true}}
-	// These HTTP adapters call the same knowledge service as the member catalog.
-	knowledgeCapabilities := map[string]string{
-		"knowledge.base.list":     "knowledge_base.list",
-		"knowledge.base.get":      "knowledge_base.get",
-		"knowledge.base.retrieve": "knowledge_base.retrieve",
-		"knowledge.file.list":     "knowledge_base.file.list",
-		"knowledge.file.store":    "knowledge_base.file.store",
+	// Member operations and their native HTTP adapters call the same service.
+	nativeCapabilities := map[string]string{
+		"knowledge.base.list":       "knowledge_base.list",
+		"knowledge.base.get":        "knowledge_base.get",
+		"knowledge.base.retrieve":   "knowledge_base.retrieve",
+		"knowledge.file.list":       "knowledge_base.file.list",
+		"knowledge.file.store":      "knowledge_base.file.store",
+		"monitoring.message.detail": "monitoring.message_details",
 	}
 	for _, value := range operations {
 		operation, _ := value.(map[string]any)
 		identifier, _ := operation["id"].(string)
 		if identifier != "" {
 			capabilities.Operations[identifier] = true
-			if alias, exists := knowledgeCapabilities[identifier]; exists {
+			if alias, exists := nativeCapabilities[identifier]; exists {
 				capabilities.Operations[alias] = true
 			}
 		}

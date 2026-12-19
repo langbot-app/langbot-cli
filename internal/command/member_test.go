@@ -393,6 +393,113 @@ func memberConfig(t *testing.T, endpoint, token string) string {
 	return path
 }
 
+func TestPermissionGuidanceKeepsSelectedIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		permission string
+		member     bool
+		stdin      string
+	}{
+		{"explicit member", []string{"--as-member", "agent", "list"}, "resource.view", true, ""},
+		{"implicit member", []string{"workspace", "member", "list"}, "member.view", true, ""},
+		{"implicit operation ID", []string{"op", "call", "workspace.member.list"}, "member.view", true, ""},
+		{"API key without member flag", []string{"agent", "list"}, "resource.view", false, ""},
+		{"API key on stdin", []string{"--api-key-stdin", "agent", "list"}, "resource.view", false, "input-viewer"},
+		{"implicit member overrides stdin", []string{"--api-key-stdin", "op", "call", "workspace.member.list"}, "member.view", true, "unused-input"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.member {
+					if r.Header.Get("Authorization") != "Bearer viewer-token" || r.Header.Get("X-API-Key") != "" {
+						t.Error("member recovery switched credentials")
+					}
+				} else {
+					key := "automation-key"
+					if tc.stdin != "" {
+						key = tc.stdin
+					}
+					if r.Header.Get("X-API-Key") != key || r.Header.Get("Authorization") != "" {
+						t.Error("API key recovery switched credentials")
+					}
+				}
+				switch r.URL.Path {
+				case "/api/v1/workspaces/current":
+					permissions := `["resource.view","member.view"]`
+					if tc.member {
+						permissions = "[]"
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":%s}}`, permissions)
+				case "/api/v1/system/context":
+					permissions := `["resource.view","member.view"]`
+					if !tc.member && (tc.stdin == "" || r.Header.Get("X-API-Key") == tc.stdin) {
+						permissions = "[]"
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"key","permissions":%s}}`, permissions)
+				case "/api/v1/operations":
+					fmt.Fprint(w, `{"operations":[]}`)
+				case "/api/v1/operations/workspace.member.list":
+					if r.Method != http.MethodGet {
+						t.Error("unauthorized operation submitted")
+					}
+					fmt.Fprint(w, `{"id":"workspace.member.list","permission":"member.view"}`)
+				case "/api/v1/system/capabilities":
+					operationPreflight(w, r, true)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			path := memberConfig(t, server.URL, "viewer-token")
+			env := map[string]string{"TEST_KEY": "automation-key"}
+			code, output := memberCLI(t, path, tc.stdin, env, tc.args...)
+			if tc.stdin != "" && strings.Contains(output, tc.stdin) {
+				t.Fatal("recovery printed the supplied credential")
+			}
+			var response struct {
+				Error struct{ Message string }
+				Meta  struct {
+					Steps []struct {
+						Argv        []string
+						Description string
+					} `json:"next_steps"`
+				}
+			}
+			if err := json.Unmarshal([]byte(output), &response); err != nil {
+				t.Fatal(err)
+			}
+			subject := "当前 API Key"
+			if tc.member {
+				subject = "当前成员会话"
+			}
+			if code != 4 || !strings.Contains(response.Error.Message, tc.permission) || !strings.Contains(response.Error.Message, subject) || len(response.Meta.Steps) != 1 {
+				t.Fatalf("exit=%d error=%q steps=%v", code, response.Error.Message, response.Meta.Steps)
+			}
+			want := []string{"lbctl", "--config", path, "--context", "test"}
+			if tc.member {
+				want = append(want, "--as-member")
+			} else if tc.stdin != "" {
+				want = append(want, "--api-key-stdin")
+				if !strings.Contains(response.Meta.Steps[0].Description, "标准输入再次提供同一把 API Key") {
+					t.Error("recovery did not explain that stdin credentials must be supplied again")
+				}
+			}
+			want = append(want, "capabilities")
+			if got := response.Meta.Steps[0].Argv; !reflect.DeepEqual(got, want) {
+				t.Fatalf("recovery argv=%v, want %v", got, want)
+			}
+			var recovery bytes.Buffer
+			code = executeChinese(context.Background(), response.Meta.Steps[0].Argv[1:], Dependencies{
+				Out: &recovery, Err: &recovery, In: strings.NewReader(tc.stdin), Version: "test",
+				LookupEnv: func(name string) (string, bool) { value, ok := env[name]; return value, ok },
+			})
+			if code != 0 {
+				t.Fatalf("recovery exit=%d output=%s", code, recovery.String())
+			}
+		})
+	}
+}
+
 func TestMemberCredentialSelection(t *testing.T) {
 	for _, test := range []struct {
 		name, saved, env string
@@ -463,7 +570,7 @@ func TestMemberRequiredBeforeRequest(t *testing.T) {
 	path := memberConfig(t, server.URL, "")
 	for _, args := range [][]string{{"workspace", "member", "list"}, {"workspace", "invitation", "list"}, {"provider", "codex", "status", "openai"}, {"assistant", "list"}, {"pipeline", "migration", "preview"}, {"knowledge-base", "migration", "preview"}, {"op", "call", "assistant.list"}, {"agent", "list", "--as-member"}} {
 		code, output := memberCLI(t, path, "", map[string]string{"TEST_KEY": "api-secret"}, args...)
-		if code != 3 || !strings.Contains(output, "requires_member_session") {
+		if code != 3 || !strings.Contains(output, "requires_member_session") || strings.Contains(output, `"--as-member"`) {
 			t.Fatalf("%v: %d %s", args, code, output)
 		}
 	}
