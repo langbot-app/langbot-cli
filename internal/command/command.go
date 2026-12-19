@@ -1150,8 +1150,16 @@ func newMCPServerCommand(service *app.Service, deps Dependencies, flags *globalF
 	var file string
 	var dryRun, wait bool
 	var pollInterval, waitTimeout time.Duration
-	testCommand := &cobra.Command{Use: "test <server-name>", Short: i18n.T("Test MCP Server connection"), Args: cobra.ExactArgs(1),
+	testCommand := &cobra.Command{Use: "test [server-name]", Short: i18n.T("Test MCP Server connection"), Args: cobra.MaximumNArgs(1),
+		Long:    i18n.T("Test a saved MCP server by name, or use --file to test an enabled temporary copy of a draft configuration. The draft is never saved. The legacy _ --file form also tests a draft."),
+		Example: "  lbctl mcp-server test production --wait\n  lbctl mcp-server test --file server.yaml --wait",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			name := "_"
+			if len(args) != 0 {
+				name = args[0]
+			} else if file == "" {
+				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("Specify a saved MCP server name or use --file to test a draft.")))
+			}
 			body, err := loadOptionalRequestBody(cmd.Context(), file, flags.apiKeyStdin, deps.In)
 			if err != nil {
 				return emitCommand(deps, flags, app.Result{}, err)
@@ -1160,11 +1168,11 @@ func newMCPServerCommand(service *app.Service, deps Dependencies, flags *globalF
 				return emitCommand(deps, flags, app.Result{}, err)
 			}
 			return emitCall(deps, flags, func() (app.Result, error) {
-				return service.MCPServerTest(cmd.Context(), args[0], body, dryRun, wait, app.WaitOptions{Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout}, connectionOptions(flags))
+				return service.MCPServerTest(cmd.Context(), name, body, dryRun, wait, app.WaitOptions{Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout}, connectionOptions(flags))
 			})
 		},
 	}
-	testCommand.Flags().StringVar(&file, "file", "", i18n.T("JSON/YAML request body file; use - to read stdin; defaults to an empty object"))
+	testCommand.Flags().StringVar(&file, "file", "", i18n.T("Draft MCP server configuration in JSON/YAML (- reads stdin)"))
 	testCommand.Flags().BoolVar(&dryRun, "dry-run", false, i18n.T("Check prerequisites without running the test"))
 	testCommand.Flags().BoolVar(&wait, "wait", false, i18n.T("Wait for the task to reach a terminal state"))
 	testCommand.Flags().DurationVar(&pollInterval, "poll-interval", time.Second, i18n.T("Task polling interval"))
@@ -1952,7 +1960,9 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 		case "permission", "incompatible":
 			add(i18n.T("Show capabilities and permissions supported by current target"), connect, "capabilities")
 		case "precondition":
-			if flags.commandPath == "install" {
+			if flags.commandPath == "mcp-server.test" && data["business_validation"] == "target_disabled" {
+				add(i18n.T("Show MCP draft testing examples"), base, "mcp-server", "test", "--help")
+			} else if flags.commandPath == "install" {
 				label := i18n.T("Check installation prerequisites and arguments")
 				if data["step"] == "check_ports" {
 					label = i18n.T("Free conflicting ports, or change the HTTP port with --port")

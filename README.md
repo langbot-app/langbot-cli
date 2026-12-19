@@ -501,12 +501,24 @@ lbctl mcp-server get <name>
 lbctl mcp-server create --file server.yaml
 lbctl mcp-server update <name> --file server.yaml
 lbctl mcp-server test <name> --wait
+lbctl mcp-server test --file server.yaml --wait
 lbctl mcp-server resources <name>
 lbctl mcp-server resource-templates <name>
 lbctl mcp-server resource-read <name> --file request.yaml
 lbctl mcp-server logs <name>
 lbctl mcp-server delete <name> --yes
 ```
+
+Use the server name to check its saved connection. To try a new endpoint before saving it, pass a draft file with `name`, `mode` and the connection settings.
+
+```yaml
+name: staging
+mode: remote
+extra_args:
+  url: https://mcp.example.com/mcp
+```
+
+The test enables a temporary copy for the duration of the probe, even when the file contains `enable: false`. The existing `test _ --file server.yaml` form runs the same draft test.
 
 ## Writes and tasks
 

@@ -474,12 +474,24 @@ lbctl mcp-server get <name>
 lbctl mcp-server create --file server.yaml
 lbctl mcp-server update <name> --file server.yaml
 lbctl mcp-server test <name> --wait
+lbctl mcp-server test --file server.yaml --wait
 lbctl mcp-server resources <name>
 lbctl mcp-server resource-templates <name>
 lbctl mcp-server resource-read <name> --file request.yaml
 lbctl mcp-server logs <name>
 lbctl mcp-server delete <name> --yes
 ```
+
+指定服务器名称会测试已保存的连接。保存新地址前，可以先用 `--file` 测试包含 `name`、`mode` 和连接参数的草稿文件。
+
+```yaml
+name: staging
+mode: remote
+extra_args:
+  url: https://mcp.example.com/mcp
+```
+
+即使草稿写了 `enable: false`，测试也只在探测期间启用临时副本。原有的 `test _ --file server.yaml` 用法同样支持草稿测试。
 
 ## 写入与任务
 

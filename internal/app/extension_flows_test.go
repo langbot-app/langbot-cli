@@ -224,12 +224,13 @@ func TestTransientMCPDryRunDoesNotRequireSavedServer(t *testing.T) {
 			return nil, fmt.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
 		}
 	}))
-	value, err := service.MCPServerTest(context.Background(), "_", map[string]any{"name": "temporary"}, true, false, WaitOptions{}, options)
+	draft := map[string]any{"name": "temporary", "mode": "remote", "extra_args": map[string]any{"url": "https://mcp.example.com/mcp"}}
+	value, err := service.MCPServerTest(context.Background(), "_", draft, true, false, WaitOptions{}, options)
 	if err != nil {
 		t.Fatalf("MCPServerTest() error = %v", err)
 	}
 	data := value.Data.(map[string]any)
-	if data["server_write"] != false || data["business_validation"] != "not_run" {
+	if data["server_write"] != false || data["business_validation"] != "not_run" || data["test_target"] != "draft" {
 		t.Fatalf("data = %#v", data)
 	}
 }

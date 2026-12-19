@@ -886,6 +886,11 @@ func renderAction(w io.Writer, data map[string]any) error {
 	if _, err := fmt.Fprintln(w, actionSummary(data)); err != nil {
 		return err
 	}
+	if data["test_target"] == "draft" {
+		if _, err := fmt.Fprintln(w, i18n.T("This test uses an enabled temporary copy of the draft.")); err != nil {
+			return err
+		}
+	}
 	keys := []string{"operation", "action", "changed", "version", "profile", "endpoint", "dir", "image", "uuid", "model_uuid", "provider_uuid", "skill_name", "name", "author", "plugin_name", "server_name", "path", "file_id", "task_id", "model_type", "dry_run", "executed", "step", "submitted", "submission_result", "server_write", "verified", "server_cancelled", "delete_data", "business_validation"}
 	if err := renderFields(w, data, keys); err != nil {
 		return err

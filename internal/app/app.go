@@ -1981,8 +1981,35 @@ func (s *Service) MCPServerTest(ctx context.Context, name string, body map[strin
 	if dryRun && wait {
 		return Result{}, result.New("input", i18n.T("dry-run cannot wait for asynchronous tasks"))
 	}
-	preflight, err := s.WritePreflight(ctx, "mcp_server.test", options)
+	draft := name == "_"
+	if !draft && len(body) > 0 {
+		return Result{}, result.New("input", i18n.T("A named MCP test uses the saved connection. To test the file, omit the server name."))
+	}
+	if draft {
+		draftName, _ := body["name"].(string)
+		mode, _ := body["mode"].(string)
+		if strings.TrimSpace(draftName) == "" || strings.TrimSpace(mode) == "" {
+			return Result{}, result.New("input", i18n.T("To test an MCP draft, provide --file with a configuration containing name and mode."))
+		}
+		// Core treats a payload without a persisted UUID as a temporary session.
+		probe := map[string]any{"name": draftName, "mode": mode, "enable": true}
+		if extra, exists := body["extra_args"]; exists {
+			if _, ok := extra.(map[string]any); !ok {
+				return Result{}, result.New("input", i18n.T("MCP extra_args must be an object"))
+			}
+			probe["extra_args"] = extra
+		}
+		body = probe
+	}
+	readPermission := "resource.view"
+	if draft && !wait {
+		readPermission = ""
+	}
+	preflight, err := s.boundWriteAccess(ctx, "resource.manage", readPermission, options)
 	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	if err := requireCapability(preflight, "mcp_server.test"); err != nil {
 		return Result{Meta: preflight.Meta()}, err
 	}
 	if wait {
@@ -1999,7 +2026,10 @@ func (s *Service) MCPServerTest(ctx context.Context, name string, body map[strin
 		"preconditions_confirmed": true,
 		"business_validation":     "not_run",
 	}
-	if name != "_" {
+	if draft {
+		data["test_target"], data["name"] = "draft", body["name"]
+	} else {
+		data["test_target"] = "saved"
 		if err := requireCapability(preflight, "mcp_server.get"); err != nil {
 			return Result{Meta: preflight.Meta()}, err
 		}
@@ -2008,6 +2038,10 @@ func (s *Service) MCPServerTest(ctx context.Context, name string, body map[strin
 			return Result{Data: data, Meta: preflight.Meta()}, getErr
 		}
 		data["server"] = server
+		if server["enable"] == false {
+			data["business_validation"] = "target_disabled"
+			return Result{Data: data, Meta: preflight.Meta()}, result.New("precondition", i18n.T("This saved MCP server is disabled. To test a temporary copy, use mcp-server test --file with its configuration."))
+		}
 		data["business_validation"] = "target_exists"
 	}
 	if dryRun {

@@ -94,6 +94,24 @@ func TestSandboxConfigurationSchemaIsOfflineAndSeparatesCheckFromTest(t *testing
 	}
 }
 
+func TestMCPTestSchemaDescribesSavedAndDraftTargets(t *testing.T) {
+	value := executeSchemaForTest(t, "schema", "--command", "mcp-server.test")
+	var envelope schemaEnvelope
+	if err := json.Unmarshal([]byte(value.output), &envelope); err != nil || len(envelope.Data.Commands) != 1 {
+		t.Fatal("missing MCP test schema")
+	}
+	command := envelope.Data.Commands[0]
+	if command.Arguments.Min != 0 || command.Arguments.Max != 1 || !strings.Contains(command.Examples, "test --file") || !hasFlag(command.Flags, "file", "local", false) {
+		t.Fatalf("invalid MCP test inputs: %#v", command)
+	}
+	for _, operation := range command.Operations {
+		if operation.ID == "mcp_server.get" && operation.When != nil && operation.When.Argument == "server-name" && operation.When.Present && operation.When.NotEquals == "_" {
+			return
+		}
+	}
+	t.Fatal("saved configuration lookup must require a named target")
+}
+
 func TestListFilterPreservesGroupsAndNumericIDs(t *testing.T) {
 	value, err := applyListView(app.Result{Data: map[string]any{"models": map[string]any{"llm": []any{map[string]any{"id": json.Number("9007199254740993"), "name": "DeepSeek"}, map[string]any{"name": "Other"}}, "embedding": []any{}}}}, listViewOptions{key: "models", filter: "deepseek"})
 	if err != nil {

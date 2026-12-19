@@ -425,7 +425,7 @@ func flagEquals(name string, value any) *schemaCondition {
 }
 
 func conditionalArgumentID(id, argument string, notEquals any) schemaOperation {
-	return schemaOperation{ID: id, When: &schemaCondition{Argument: argument, NotEquals: notEquals}}
+	return schemaOperation{ID: id, When: &schemaCondition{Argument: argument, Present: true, NotEquals: notEquals}}
 }
 
 func readbackID(id string) schemaOperation {
