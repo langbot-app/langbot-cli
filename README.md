@@ -410,6 +410,8 @@ Member sessions use the instance identity reported by the current Workspace. Bas
 
 ### Provider and Model
 
+Before retiring an LLM, use `lbctl model chats <uuid>` to find visible Chats in the current workspace that select it as a primary or fallback model. You can still look up a deleted model by its original UUID. If any Chat cannot be checked, `-o json` reports `complete: false` and marks that row with `role: unknown`. This checks saved Chat settings only. Agents, workflows and session overrides are outside its scope.
+
 ```sh
 lbctl provider list
 lbctl provider get <uuid>
@@ -421,6 +423,7 @@ lbctl provider delete <uuid> --yes
 lbctl model list
 lbctl model list --type llm --provider <provider-uuid>
 lbctl model get <uuid> --type llm
+lbctl model chats <uuid>
 lbctl model create --type llm --file model.yaml
 lbctl model update <uuid> --type llm --file model.yaml
 lbctl model test <uuid> --type llm

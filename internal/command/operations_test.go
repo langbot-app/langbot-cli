@@ -2265,6 +2265,119 @@ func TestUploadOperations(t *testing.T) {
 	}
 }
 
+func TestModelChats(t *testing.T) {
+	const id = "88dd2c80-a77e-47e4-a9bd-8aa3b3f40003"
+	const metadata = `[{"name":"ai","stages":[
+		{"name":"runner","config":[{"name":"id","options":[{"name":"a"},{"name":"b"},{"name":"empty"},{"name":"masked"}]}]},
+		{"name":"a","config":[{"name":"prompt","type":"string"},{"name":"pick","type":"model-fallback-selector"}]},
+		{"name":"b","config":[{"name":"custom","type":"select-llm-model","default":"` + id + `"},{"name":"other","type":"llm-model-selector"}]},
+		{"name":"masked","config":[{"name":"secret_model","type":"llm-model-selector"}]}
+	]}]`
+	var chats []any
+	add := func(name, runner string, fields map[string]any) {
+		ai := map[string]any{"runner": map[string]string{"id": runner}, "runner_config": map[string]any{
+			runner: fields, "inactive": map[string]string{"pick": id},
+		}}
+		chats = append(chats, map[string]any{"uuid": name, "name": name, "config": map[string]any{"ai": ai}})
+	}
+	add("main", "a", map[string]any{"pick": id, "prompt": "do not print"})
+	add("backup", "a", map[string]any{"pick": map[string]any{"primary": "else", "fallbacks": []string{"***", id}}})
+	add("hidden", "a", map[string]any{"pick": map[string]any{"primary": "else", "fallbacks": []string{"***"}}})
+	add("default", "b", map[string]any{})
+	add("sparse", "b", nil)
+	add("unset", "", map[string]any{})
+	chats = append(chats, map[string]any{"name": "none", "uuid": "none", "config": map[string]any{}})
+	add("other", "b", map[string]any{"custom": "", "other": id})
+	add("text", "a", map[string]any{"prompt": id, "pick": id + "-suffix"})
+	add("no-fields", "empty", map[string]any{})
+	add("offline", "missing", map[string]any{})
+	add("private", "masked", map[string]any{"secret_model": id})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if operationPreflight(w, r, true) {
+			return
+		}
+		calls.Add(1)
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "POST /api/v1/operations/pipeline.metadata":
+			fmt.Fprintf(w, `{"code":0,"data":%s}`, metadata)
+		case "GET /api/v1/pipelines":
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"pipelines": chats}})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	code, out := operationCLI(t, server, "", "model", "chats", id)
+	var env struct {
+		Data struct {
+			Model    string `json:"model_uuid"`
+			Complete *bool
+			Chats    []struct{ UUID, Name, Role, Reason string }
+		}
+	}
+	if code != 0 || calls.Load() != 2 || json.Unmarshal([]byte(out), &env) != nil || env.Data.Model != id ||
+		env.Data.Complete == nil || *env.Data.Complete || strings.Contains(out, "do not print") || strings.Contains(out, "runner_config") {
+		t.Fatalf("code=%d calls=%d %s", code, calls.Load(), out)
+	}
+	got := map[string]string{}
+	for _, chat := range env.Data.Chats {
+		if chat.UUID != chat.Name || (chat.Role == "unknown") != (chat.Reason != "") {
+			t.Fatal(out)
+		}
+		got[chat.UUID] = chat.Role
+	}
+	want := map[string]string{"main": "primary", "backup": "fallback", "default": "primary", "sparse": "primary", "offline": "unknown", "private": "unknown", "hidden": "unknown"}
+	if len(env.Data.Chats) != len(want) || !reflect.DeepEqual(got, want) {
+		t.Fatal(out)
+	}
+	code, out = operationCLIFormatContext(t, context.Background(), server, "", "", nil, "model", "chats", id)
+	for _, label := range []string{"主模型", "回退模型", "缺少运行器元数据", "模型已脱敏"} {
+		if code != 0 || !strings.Contains(out, label) || strings.Contains(out, "do not print") {
+			t.Fatalf("missing %q or leaked settings: %s", label, out)
+		}
+	}
+}
+
+func TestModelChatsSchema(t *testing.T) {
+	res := executeSchemaForTest(t, "schema", "--command", "model chats")
+	var env schemaEnvelope
+	if res.code != 0 || json.Unmarshal([]byte(res.output), &env) != nil || len(env.Data.Commands) != 1 {
+		t.Fatal(res.output)
+	}
+	c := env.Data.Commands[0]
+	if c.Mutating || !c.RequiresConnection || c.Arguments.Min != 1 || c.Arguments.Max != 1 ||
+		!hasOperationRole(c.Operations, "pipeline.metadata", "") || !hasOperationRole(c.Operations, "pipeline.list", "") ||
+		!hasOperationRole(c.Operations, "operation.invoke", "precondition") || !strings.Contains(c.Examples, "-o json") {
+		t.Fatal(res.output)
+	}
+}
+
+func TestModelChatsRejectsInvalidInputAndIncompleteResponses(t *testing.T) {
+	const id = "88dd2c80-a77e-47e4-a9bd-8aa3b3f40003"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if operationPreflight(w, r, true) {
+			return
+		}
+		if r.URL.Path != "/api/v1/operations/pipeline.metadata" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		fmt.Fprint(w, `{"code":0,"data":[{"name":"ai"}]}`)
+	}))
+	defer server.Close()
+	for _, invalid := range []string{"", "__none__", "***", "a model name"} {
+		if code, out := operationCLI(t, server, "", "model", "chats", invalid); code != 2 || calls.Load() != 0 {
+			t.Fatalf("invalid model ID %q: %d %s", invalid, code, out)
+		}
+	}
+	if code, out := operationCLI(t, server, "", "model", "chats", id); code == 0 || strings.Contains(out, `"complete":true`) {
+		t.Fatalf("missing metadata: %d %s", code, out)
+	}
+}
+
 func TestAudioModelRoutesAreProbed(t *testing.T) {
 	for _, modelType := range []string{"asr", "tts"} {
 		for _, available := range []bool{false, true} {

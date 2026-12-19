@@ -383,6 +383,8 @@ lbctl knowledge-base evaluate <uuid> --cases cases.yaml --baseline before.json
 
 ### Provider 与 Model
 
+下线大模型前，用 `lbctl model chats <uuid>` 查看当前工作区中将它设为主模型或回退模型的聊天流程。模型已删除时，仍可用原 UUID 查找残留引用。若有流程无法判断，`-o json` 会返回 `complete: false`，相应行的 `role` 为 `unknown`。查询范围仅限可见流程的已保存配置，不含 Agent、工作流和会话临时切换。
+
 ```sh
 lbctl provider list
 lbctl provider get <uuid>
@@ -394,6 +396,7 @@ lbctl provider delete <uuid> --yes
 lbctl model list
 lbctl model list --type llm --provider <provider-uuid>
 lbctl model get <uuid> --type llm
+lbctl model chats <uuid>
 lbctl model create --type llm --file model.yaml
 lbctl model update <uuid> --type llm --file model.yaml
 lbctl model test <uuid> --type llm

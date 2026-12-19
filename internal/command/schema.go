@@ -248,6 +248,7 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"provider.scan-models": writeMeta(operationIDs("provider.scan_models"), schemaWriteOptions{SupportsDryRun: true, Preconditions: []schemaOperation{preconditionID("provider.get")}}),
 
 	"model.list":   modelMeta("list"),
+	"model.chats":  readMeta(operationIDs("pipeline.metadata", "pipeline.list", preconditionID("operation.invoke"))...),
 	"model.get":    modelMeta("get"),
 	"model.create": modelMeta("create", "file"),
 	"model.update": modelMeta("update", "file"),

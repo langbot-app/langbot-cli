@@ -338,6 +338,31 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 		return renderFields(w, data, []string{"autostart", "supported", "mechanism", "location", "instance_dir"})
 	case "whoami":
 		return renderValue(w, data, "")
+	case "model.chats":
+		items, _ := data["chats"].([]any)
+		if len(items) == 0 {
+			_, err := fmt.Fprintln(w, i18n.T("No saved Chats select this model"))
+			return err
+		}
+		labels := map[string]string{
+			"primary": i18n.T("Primary model"), "fallback": i18n.T("Fallback model"),
+			"metadata_unavailable": i18n.T("Unknown (missing runner metadata)"),
+			"selection_hidden":     i18n.T("Unknown (model hidden)"),
+		}
+		cells := [][]string{{i18n.T("Saved Chat"), i18n.T("Model selection"), "Chat ID"}}
+		for _, item := range items {
+			chat, _ := item.(map[string]any)
+			key, _ := chat["role"].(string)
+			if key == "unknown" {
+				key, _ = chat["reason"].(string)
+			}
+			label := labels[key]
+			if label == "" {
+				label = i18n.T("Unknown (invalid settings)")
+			}
+			cells = append(cells, []string{truncateCell(displayCell(chat["name"]), 32), label, displayCell(chat["uuid"])})
+		}
+		return renderCells(w, cells)
 	case "capabilities":
 		if err := renderFields(w, data, []string{"schema_version", "instance_uuid", "workspace_uuid", "api_key_id", "permissions", "capabilities"}); err != nil {
 			return err

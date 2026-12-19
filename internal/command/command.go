@@ -367,6 +367,16 @@ func newModelCommand(service *app.Service, deps Dependencies, flags *globalFlags
 	}}
 	get.Flags().StringVar(&getType, "type", "", i18n.T("Model type: llm, embedding, rerank, asr or tts (required)"))
 	command.AddCommand(get)
+	command.AddCommand(&cobra.Command{
+		Use: "chats <uuid>", Short: i18n.T("Find Chats using an LLM as their primary or fallback model"),
+		Long:    i18n.T("Check the saved primary and fallback models of visible Chats, even after an LLM is deleted.\nUnknown rows could not be checked. Agents, workflows and temporary session overrides are excluded."),
+		Example: "  lbctl model list --type llm\n  lbctl model chats <uuid>\n  lbctl model chats <uuid> -o json",
+		Args:    cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			return emitCall(deps, flags, func() (app.Result, error) {
+				return modelChats(cmd.Context(), service, connectionOptions(flags), args[0])
+			})
+		},
+	})
 	var createType, createFile string
 	var createDryRun bool
 	create := &cobra.Command{Use: "create", Short: i18n.T("Create a Model"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
