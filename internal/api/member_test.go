@@ -87,9 +87,9 @@ func TestMemberContextPreservesOptionalInstanceIdentity(t *testing.T) {
 func TestMemberCapabilitiesRecognizesKnowledgeCatalogNames(t *testing.T) {
 	for _, canonical := range []bool{true, false} {
 		t.Run(fmt.Sprintf("canonical_%t", canonical), func(t *testing.T) {
-			identifiers := []string{"knowledge_base.get", "knowledge_base.retrieve", "knowledge_base.file.list", "knowledge_base.file.store", "file.document.upload"}
+			identifiers := []string{"knowledge_base.list", "knowledge_base.get", "knowledge_base.retrieve", "knowledge_base.file.list", "knowledge_base.file.store", "file.document.upload"}
 			if canonical {
-				identifiers = []string{"knowledge.base.get", "knowledge.base.retrieve", "knowledge.file.list", "knowledge.file.store", "file.document.upload"}
+				identifiers = []string{"knowledge.base.list", "knowledge.base.get", "knowledge.base.retrieve", "knowledge.file.list", "knowledge.file.store", "file.document.upload"}
 			}
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -108,7 +108,7 @@ func TestMemberCapabilitiesRecognizesKnowledgeCatalogNames(t *testing.T) {
 			if err != nil || calls != 1 {
 				t.Fatalf("catalog error=%v calls=%d", err, calls)
 			}
-			for _, identifier := range append(identifiers, "knowledge_base.get", "knowledge_base.retrieve", "knowledge_base.file.list", "knowledge_base.file.store") {
+			for _, identifier := range append(identifiers, "knowledge_base.list", "knowledge_base.get", "knowledge_base.retrieve", "knowledge_base.file.list", "knowledge_base.file.store") {
 				if !capabilities.Operations[identifier] {
 					t.Errorf("catalog operation missing %s", identifier)
 				}

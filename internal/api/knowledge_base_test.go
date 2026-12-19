@@ -15,7 +15,7 @@ func TestKnowledgeBaseReadMethodsUseContractPathsAndSafeProjection(t *testing.T)
 		var body string
 		switch request.URL.Path {
 		case knowledgeBasesPath:
-			body = `{"code":0,"data":{"bases":[{"uuid":"kb-a","name":"KB","knowledge_engine_plugin_id":"engine","creation_settings":{"password":"secret"}}]}}`
+			body = `{"code":0,"data":{"bases":[{"uuid":"kb-a","name":"KB","knowledge_engine_plugin_id":"engine","retrieval_mode":"hybrid","retain_originals":false,"creation_settings":{"password":"secret"}}]}}`
 		case knowledgeBasesPath + "/kb-a/files":
 			body = `{"code":0,"data":{"files":[{"id":"file-a","name":"doc","value":"secret"}]}}`
 		default:
@@ -25,7 +25,7 @@ func TestKnowledgeBaseReadMethodsUseContractPathsAndSafeProjection(t *testing.T)
 	})}
 	target := Target{Endpoint: "http://example.test", APIKey: "secret"}
 	bases, err := client.KnowledgeBases(context.Background(), target)
-	if err != nil || len(bases) != 1 || bases[0]["knowledge_engine_plugin_id"] != "engine" {
+	if err != nil || len(bases) != 1 || bases[0]["knowledge_engine_plugin_id"] != "engine" || bases[0]["retrieval_mode"] != "hybrid" || bases[0]["retain_originals"] != false {
 		t.Fatalf("KnowledgeBases() = %#v, error = %v", bases, err)
 	}
 	if _, leaked := bases[0]["creation_settings"]; leaked {
