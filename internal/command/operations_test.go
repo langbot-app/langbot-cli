@@ -1042,6 +1042,64 @@ func TestAgentDebugMessageAndFileInputsUseExistingStream(t *testing.T) {
 	}
 }
 
+func TestAgentDebugCommandResult(t *testing.T) {
+	const failed = `{"status":"failed","command":"report","run_id":"run-2","error":"failed to generate report"}`
+	const done = "event: done\ndata: {}\n\n"
+	for _, tc := range []struct {
+		name, kind, payload string
+		generic, disconnect bool
+		code                int
+		runID               string
+	}{
+		{"command failed", "completed", failed, false, false, 10, "run-2"},
+		{"command succeeded", "completed", `{"status":"completed","command":"report","run_id":"run-1"}`, false, false, 0, ""},
+		{"ordinary agent", "completed", `{"event_id":"event","final_text":"failed","outputs":[]}`, false, false, 0, ""},
+		{"intermediate failure", "result", failed, false, false, 0, ""},
+		{"generic stream", "completed", failed, true, false, 0, ""},
+		{"connection lost", "result", failed, false, true, 7, ""},
+		{"terminal then disconnected", "completed", failed, false, true, 7, "run-2"},
+		{"unavailable run ID", "completed", `{"status":"failed","command":"report","run_id":null}`, false, false, 10, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			streams := 0
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if operationPreflight(w, r, true) {
+					return w.Result(), nil
+				}
+				switch r.URL.Path {
+				case "/api/v1/operations/agent.debug.stream":
+					w.WriteHeader(http.StatusNotFound)
+				case "/api/v1/operations/agent.debug.stream/stream":
+					streams++
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, "data: {\"kind\":%q,\"data\":%s}\n\n", tc.kind, tc.payload)
+					if !tc.disconnect {
+						fmt.Fprint(w, done)
+					}
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				return w.Result(), nil
+			})
+			args := []string{"agent", "debug", "processor", "--message", "report", "--yes"}
+			input := ""
+			if tc.generic {
+				args = []string{"op", "stream", "agent.debug.stream", "--file", "-", "--yes"}
+				input = `{"agent_uuid":"processor","payload":{"text":"report"}}`
+			}
+			code, output := operationCLITransport(t, &httptest.Server{URL: "https://core.test"}, input, transport, args...)
+			frames := decodeOperationStream(t, output, "json")
+			last := frames[len(frames)-1]
+			data, _ := last["data"].(map[string]any)
+			runID, _ := data["run_id"].(string)
+			if code != tc.code || streams != 1 || data["completed"] != (code == 0) || runID != tc.runID {
+				t.Fatalf("exit=%d streams=%d final=%v", code, streams, last)
+			}
+		})
+	}
+}
+
 func TestAgentDebugValidatesSourcesAndUsesExistingAuthorization(t *testing.T) {
 	for _, test := range []struct {
 		name, input      string
@@ -1771,6 +1829,99 @@ func operationPreflight(writer http.ResponseWriter, request *http.Request, suppo
 	return true
 }
 
+func TestWorkflowTestExitStatus(t *testing.T) {
+	server := &httptest.Server{URL: "https://core.invalid"}
+	for _, tc := range []struct {
+		name, format, status, id string
+		code                     int
+		generic, member          bool
+	}{
+		{"completed", "json", "completed", "run-1", 0, false, false},
+		{"failed", "json", "failed", "run-2", 10, false, false},
+		{"member failure", "yaml", "failed", "run-3", 10, false, true},
+		{"stdin key", "json", "failed", "run-key", 10, false, false},
+		{"human failure", "", "failed", "run-human", 10, false, false},
+		{"still running", "json", "running", "run-4", 7, false, false},
+		{"future status", "json", "paused", "run-5", 7, false, false},
+		{"missing status", "json", "", "run-6", 8, false, false},
+		{"invalid ID", "json", "completed", "../foreign", 8, false, false},
+		{"connection lost", "json", "", "", 7, false, false},
+		{"generic keeps receipt", "yaml", "failed", "run-7", 0, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			transport := operationTransport(func(req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if operationPreflight(w, req, true) {
+					return w.Result(), nil
+				}
+				if req.URL.Path != "/api/v1/operations/workflow.test" {
+					t.Fatalf("unexpected request %s", req.URL)
+				}
+				if req.Method == http.MethodGet && tc.generic {
+					fmt.Fprint(w, `{"id":"workflow.test","risk":"write","permission":"runtime.operate","side_effect":true,"streaming":false}`)
+					return w.Result(), nil
+				}
+				if req.Method != http.MethodPost {
+					t.Fatalf("unexpected method %s", req.Method)
+				}
+				calls++
+				if tc.name == "connection lost" {
+					return nil, io.ErrUnexpectedEOF
+				}
+				if tc.name == "stdin key" && req.Header.Get("X-API-Key") != "stdin-key" {
+					t.Fatal("wrong credential")
+				}
+				receipt := map[string]any{"execution_uuid": tc.id, "status": tc.status, "steps": []any{}, "replies": []string{req.Header.Get("X-API-Key"), "reply-private"}, "error": "step failed"}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": receipt})
+				return w.Result(), nil
+			})
+			args := []string{"workflow", "test", "wf-1", "--yes"}
+			if tc.generic {
+				args = []string{"op", "call", "workflow.test", "--yes"}
+			}
+			if tc.member {
+				args = append(args, "--as-member")
+			}
+			input := ""
+			if tc.name == "stdin key" {
+				args = append(args, "--context", "test", "--api-key-stdin")
+				input = "stdin-key\n"
+			}
+			code, out := operationCLIFormatContext(t, context.Background(), server, input, tc.format, transport, args...)
+			if tc.format == "" {
+				if code != tc.code || calls != 1 || !strings.Contains(out, tc.id) || !strings.Contains(out, "step failed") || !strings.Contains(out, "workflow executions get wf-1 run-human") || strings.Contains(out, "reply-private") {
+					t.Fatalf("human failure: %d %s", code, out)
+				}
+				return
+			}
+			frames := decodeOperationStream(t, out, tc.format)
+			if calls != 1 || code != tc.code || len(frames) != 1 || frames[0]["ok"] != (tc.code == 0) || strings.Contains(out, "test-secret") || strings.Contains(out, "stdin-key") {
+				t.Fatalf("calls=%d code=%d output=%s", calls, code, out)
+			}
+			if tc.id != "" {
+				data, _ := frames[0]["data"].(map[string]any)
+				if data["execution_uuid"] != tc.id || data["status"] != tc.status || data["error"] != "step failed" || data["steps"] == nil || data["replies"] == nil {
+					t.Fatalf("lost execution receipt: %s", out)
+				}
+			}
+			if tc.code != 0 {
+				steps := frames[0]["meta"].(map[string]any)["next_steps"].([]any)
+				argv := steps[0].(map[string]any)["argv"].([]any)
+				want := "workflow executions get wf-1 " + tc.id
+				if tc.id == "" || tc.name == "invalid ID" {
+					want = "workflow executions list wf-1"
+				}
+				got := strings.Trim(fmt.Sprint(argv), "[]")
+				memberFlags, stdinFlags := strings.Count(got, "--as-member"), strings.Count(got, "--api-key-stdin")
+				if len(steps) != 1 || !strings.HasSuffix(got, want) || (memberFlags == 1) != tc.member || (stdinFlags == 1) != (tc.name == "stdin key") || memberFlags+stdinFlags > 1 || !strings.Contains(got, "--context test") {
+					t.Fatalf("unsafe recovery args %q", got)
+				}
+			}
+		})
+	}
+}
+
 func TestEveryFriendlyOperationMapping(t *testing.T) {
 	for _, spec := range operationCommands() {
 		t.Run(spec.path, func(t *testing.T) {
@@ -1828,6 +1979,8 @@ func TestEveryFriendlyOperationMapping(t *testing.T) {
 				if spec.stream {
 					writer.Header().Set("Content-Type", "text/event-stream")
 					fmt.Fprint(writer, "data: {\"message\":\"hello\"}\n\nevent: done\ndata: {}\n\n")
+				} else if spec.id == "workflow.test" {
+					fmt.Fprint(writer, `{"code":0,"data":{"execution_uuid":"run-uuid","status":"completed"}}`)
 				} else {
 					fmt.Fprint(writer, `{"code":0,"data":[{"value":"ok"}]}`)
 				}

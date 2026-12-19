@@ -336,6 +336,10 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			}
 		}
 		return renderFields(w, data, []string{"autostart", "supported", "mechanism", "location", "instance_dir"})
+	case "workflow.test":
+		if data["status"] != "completed" {
+			return renderFields(w, data, []string{"execution_uuid", "status", "error"})
+		}
 	case "whoami":
 		return renderValue(w, data, "")
 	case "model.chats":

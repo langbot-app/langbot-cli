@@ -298,6 +298,15 @@ func init() {
 		"Round %d retained=%d pages=%d details=%d partial=%t delivery_refresh=%s expired=%d truncated=%d": "第 %d 轮 保留执行=%d 列表页=%d 详情请求=%d 证据不完整=%t 投递复查=%s 过期=%d 截断=%d",
 		"Retained %s executions and emitted %s changes across %s rounds":                                  "当前保留 %s 个执行，输出 %s 次变化，共 %s 轮",
 		"Resume observing Bot executions":                                                                 "继续观测 Bot 执行",
+
+		"The command processor reported a failed run": "命令处理器报告本次运行失败",
+
+		"Workflow test failed":                                   "工作流测试失败",
+		"Invalid workflow test receipt":                          "工作流测试回执格式无效",
+		"Core has not confirmed a terminal workflow test result": "Core 尚未确认工作流测试的最终结果",
+		"The workflow test outcome is unknown. Check recent executions before running another test": "工作流测试结果未知，请先查看近期执行记录再决定是否重新测试",
+		"Inspect this workflow execution":    "查看本次工作流执行记录",
+		"Inspect recent workflow executions": "查看近期工作流执行记录",
 	} {
 		chinese[key] = value
 		if _, exists := english[value]; !exists {

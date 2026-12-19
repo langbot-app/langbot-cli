@@ -342,6 +342,65 @@ func confirmOperationContext(ctx context.Context, deps Dependencies, yes bool, s
 	return nil
 }
 
+// Core returns the test's execution status inside a successful HTTP response.
+func workflowTestResult(session *app.OperationSession, workflow string, value any, callErr error) (app.Result, error) {
+	out := session.Result(value)
+	if callErr != nil {
+		if result.AsError(callErr).Kind != "network" {
+			return out, callErr
+		}
+		failure := *result.AsError(callErr)
+		failure.Kind, failure.Type = "result_unknown", "result_unknown"
+		failure.Message = i18n.T("The workflow test outcome is unknown. Check recent executions before running another test")
+		callErr = &failure
+	} else {
+		receipt, ok := value.(map[string]any)
+		if !ok {
+			out.Data = nil
+		}
+		execution, _ := receipt["execution_uuid"].(string)
+		status, _ := receipt["status"].(string)
+		switch {
+		case !executionReceiptID(execution) || strings.TrimSpace(status) == "":
+			callErr = result.New("incompatible", i18n.T("Invalid workflow test receipt"))
+		case status == "completed":
+			return out, nil
+		case status == "failed":
+			callErr = result.New("server", i18n.T("Workflow test failed"))
+		default:
+			callErr = result.New("result_unknown", i18n.T("Core has not confirmed a terminal workflow test result"))
+		}
+	}
+	if executionReceiptID(workflow) &&
+		(session.Target.APIKey == "" || !strings.Contains(workflow, session.Target.APIKey)) &&
+		(session.Target.UserToken == "" || !strings.Contains(workflow, session.Target.UserToken)) {
+		out.Meta["workflow_uuid"] = workflow
+	}
+	return out, callErr
+}
+
+func executionReceiptID(id string) bool {
+	return api.ValidateResourceID(id) == nil && !strings.HasPrefix(id, "-") && !strings.Contains(id, "***")
+}
+
+// A command processor returns its business result inside the completed SSE frame.
+func failedDebugCommandRun(event any) (string, bool) {
+	frame, _ := event.(map[string]any)
+	if frame["kind"] != "completed" {
+		return "", false
+	}
+	receipt, _ := frame["data"].(map[string]any)
+	command, _ := receipt["command"].(string)
+	if command == "" || receipt["status"] != "failed" {
+		return "", false
+	}
+	id, _ := receipt["run_id"].(string)
+	if !executionReceiptID(id) {
+		return "", true
+	}
+	return id, true
+}
+
 func addOperationCommand(parent *cobra.Command, spec operationCommand, service *app.Service, deps Dependencies, flags *globalFlags) {
 	var decodeField, destination string
 	var file, message string
@@ -512,7 +571,12 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 						return session.Result(beforeDebug), result.New("network", i18n.T("Request cancelled"))
 					}
 				}
+				var commandFailed bool
+				var failedRunID string
 				err = session.Client.OperationStream(cmd.Context(), session.Target, identifier, body, func(event any) error {
+					if spec.id == "agent.debug.stream" && !commandFailed {
+						failedRunID, commandFailed = failedDebugCommandRun(event)
+					}
 					if flags.output == "yaml" || flags.output == "yml" {
 						fmt.Fprintln(deps.Out, "---")
 					}
@@ -521,14 +585,21 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 				if flags.output == "yaml" || flags.output == "yml" {
 					fmt.Fprintln(deps.Out, "---")
 				}
+				if err == nil && commandFailed {
+					err = result.New("server", i18n.T("The command processor reported a failed run"))
+				}
+				data := map[string]any{"completed": err == nil}
 				if len(attachments) > 0 {
 					status := "completed"
 					if err != nil {
 						status = debugFailureStatus(err)
 					}
-					return session.Result(attachments.report(status)), err
+					data = attachments.report(status)
 				}
-				return session.Result(map[string]any{"completed": err == nil}), err
+				if failedRunID != "" {
+					data["run_id"] = failedRunID
+				}
+				return session.Result(data), err
 			}
 			value, err := session.Client.OperationCall(cmd.Context(), session.Target, identifier, body)
 			if created, ok := value.(map[string]any); ok && identifier == "api_key.create" && !keyStdout {
@@ -541,6 +612,9 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 				if manualHandoff && inviteLink == "" {
 					return session.Result(created), result.New("incompatible", i18n.T("The invitation link is unavailable. Check the invitation list before creating another invitation."))
 				}
+			}
+			if spec.id == "workflow.test" {
+				return workflowTestResult(session, args[0], value, err)
 			}
 			if err != nil && strings.HasPrefix(identifier, "bot.upgrade.") && result.AsError(err).HTTPStatus == 404 {
 				return session.Result(nil), result.New("incompatible", i18n.T("This Core does not provide message upgrade checks"))

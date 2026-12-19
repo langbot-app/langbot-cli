@@ -2059,6 +2059,19 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 		}
 		add(i18n.T("Resume observing Bot executions"), connect, arguments...)
 	}
+	if workflow, ok := meta["workflow_uuid"].(string); flags.commandPath == "workflow.test" && err != nil && ok {
+		steps = nil
+		if flags.asMember && !slices.Contains(connect, "--as-member") {
+			connect = append(connect, "--as-member")
+		} else if flags.apiKeyStdin && !flags.asMember && !slices.Contains(connect, "--api-key-stdin") {
+			connect = append(connect, "--api-key-stdin")
+		}
+		if execution, _ := data["execution_uuid"].(string); executionReceiptID(execution) {
+			add(i18n.T("Inspect this workflow execution"), connect, "workflow", "executions", "get", workflow, execution)
+		} else {
+			add(i18n.T("Inspect recent workflow executions"), connect, "workflow", "executions", "list", workflow)
+		}
+	}
 	if flags.commandPath == "assistant.chat" {
 		if flags.asMember && !slices.Contains(connect, "--as-member") {
 			connect = append(connect, "--as-member")
