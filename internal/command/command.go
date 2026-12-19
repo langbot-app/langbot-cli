@@ -93,11 +93,16 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 	selected, remaining, _ := root.Find(args)
 	var parseErr error
 	var errorOutput string
+	var privateOutput bool
 	if selected != nil {
 		parseErr = selected.ParseFlags(remaining)
 		if parseErr != nil {
-			errorOutput = outputOnFlagError(selected, remaining)
+			errorOutput, privateOutput = outputOnFlagError(selected, remaining)
 			flags.output = errorOutput
+		} else {
+			key, _ := selected.Flags().GetBool("key-stdout")
+			link, _ := selected.Flags().GetBool("link-stdout")
+			privateOutput = key || link
 		}
 	}
 	_, formatErr := output.NormalizeFormat(flags.output)
@@ -172,7 +177,10 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 		if !errors.As(err, &typed) {
 			err = commandInputError(executed)
 		}
-		if executed != nil && flags.commandPath == "file.image.get" {
+		if privateOutput {
+			// Even errors before RunE must not be captured as credentials.
+			deps.Out = deps.Err
+		} else if executed != nil && flags.commandPath == "file.image.get" {
 			// In raw output mode stdout belongs to the image, even on failure.
 			if destination, _ := executed.Flags().GetString("out-file"); destination == "" {
 				deps.Out = deps.Err
@@ -2152,11 +2160,6 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 	}
 	if workflow, ok := meta["workflow_uuid"].(string); flags.commandPath == "workflow.test" && err != nil && ok {
 		steps = nil
-		if flags.asMember && !slices.Contains(connect, "--as-member") {
-			connect = append(connect, "--as-member")
-		} else if flags.apiKeyStdin && !flags.asMember && !slices.Contains(connect, "--api-key-stdin") {
-			connect = append(connect, "--api-key-stdin")
-		}
 		if execution, _ := data["execution_uuid"].(string); executionReceiptID(execution) {
 			add(i18n.T("Inspect this workflow execution"), connect, "workflow", "executions", "get", workflow, execution)
 		} else {
@@ -2164,9 +2167,6 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 		}
 	}
 	if flags.commandPath == "assistant.chat" {
-		if flags.asMember && !slices.Contains(connect, "--as-member") {
-			connect = append(connect, "--as-member")
-		}
 		if id, ok := data["conversation_id"].(string); ok && id != "" {
 			add(i18n.T("Inspect the latest conversation"), connect, "assistant", "chat", id, "-o", "json")
 			if data["status"] == "choice" && err == nil {

@@ -84,9 +84,9 @@ func commandFlagError(cmd *cobra.Command, cause error) error {
 	return result.New("input", message+i18n.Punct("；")+helpHint(cmd))
 }
 
-// Normal flag parsing stops at the first error. Read the requested format
+// Normal flag parsing stops at the first error. Read the output options
 // without applying any flags or treating another flag's value as an option.
-func outputOnFlagError(cmd *cobra.Command, args []string) string {
+func outputOnFlagError(cmd *cobra.Command, args []string) (format string, private bool) {
 	probe := pflag.NewFlagSet("", pflag.ContinueOnError)
 	probe.SetOutput(io.Discard)
 	probe.AddFlagSet(cmd.Flags())
@@ -98,14 +98,16 @@ func outputOnFlagError(cmd *cobra.Command, args []string) string {
 			args[i] = "-"
 		}
 	}
-	var format string
 	_ = probe.ParseAll(args, func(flag *pflag.Flag, value string) error {
-		if flag.Name == "output" {
+		switch flag.Name {
+		case "output":
 			format = value
+		case "key-stdout", "link-stdout":
+			private, _ = strconv.ParseBool(value)
 		}
 		return nil
 	})
-	return format
+	return format, private
 }
 
 func configureHumanHelp(root *cobra.Command) {
