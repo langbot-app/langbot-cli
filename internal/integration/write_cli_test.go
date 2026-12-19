@@ -503,6 +503,9 @@ func TestKnowledgeArtifactIngest(t *testing.T) {
 			t.Fatalf("expected input error for %v: %s", flags, got.out)
 		}
 	}
+	if got := ingest("art_artifact-credential", "--dry-run"); got.code != 2 || strings.Contains(got.out, "artifact-credential") {
+		t.Fatal("artifact IDs containing the connection credential must be rejected before lookup")
+	}
 	dryRun := ingest("artifact-a", "--dry-run")
 	requireSuccess(t, dryRun)
 	if data := dryRun.data["data"].(map[string]any); data["server_write"] != false || data["name"] != "guide.md" {

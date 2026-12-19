@@ -676,6 +676,9 @@ func (s *Service) KnowledgeBaseIngestArtifact(ctx context.Context, identifier, a
 		return Result{Meta: preflight.Meta()}, err
 	}
 	client, target := s.writeClient(preflight)
+	if target.SafeArtifactID(artifactID) == "" {
+		return Result{Meta: preflight.Meta()}, result.New("input", i18n.T("Resource ID must be a single safe path segment"))
+	}
 	if wait.Wait {
 		if err := requireCapability(preflight, "task.get"); err != nil {
 			return Result{Meta: preflight.Meta()}, err
