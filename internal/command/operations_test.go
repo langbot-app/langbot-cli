@@ -2304,6 +2304,51 @@ func TestBotBindPreviewsOneRouteAndVerifiesTheWrite(t *testing.T) {
 	}
 }
 
+func TestMemberKnowledgeFileDeleteRequiresPermissionAndCatalogEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name, permission, operation string
+		wantCode, deletes           int
+	}{
+		{"owner", "resource.manage", "knowledge.file.delete", 0, 1},
+		{"read only", "resource.view", "knowledge.file.delete", 4, 0},
+		{"not advertised", "resource.manage", "knowledge.file.store", 6, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deletes := 0
+			transport := operationTransport(func(req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if req.Header.Get("Authorization") != "Bearer test-secret" || req.Header.Get("X-API-Key") != "" {
+					t.Fatal("expected member authentication")
+				}
+				switch req.URL.Path {
+				case "/api/v1/workspaces/current":
+					fmt.Fprintf(w, `{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":["resource.view","%s"]}}`, tc.permission)
+				case "/api/v1/operations":
+					fmt.Fprintf(w, `{"operations":[{"id":"knowledge.file.list"},{"id":"%s"}]}`, tc.operation)
+				case "/api/v1/knowledge/bases/kb/files/doc":
+					if req.Method != http.MethodDelete {
+						t.Fatal(req.Method)
+					}
+					deletes++
+					fmt.Fprint(w, `{"code":0,"data":null}`)
+				case "/api/v1/knowledge/bases/kb/files":
+					if req.Method != http.MethodGet || req.URL.RawQuery != "document_uuid=doc" {
+						t.Fatal(req.URL.RequestURI())
+					}
+					fmt.Fprint(w, `{"code":0,"data":{"files":[]}}`)
+				default:
+					t.Fatal(req.URL.Path)
+				}
+				return w.Result(), nil
+			})
+			code, out := operationCLITransport(t, &httptest.Server{URL: "https://core.invalid"}, "", transport, "--as-member", "knowledge-base", "file", "delete", "kb", "doc", "--yes")
+			if code != tc.wantCode || deletes != tc.deletes {
+				t.Fatalf("exit=%d deletes=%d: %s", code, deletes, out)
+			}
+		})
+	}
+}
+
 func TestGenericStreamUsesKnownContractWhenCatalogHidesIt(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -2910,6 +2955,146 @@ func TestRemoteInstallConfirmationAndFailure(t *testing.T) {
 					t.Fatal("archive identity not inspected")
 				}
 			})
+		}
+	}
+}
+
+func TestKnowledgeBaseFileGetCLIUsesExistingReadCapabilityAndKeepsFailures(t *testing.T) {
+	for _, member := range []bool{false, true} {
+		for _, mode := range []string{"success", "permission", "capability", "forbidden", "missing", "network", "server", "bad format"} {
+			t.Run(fmt.Sprintf("member=%t/%s", member, mode), func(t *testing.T) {
+				reads := 0
+				transport := operationTransport(func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodGet {
+						t.Fatalf("unexpected write %s %s", req.Method, req.URL)
+					}
+					w := httptest.NewRecorder()
+					permissions := `["resource.view"]`
+					if mode == "permission" {
+						permissions = `[]`
+					}
+					switch req.URL.Path {
+					case "/api/v1/system/context":
+						fmt.Fprintf(w, `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"key","permissions":%s}}`, permissions)
+					case "/api/v1/system/capabilities":
+						operations := `{"knowledge_base.file.list":{"supported":true}}`
+						if mode == "capability" {
+							operations = `{}`
+						}
+						fmt.Fprintf(w, `{"code":0,"data":{"schema_version":1,"operations":%s}}`, operations)
+					case "/api/v1/workspaces/current":
+						fmt.Fprintf(w, `{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":%s}}`, permissions)
+					case "/api/v1/operations":
+						operations := `[{"id":"knowledge.file.list"}]`
+						if mode == "capability" {
+							operations = `[]`
+						}
+						fmt.Fprintf(w, `{"operations":%s}`, operations)
+					case "/api/v1/knowledge/bases/kb/files":
+						reads++
+						if req.URL.RawQuery != "document_uuid=doc" {
+							t.Fatalf("unscoped request: %s", req.URL)
+						}
+						if member && (req.Header.Get("Authorization") != "Bearer test-secret" || req.Header.Get("X-API-Key") != "") || !member && (req.Header.Get("X-API-Key") != "test-secret" || req.Header.Get("Authorization") != "") {
+							t.Fatal("caller changed")
+						}
+						w.Header().Set("X-Request-ID", "document-request")
+						switch mode {
+						case "forbidden":
+							w.WriteHeader(403)
+							fmt.Fprint(w, `{"code":"permission_denied","data":null}`)
+						case "missing":
+							w.WriteHeader(404)
+							fmt.Fprint(w, `{"code":"not_found","data":null}`)
+						case "network":
+							return nil, fmt.Errorf("connection closed")
+						case "server":
+							w.WriteHeader(503)
+							fmt.Fprint(w, `{"code":"unavailable","data":null}`)
+						case "bad format":
+							fmt.Fprint(w, `{"code":0,"data":{"files":{}}}`)
+						default:
+							fmt.Fprint(w, `{"code":0,"data":{"files":[{"uuid":"doc","kb_id":"kb","workspace_uuid":"workspace","file_name":"visible.md","status":"failed","api_key":"unrelated-private-key","value":"test-secret","extra":{"preserved":true}}]}}`)
+						}
+					default:
+						t.Fatalf("unexpected route %s", req.URL)
+					}
+					return w.Result(), nil
+				})
+				args := []string{"knowledge-base", "file", "get", "kb", "doc"}
+				if member {
+					args = append([]string{"--as-member"}, args...)
+				}
+				code, out := operationCLITransport(t, &httptest.Server{URL: "https://core.invalid"}, "", transport, args...)
+				var envelope map[string]any
+				if json.Unmarshal([]byte(out), &envelope) != nil {
+					t.Fatal(out)
+				}
+				wantReads := 1
+				if mode == "permission" || mode == "capability" {
+					wantReads = 0
+				}
+				if reads != wantReads || strings.Contains(out, "unrelated-private-key") || strings.Contains(out, "test-secret") {
+					t.Fatalf("reads=%d exit=%d %s", reads, code, out)
+				}
+				if mode == "success" {
+					row := envelope["data"].(map[string]any)["file"].(map[string]any)
+					if code != 0 || row["uuid"] != "doc" || row["status"] != "failed" || row["api_key"] != "[REDACTED]" || row["extra"].(map[string]any)["preserved"] != true {
+						t.Fatal(out)
+					}
+				} else {
+					if code == 0 {
+						t.Fatal("failed query reported success: " + out)
+					}
+					failure := envelope["error"].(map[string]any)
+					if mode == "forbidden" && (failure["http_status"] != float64(403) || failure["request_id"] != "document-request") {
+						t.Fatal(out)
+					}
+					if mode == "missing" && code != 5 || mode == "network" && code != 7 || mode == "bad format" && code != 8 {
+						t.Fatalf("failure changed: exit=%d %s", code, out)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestKnowledgeBaseFileGetHumanAndStructuredOutput(t *testing.T) {
+	for _, lang := range []string{"en", "zh-Hans"} {
+		for _, format := range []string{"", "json", "yaml"} {
+			calls := 0
+			transport := operationTransport(func(req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				switch req.URL.Path {
+				case "/api/v1/system/context":
+					fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"key","permissions":["resource.view"]}}`)
+					return w.Result(), nil
+				case "/api/v1/system/capabilities":
+					fmt.Fprint(w, `{"code":0,"data":{"schema_version":1,"operations":{"knowledge_base.file.list":{"supported":true}}}}`)
+					return w.Result(), nil
+				}
+				calls++
+				if req.Method != "GET" || req.URL.Path != "/api/v1/knowledge/bases/kb/files" || req.URL.RawQuery != "document_uuid=doc" {
+					t.Fatal(req.URL)
+				}
+				fmt.Fprint(w, `{"code":0,"data":{"files":[{"uuid":"neighbor","name":"private-neighbor","status":"completed"},{"uuid":"doc","file_name":"visible.md","extra":"structured-only"}]}}`)
+				return w.Result(), nil
+			})
+			code, out := operationCLIFormatContext(t, context.Background(), &httptest.Server{URL: "https://core.invalid"}, "", format, transport, "--lang", lang, "knowledge-base", "file", "get", "kb", "doc")
+			if code != 0 || calls != 1 || !strings.Contains(out, "visible.md") || !strings.Contains(out, "doc") || strings.Contains(out, "private-neighbor") {
+				t.Fatalf("exit=%d calls=%d %s", code, calls, out)
+			}
+			if format == "" {
+				label := "Unknown"
+				if lang == "zh-Hans" {
+					label = "未知"
+				}
+				if !strings.Contains(out, label) || strings.Contains(out, "structured-only") {
+					t.Fatal(out)
+				}
+			} else if !strings.Contains(out, "structured-only") {
+				t.Fatal("structured fields were projected away: " + out)
+			}
 		}
 	}
 }

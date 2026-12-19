@@ -322,6 +322,8 @@ lbctl pipeline delete <uuid> --yes
 
 ### Knowledge Base
 
+Read one document with `knowledge-base file get <kb-id> <document-id>`. The ID is its `uuid` (or the journal's `document_uuid`), separate from an upload `file_id` or `artifact_id`. JSON/YAML returns the document in `data.file`; human output shows its visible name, UUID and status. Failed, interrupted, missing or future status values remain document data and do not make a successful read fail. The lookup sends one UUID-filtered request and rejects duplicate identities or conflicting returned scope. Older Core may ignore the filter: a unique matching row in a response within the existing limit is accepted, while an oversized or unconfirmed response fails without a second full-list request. The command does not read a local journal or change ingestion. Members can use `--as-member` with the existing read permission.
+
 ```sh
 lbctl knowledge-base list
 lbctl knowledge-base get <uuid>
@@ -329,6 +331,7 @@ lbctl knowledge-base create --file knowledge-base.yaml
 lbctl knowledge-base update <uuid> --file knowledge-base.yaml
 lbctl knowledge-base retrieve <uuid> --file query.yaml
 lbctl knowledge-base file list <uuid>
+lbctl knowledge-base file get <kb-id> <document-id>
 lbctl knowledge-base file delete <uuid> <file-id> --yes
 lbctl knowledge-base delete <uuid> --yes
 ```
@@ -385,7 +388,7 @@ The journal records the instance, Workspace, knowledge base, parser, relative in
 
 This CLI resumes both journal v1 and v2. Journals stay v1 until a confirmed upload includes a usable `artifact_id`; retaining that ID upgrades the journal to v2. Older CLIs can read v1 journals, but v2 journals with Artifact receipts require this newer CLI. Resuming an old v1 journal preserves its confirmed uploads without re-uploading them to obtain Artifact IDs.
 
-Resume preserves completed documents and reuses confirmed uploads. Submitted and uncertain submissions are checked against knowledge-base documents using the original upload ID stored in `file_name`, then the bound stable document UUID. Journal waiting polls these document records. Task IDs can be reused after a Core restart. An upload without a confirmed ID, missing document or ambiguous submission remains unresolved and exits nonzero with its journal preserved. Journal mode requires `knowledge_base.file.list` and individual documents. Extract ZIP archives before using it. The journal and lock are excluded when stored inside `--dir`. `--dry-run` validates the plan without creating a journal or uploading.
+Resume preserves completed documents and reuses confirmed uploads. Submitted and uncertain submissions are checked against knowledge-base documents using the original upload ID stored in `file_name`, then the bound stable document UUID. Journal waiting requests only the matching document records. Older Core versions may return every document. If that response exceeds the CLI’s 1 MiB limit, keep the journal and resume after updating Core. Task IDs can be reused after a Core restart. An upload without a confirmed ID, missing document or ambiguous submission remains unresolved and exits nonzero with its journal preserved. Journal mode requires `knowledge_base.file.list` and individual documents. Extract ZIP archives before using it. The journal and lock are excluded when stored inside `--dir`. `--dry-run` validates the plan without creating a journal or uploading.
 
 #### Retrieval evaluation
 

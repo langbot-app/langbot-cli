@@ -85,39 +85,47 @@ func TestMemberContextPreservesOptionalInstanceIdentity(t *testing.T) {
 }
 
 func TestMemberCapabilitiesRecognizesCatalogNames(t *testing.T) {
-	for _, canonical := range []bool{true, false} {
-		t.Run(fmt.Sprintf("canonical_%t", canonical), func(t *testing.T) {
-			native := []string{"knowledge_base.list", "knowledge_base.get", "knowledge_base.retrieve", "knowledge_base.file.list", "knowledge_base.file.store", "mcp_server.get", "mcp_server.test", "monitoring.message_details", "file.document.upload"}
-			identifiers := native
-			if canonical {
-				identifiers = []string{"knowledge.base.list", "knowledge.base.get", "knowledge.base.retrieve", "knowledge.file.list", "knowledge.file.store", "mcp.server.get", "mcp.server.test", "monitoring.message.detail", "file.document.upload"}
-			}
-			calls := 0
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				calls++
-				if request.URL.Path != "/api/v1/operations" || request.Header.Get("Authorization") != "Bearer member-token" || request.Header.Get("X-API-Key") != "" {
-					t.Error("invalid member catalog request")
+	aliases := map[string]string{
+		"knowledge.base.create":     "knowledge_base.create",
+		"knowledge.base.delete":     "knowledge_base.delete",
+		"knowledge.base.get":        "knowledge_base.get",
+		"knowledge.base.list":       "knowledge_base.list",
+		"knowledge.base.retrieve":   "knowledge_base.retrieve",
+		"knowledge.base.update":     "knowledge_base.update",
+		"knowledge.file.delete":     "knowledge_base.file.delete",
+		"knowledge.file.list":       "knowledge_base.file.list",
+		"knowledge.file.store":      "knowledge_base.file.store",
+		"mcp.server.get":            "mcp_server.get",
+		"mcp.server.test":           "mcp_server.test",
+		"monitoring.message.detail": "monitoring.message_details",
+	}
+	for canonical, native := range aliases {
+		for _, published := range []string{canonical, native} {
+			t.Run(published, func(t *testing.T) {
+				calls := 0
+				client := Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					calls++
+					if request.URL.Path != "/api/v1/operations" || request.Header.Get("Authorization") != "Bearer member-token" || request.Header.Get("X-API-Key") != "" {
+						t.Fatal("invalid member catalog request")
+					}
+					w := httptest.NewRecorder()
+					fmt.Fprintf(w, `{"operations":[{"id":"%s"},{"id":"file.document.upload"}]}`, published)
+					return w.Result(), nil
+				})}
+				caps, err := client.MemberCapabilities(context.Background(), Target{Endpoint: "https://core.invalid", UserToken: "member-token"})
+				if err != nil || calls != 1 || !caps.Operations[published] || !caps.Operations["file.document.upload"] {
+					t.Fatalf("catalog=%+v calls=%d err=%v", caps, calls, err)
 				}
-				operations := make([]map[string]string, len(identifiers))
-				for index, identifier := range identifiers {
-					operations[index] = map[string]string{"id": identifier}
+				for _, alias := range aliases {
+					if caps.Operations[alias] != (alias == native) {
+						t.Errorf("published %s: unexpected capability %s=%t", published, alias, caps.Operations[alias])
+					}
 				}
-				_ = json.NewEncoder(writer).Encode(map[string]any{"operations": operations})
-			}))
-			defer server.Close()
-			capabilities, err := (Client{}).MemberCapabilities(context.Background(), Target{Endpoint: server.URL, UserToken: "member-token"})
-			if err != nil || calls != 1 {
-				t.Fatalf("catalog error=%v calls=%d", err, calls)
-			}
-			for _, identifier := range append(identifiers, native...) {
-				if !capabilities.Operations[identifier] {
-					t.Errorf("catalog operation missing %s", identifier)
+				if caps.Operations["mcp_server.update"] || caps.Operations["task.get"] {
+					t.Fatal("catalog inferred unadvertised operations")
 				}
-			}
-			if capabilities.Operations["knowledge_base.create"] || capabilities.Operations["knowledge_base.file.delete"] || capabilities.Operations["mcp_server.update"] || capabilities.Operations["task.get"] {
-				t.Fatal("catalog inferred unadvertised operations")
-			}
-		})
+			})
+		}
 	}
 }
 

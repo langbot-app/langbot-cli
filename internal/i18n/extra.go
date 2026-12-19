@@ -195,6 +195,13 @@ func init() {
 		"Pull images": "拉取镜像", "Start containers": "启动容器", "Stop containers": "停止容器", "Restart containers": "重启容器",
 		"Resolve deployment": "定位部署", "Enable startup": "开启自启", "Disable startup": "关闭自启", "Inspect startup": "查看自启",
 		"Back up data": "备份数据", "Download update": "下载更新", "Replace executable": "替换可执行文件", "Write deployment assets": "写入部署资产",
+
+		"Get one knowledge-base document by its UUID":                             "按 UUID 查看单个知识库文档",
+		"Knowledge-base document not found":                                       "未找到知识库文档",
+		"Server returned an invalid knowledge-base document identity":             "服务端返回的知识库文档身份无效",
+		"Server did not confirm the document's knowledge-base or Workspace scope": "服务端未能确认文档所属知识库或 Workspace",
+		"Several knowledge-base documents have the requested UUID":                "多个知识库文档具有所请求的 UUID",
+
 		"Windows reports the startup entry as inactive while the instance is stopped; start the instance to restore it.": "Windows 在实例停止期间将启动项显示为未激活；启动实例后会恢复。",
 
 		"Inspect the recorded message for this failed Chat run":                                      "查看此次聊天试跑失败的消息详情",

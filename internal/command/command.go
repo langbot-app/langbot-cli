@@ -740,6 +740,11 @@ func newKnowledgeBaseCommand(service *app.Service, deps Dependencies, flags *glo
 			return service.KnowledgeBaseFileList(cmd.Context(), args[0], connectionOptions(flags))
 		})
 	}})
+	files.AddCommand(&cobra.Command{Use: "get <kb-id> <document-id>", Short: i18n.T("Get one knowledge-base document by its UUID"), Example: "  lbctl knowledge-base file get <kb-id> <document-id>\n  lbctl --as-member knowledge-base file get <kb-id> <document-id> -o json", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		return emitCall(deps, flags, func() (app.Result, error) {
+			return service.KnowledgeBaseFileGet(cmd.Context(), args[0], args[1], connectionOptions(flags))
+		})
+	}})
 	var fileYes, fileDryRun bool
 	fileDelete := &cobra.Command{Use: "delete <id> <file-id>", Short: i18n.T("Delete a knowledge-base file"), Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		return emitCall(deps, flags, func() (app.Result, error) {

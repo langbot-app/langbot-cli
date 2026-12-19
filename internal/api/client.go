@@ -446,11 +446,28 @@ func (c Client) KnowledgeBaseDelete(ctx context.Context, target Target, identifi
 
 // KnowledgeBaseFiles 返回知识库文件列表。文件字段由服务端定义，连接凭据只做值替换。
 func (c Client) KnowledgeBaseFiles(ctx context.Context, target Target, identifier string) ([]any, error) {
+	return c.KnowledgeBaseFilesMatching(ctx, target, identifier, "", "")
+}
+
+// KnowledgeBaseFilesMatching asks for a recorded upload or document. Older Core
+// versions can return the full list, so callers must still check row identities.
+func (c Client) KnowledgeBaseFilesMatching(ctx context.Context, target Target, identifier, uploadID, documentUUID string) ([]any, error) {
 	path, err := resourcePath(knowledgeBasesPath, identifier)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.fetch(ctx, target, http.MethodGet, path+"/files")
+	path += "/files"
+	query := url.Values{}
+	if uploadID != "" {
+		query.Set("upload_id", uploadID)
+	}
+	if documentUUID != "" {
+		query.Set("document_uuid", documentUUID)
+	}
+	if len(query) != 0 {
+		path += "?" + query.Encode()
+	}
+	resp, err := c.fetch(ctx, target, http.MethodGet, path)
 	if err != nil {
 		return nil, err
 	}
@@ -1906,6 +1923,14 @@ func knownGetPath(path string) bool {
 		query, err := url.ParseQuery(path[queryIndex+1:])
 		if err != nil {
 			return false
+		}
+		if nestedPath(base, knowledgeBasesPath, 1, "files") {
+			for key, values := range query {
+				if (key != "upload_id" && key != "document_uuid") || len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+					return false
+				}
+			}
+			return len(query) > 0
 		}
 		if base == providersPath || identifierPath(base, providersPath) {
 			return validSecretProjectionQuery(query)

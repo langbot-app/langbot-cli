@@ -935,6 +935,51 @@ func (s *Service) KnowledgeBaseFileList(ctx context.Context, identifier string, 
 	return Result{Data: map[string]any{"files": files}, Meta: preflight.Meta()}, nil
 }
 
+func (s *Service) KnowledgeBaseFileGet(ctx context.Context, identifier, documentID string, options CheckOptions) (Result, error) {
+	if err := api.ValidateResourceID(identifier); err != nil {
+		return Result{}, err
+	}
+	if err := api.ValidateResourceID(documentID); err != nil {
+		return Result{}, err
+	}
+	preflight, err := s.readPreflight(ctx, "knowledge_base.file.list", "resource.view", options)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	files, err := (api.Client{Transport: s.deps.Transport}).KnowledgeBaseFilesMatching(ctx, readTarget(preflight), identifier, "", documentID)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	var document map[string]any
+	for _, item := range files {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Server returned an invalid knowledge-base document identity"))
+		}
+		uuid, ok := row["uuid"].(string)
+		if !ok || strings.TrimSpace(uuid) != uuid || strings.Contains(uuid, "***") || api.ValidateResourceID(uuid) != nil {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Server returned an invalid knowledge-base document identity"))
+		}
+		if uuid != documentID {
+			continue
+		}
+		if kb, present := row["kb_id"]; present && kb != identifier {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Server did not confirm the document's knowledge-base or Workspace scope"))
+		}
+		if workspace, present := row["workspace_uuid"]; present && preflight.Identity.WorkspaceUUID != "" && workspace != preflight.Identity.WorkspaceUUID {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Server did not confirm the document's knowledge-base or Workspace scope"))
+		}
+		if document != nil {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Several knowledge-base documents have the requested UUID"))
+		}
+		document = row
+	}
+	if document == nil {
+		return Result{Meta: preflight.Meta()}, result.New("not_found", i18n.T("Knowledge-base document not found"))
+	}
+	return Result{Data: map[string]any{"file": document}, Meta: preflight.Meta()}, nil
+}
+
 func (s *Service) KnowledgeBaseFileDelete(ctx context.Context, identifier, fileID string, confirmed, dryRun bool, options CheckOptions) (Result, error) {
 	if err := api.ValidateResourceID(identifier); err != nil {
 		return Result{}, err
@@ -956,7 +1001,7 @@ func (s *Service) KnowledgeBaseFileDelete(ctx context.Context, identifier, fileI
 	if err := client.KnowledgeBaseFileDelete(ctx, target, identifier, fileID); err != nil {
 		return Result{Meta: preflight.Meta()}, err
 	}
-	files, err := client.KnowledgeBaseFiles(ctx, target, identifier)
+	files, err := client.KnowledgeBaseFilesMatching(ctx, target, identifier, "", fileID)
 	data := writeResultData("knowledge_base.file.delete", fileID)
 	if err != nil {
 		return Result{Data: data, Meta: preflight.Meta()}, readbackError(err)

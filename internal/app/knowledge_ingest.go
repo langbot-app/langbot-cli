@@ -321,7 +321,7 @@ func (run *ingestJournalRun) advance(ctx context.Context, row *ingestJournalFile
 }
 
 func (run *ingestJournalRun) verify(ctx context.Context, row *ingestJournalFile) error {
-	files, err := run.client.KnowledgeBaseFiles(ctx, run.target, run.journal.KnowledgeBase)
+	files, err := run.client.KnowledgeBaseFilesMatching(ctx, run.target, run.journal.KnowledgeBase, row.FileID, row.DocumentUUID)
 	if err != nil {
 		row.Problem = "verification_unavailable"
 		return err

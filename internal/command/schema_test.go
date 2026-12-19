@@ -581,3 +581,22 @@ func hasOperationID(operations []schemaOperation, expected string) bool {
 }
 
 var _ io.Reader = (*panicReader)(nil)
+
+func TestKnowledgeBaseFileGetSchemaReusesReadOnlyListCapability(t *testing.T) {
+	got := executeSchemaForTest(t, "schema", "--command", "knowledge-base.file.get")
+	var envelope schemaEnvelope
+	if json.Unmarshal([]byte(got.output), &envelope) != nil || len(envelope.Data.Commands) != 1 {
+		t.Fatal(got.output)
+	}
+	item := envelope.Data.Commands[0]
+	if item.Mutating || item.RequiresYes || !item.RequiresConnection || item.RequiresSavedContext || len(item.Operations) != 1 || item.Operations[0].ID != "knowledge_base.file.list" || !strings.Contains(item.Examples, "--as-member") {
+		t.Fatal(got.output)
+	}
+	for _, lang := range []string{"en", "zh-Hans"} {
+		var out bytes.Buffer
+		code := Execute(context.Background(), []string{"knowledge-base", "file", "get", "--help", "--lang", lang}, Dependencies{Out: &out, Err: io.Discard})
+		if code != 0 || !strings.Contains(out.String(), "<kb-id>") || !strings.Contains(out.String(), "<document-id>") {
+			t.Fatalf("exit=%d %s", code, &out)
+		}
+	}
+}

@@ -391,6 +391,16 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			return renderResourceList(w, "operations", rows)
 		}
 		return nil
+	case "knowledge-base.file.get":
+		file, _ := data["file"].(map[string]any)
+		visible := map[string]any{"status": i18n.T("Unknown")}
+		fields := []string{"uuid", "name", "display_name", "file_name", "status"}
+		for _, key := range fields {
+			if value, exists := file[key]; exists {
+				visible[key] = value
+			}
+		}
+		return renderFields(w, visible, fields)
 	}
 	// 多步操作保留实际步骤和部分结果，不从退出码推断服务端状态。
 	if isAction(data) {

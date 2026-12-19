@@ -295,6 +295,8 @@ lbctl pipeline delete <uuid> --yes
 
 ### Knowledge Base
 
+可用 `knowledge-base file get <kb-id> <document-id>` 查看单个文档；这里的 ID 是文档 `uuid`（或进度记录中的 `document_uuid`），与上传 `file_id`、`artifact_id` 不同。JSON/YAML 在 `data.file` 保留文档字段，人工输出显示可见名称、UUID 和状态。失败、中断、缺失或未来新增的状态仍是文档数据，不会将读取成功改判为失败。命令只发一次带 UUID 过滤的文档查询，拒绝重复身份及响应中明确矛盾的归属。旧 Core 若忽略过滤，仅接受现有限长响应中的唯一匹配行；响应超限或无法确认时返回错误，不再请求全量列表。命令不读取本地进度文件，也不改变入库状态；成员可用 `--as-member`，沿用现有读取权限。
+
 ```sh
 lbctl knowledge-base list
 lbctl knowledge-base get <uuid>
@@ -302,6 +304,7 @@ lbctl knowledge-base create --file knowledge-base.yaml
 lbctl knowledge-base update <uuid> --file knowledge-base.yaml
 lbctl knowledge-base retrieve <uuid> --file query.yaml
 lbctl knowledge-base file list <uuid>
+lbctl knowledge-base file get <kb-id> <document-id>
 lbctl knowledge-base file delete <uuid> <file-id> --yes
 lbctl knowledge-base delete <uuid> --yes
 ```
@@ -358,7 +361,7 @@ lbctl knowledge-base ingest <uuid> --dir ./documents --journal ./ingest.json --r
 
 新版 CLI 可恢复 v1 和 v2 进度记录。只有确认上传回执包含可用 `artifact_id`、需要保留该 ID 时，记录才从 v1 升级为 v2；未收到可用 ID 时仍写 v1。旧 CLI 可读取 v1，含原件回执的 v2 记录需要新版 CLI。恢复旧 v1 记录会复用已确认上传，不会为了获取 Artifact ID 而重新上传。
 
-恢复时保留已完成文档，复用已确认上传。已提交和结果未知的提交通过知识库文档的 `file_name` 核对原上传 ID，绑定稳定文档 UUID 后优先核对该 UUID。记录模式下的等待轮询真实文档记录，Core 重启后任务 ID 可能复用。缺少确认上传 ID、对应文档缺失或提交存在歧义时，会保留记录并以未确定结果退出。此模式需要 `knowledge_base.file.list`，输入采用独立文档，ZIP 请先解压。进度文件与锁文件放在 `--dir` 内时会自动排除。`--dry-run` 校验计划，不创建进度记录。
+恢复时保留已完成文档，复用已确认上传。已提交和结果未知的提交通过知识库文档的 `file_name` 核对原上传 ID，绑定稳定文档 UUID 后优先核对该 UUID。记录模式按上传 ID 轮询匹配的文档记录，Core 重启后任务 ID 可能复用。旧版 Core 可能返回全部文档。若响应超过 CLI 的 1 MiB 上限，请保留进度文件，更新 Core 后用 `--resume` 继续。缺少确认上传 ID、对应文档缺失或提交存在歧义时，会保留记录并以未确定结果退出。此模式需要 `knowledge_base.file.list`，输入采用独立文档，ZIP 请先解压。进度文件与锁文件放在 `--dir` 内时会自动排除。`--dry-run` 校验计划，不创建进度记录。
 
 #### 检索效果回归
 

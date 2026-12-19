@@ -460,6 +460,35 @@ func TestKnowledgeJournalUsesDocumentIdentityAcrossTaskReuse(t *testing.T) {
 	}
 }
 
+func TestKnowledgeJournalRequestsOnlyMatchingDocuments(t *testing.T) {
+	const upload = "stored/a+b &c#d.txt"
+	row := ingestJournalFile{FileID: upload, Phase: "submitted"}
+	knownUUID := ""
+	calls := 0
+	run := ingestJournalRun{
+		journal: ingestJournal{WorkspaceUUID: "ws", KnowledgeBase: "kb"},
+		target:  api.Target{Endpoint: "https://core.invalid", APIKey: "private-key"},
+		client: api.Client{Transport: taskRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			query := req.URL.Query()
+			if req.Method != "GET" || req.URL.Path != "/api/v1/knowledge/bases/kb/files" || query.Get("upload_id") != upload || query.Get("document_uuid") != knownUUID || query.Has("document_uuid") != (knownUUID != "") {
+				t.Fatalf("unexpected document lookup: %s %s", req.Method, req.URL.RequestURI())
+			}
+			// Older Core versions include other uploads even when asked for a single one.
+			return taskResponse(`{"code":0,"data":{"files":[{"uuid":"neighbor","file_name":"unrelated","status":"failed"},{"uuid":"document-1","workspace_uuid":"ws","kb_id":"kb","file_name":"stored/a+b &c#d.txt","status":"completed"}]}}`), nil
+		})},
+	}
+	for _, want := range []string{"", "document-1"} {
+		knownUUID = want
+		if err := run.verify(context.Background(), &row); err != nil || row.DocumentUUID != "document-1" || row.Phase != "completed" {
+			t.Fatalf("verify: %+v, %v", row, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("two journal checks made %d requests", calls)
+	}
+}
+
 func TestKnowledgeJournalRefusesAmbiguousOrForeignDocuments(t *testing.T) {
 	for _, kind := range []string{"duplicate", "workspace", "knowledge-base", "upload"} {
 		t.Run(kind, func(t *testing.T) {
@@ -1245,5 +1274,90 @@ func TestKnowledgeBatchKeepsPerFileOutcomesAndUsesOnePreflight(t *testing.T) {
 				t.Fatalf("lost partial state: %#v", data)
 			}
 		})
+	}
+}
+
+func TestKnowledgeBaseFileGetUsesOneScopedReadAndValidatesIdentity(t *testing.T) {
+	for _, member := range []bool{false, true} {
+		for _, test := range []struct{ name, files, wantKind string }{
+			{"completed", `[{"uuid":"doc","kb_id":"kb","workspace_uuid":"workspace","file_name":"visible.md","status":"completed","value":"test-secret"}]`, ""},
+			{"failed is data", `[{"uuid":"doc","kb_id":"kb","status":"failed"}]`, ""},
+			{"interrupted is data", `[{"uuid":"doc","status":"interrupted"}]`, ""},
+			{"future status is data", `[{"uuid":"doc","status":"reindexing"}]`, ""},
+			{"missing status is data", `[{"uuid":"doc"}]`, ""},
+			{"legacy ignores filter", `[{"uuid":"neighbor","kb_id":"other-kb","status":"failed"},{"uuid":"doc","kb_id":"kb","status":"processing"}]`, ""},
+			{"empty", `[]`, "not_found"},
+			{"other document", `[{"uuid":"neighbor","id":"doc"}]`, "not_found"},
+			{"id is not uuid", `[{"id":"doc"}]`, "incompatible"},
+			{"null row", `[null]`, "incompatible"},
+			{"scalar row", `["doc"]`, "incompatible"},
+			{"bad uuid type", `[{"uuid":42}]`, "incompatible"},
+			{"masked uuid", `[{"uuid":"***"}]`, "incompatible"},
+			{"duplicate", `[{"uuid":"doc"},{"uuid":"doc"}]`, "incompatible"},
+			{"other kb", `[{"uuid":"doc","kb_id":"foreign"}]`, "incompatible"},
+			{"empty kb", `[{"uuid":"doc","kb_id":""}]`, "incompatible"},
+			{"null kb", `[{"uuid":"doc","kb_id":null}]`, "incompatible"},
+			{"bad kb type", `[{"uuid":"doc","kb_id":3}]`, "incompatible"},
+			{"other workspace", `[{"uuid":"doc","workspace_uuid":"foreign"}]`, "incompatible"},
+			{"null workspace", `[{"uuid":"doc","workspace_uuid":null}]`, "incompatible"},
+			{"bad workspace type", `[{"uuid":"doc","workspace_uuid":{}}]`, "incompatible"},
+			{"over limit", `[{"uuid":"doc","text":"` + strings.Repeat("x", 1<<20) + `"}]`, "incompatible"},
+		} {
+			t.Run(fmt.Sprintf("member=%t/%s", member, test.name), func(t *testing.T) {
+				calls := 0
+				transport := taskRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+					if request.Method != http.MethodGet {
+						t.Fatalf("unexpected write: %s", request.Method)
+					}
+					switch request.URL.Path {
+					case "/api/v1/system/context":
+						return taskResponse(`{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"key","permissions":["resource.view"]}}`), nil
+					case "/api/v1/system/capabilities":
+						return taskResponse(`{"code":0,"data":{"schema_version":1,"operations":{"knowledge_base.file.list":{"supported":true}}}}`), nil
+					case "/api/v1/workspaces/current":
+						return taskResponse(`{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":["resource.view"]}}`), nil
+					case "/api/v1/operations":
+						return taskResponse(`{"operations":[{"id":"knowledge.file.list"}]}`), nil
+					case "/api/v1/knowledge/bases/kb/files":
+						calls++
+						if request.URL.RawQuery != "document_uuid=doc" {
+							t.Fatalf("unscoped or wrong filter: %s", request.URL)
+						}
+						if member && (request.Header.Get("Authorization") != "Bearer test-secret" || request.Header.Get("X-API-Key") != "") || !member && (request.Header.Get("X-API-Key") != "test-secret" || request.Header.Get("Authorization") != "") {
+							t.Fatal("caller identity changed")
+						}
+						return taskResponse(`{"code":0,"data":{"files":` + test.files + `}}`), nil
+					default:
+						t.Fatalf("unexpected route %s", request.URL.Path)
+						return nil, nil
+					}
+				})
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				service := New(Dependencies{Transport: transport, LookupEnv: func(name string) (string, bool) {
+					return "test-secret", name == "KEY" || member && name == "LANGBOT_USER_TOKEN"
+				}, DefaultConfigPath: func() (string, error) { return path, nil }})
+				if _, err := service.ContextAdd("test", "https://core.invalid", "KEY", "workspace", ""); err != nil {
+					t.Fatal(err)
+				}
+				ctx := context.Background()
+				if member {
+					ctx = config.AsMember(ctx)
+				}
+				value, err := service.KnowledgeBaseFileGet(ctx, "kb", "doc", CheckOptions{Context: "test", ContextSet: true})
+				if calls != 1 || test.wantKind == "" && err != nil || test.wantKind != "" && result.AsError(err).Kind != test.wantKind {
+					t.Fatalf("calls=%d value=%+v err=%v", calls, value, err)
+				}
+				if err != nil {
+					if value.Data != nil {
+						t.Fatalf("returned unconfirmed/foreign row: %+v", value)
+					}
+				} else {
+					row := value.Data.(map[string]any)["file"].(map[string]any)
+					if row["uuid"] != "doc" || row["value"] == "test-secret" {
+						t.Fatalf("unsafe row=%v", row)
+					}
+				}
+			})
+		}
 	}
 }
