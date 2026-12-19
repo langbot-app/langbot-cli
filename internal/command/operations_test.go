@@ -1641,6 +1641,67 @@ func TestAgentDebugAttachmentsAcceptExactSizeAndCombinedCountBoundaries(t *testi
 	assertAgentDebugAttachments(t, agentDebugAttachmentSummary(t, output, "json"), files, "uploaded")
 }
 
+func TestKnowledgeReferencesReadsOnePage(t *testing.T) {
+	const endpoint = "/api/v1/operations/knowledge.base.references"
+	server := &httptest.Server{URL: "https://reference-test.invalid"}
+	var requests, reads int
+	missing := false
+	transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		w := httptest.NewRecorder()
+		if operationPreflight(w, r, true) {
+			return w.Result(), nil
+		}
+		if r.Method != http.MethodPost || r.URL.Path != endpoint {
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		reads++
+		if missing {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"code":"unknown_operation","msg":"Unknown operation"}`)
+			return w.Result(), nil
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"kb_uuid": "kb-test", "limit": float64(2), "offset": float64(3)}
+		if !reflect.DeepEqual(body, want) {
+			t.Fatalf("body = %v, want %v", body, want)
+		}
+		fmt.Fprint(w, `{"code":0,"data":{"kb_uuid":"kb-test","scope":"saved_static_configuration","rows":[],"limit":2,"offset":3,"total":10,"next_offset":5}}`)
+		return w.Result(), nil
+	})
+	args := []string{"knowledge-base", "references", "kb-test"}
+	for _, tc := range []struct {
+		input string
+		flags []string
+	}{
+		{"", []string{"--limit", "2", "--offset", "3"}},
+		{"offset: 3", []string{"--file", "-", "--limit", "2"}},
+	} {
+		before := reads
+		code, output := operationCLITransport(t, server, tc.input, transport, append(args, tc.flags...)...)
+		var page struct{ Data map[string]any }
+		if code != 0 || reads != before+1 || json.Unmarshal([]byte(output), &page) != nil || page.Data["next_offset"] != float64(5) || page.Data["scope"] != "saved_static_configuration" {
+			t.Fatalf("exit %d, read delta %d: %s", code, reads-before, output)
+		}
+	}
+	for _, flags := range [][]string{{"--limit", "0"}, {"--limit", "201"}, {"--offset", "-1"}, {"--file", "-", "--limit", "2"}} {
+		before := requests
+		code, output := operationCLITransport(t, server, "limit: 2", transport, append(args, flags...)...)
+		if code != 2 || requests != before {
+			t.Fatalf("%v: exit %d, requests %d: %s", flags, code, requests-before, output)
+		}
+	}
+	missing = true
+	before := reads
+	code, output := operationCLITransport(t, server, "", transport, args...)
+	if code == 0 || reads != before+1 || !strings.Contains(output, "unknown_operation") {
+		t.Fatalf("older Core: exit %d, read delta %d: %s", code, reads-before, output)
+	}
+}
+
 func TestAgentDebugAttachmentsRequirePermissionsAndConfirmationBeforeUpload(t *testing.T) {
 	file := agentDebugAttachmentFiles(t)[0]
 	for _, permission := range []string{"resource.view", "resource.manage", "runtime.operate", "confirmation"} {

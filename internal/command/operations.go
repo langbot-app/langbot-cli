@@ -46,6 +46,7 @@ var friendlyOperations = []operationCommand{
 	{"workflow versions list", "workflow.version.list", "workflow_uuid", false},
 	{"workflow versions get", "workflow.version.get", "workflow_uuid version", false},
 	{"workflow versions restore", "workflow.version.restore", "workflow_uuid version", false},
+	{"knowledge-base references", "knowledge.base.references", "kb_uuid", false},
 	{"workflow table list", "workflow.table.list", "", false},
 	{"workflow table get", "workflow.table.get", "table_uuid", false},
 	{"workflow table create", "workflow.table.create", "", false},
@@ -485,6 +486,21 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 					return app.Result{}, err
 				}
 			}
+			if spec.id == "knowledge.base.references" {
+				for _, field := range []string{"limit", "offset"} {
+					if !cmd.Flags().Changed(field) {
+						continue
+					}
+					if _, exists := body[field]; exists {
+						return app.Result{}, result.New("input", fmt.Sprintf(i18n.T("Specify %s either as a flag or in --file"), field))
+					}
+					value, _ := cmd.Flags().GetInt64(field)
+					if value < 0 || field == "limit" && (value < 1 || value > 200) {
+						return app.Result{}, result.New("input", i18n.T("Reference limit must be 1..200 and offset must be non-negative"))
+					}
+					body[field] = value
+				}
+			}
 			if len(workflows) > 0 {
 				if _, exists := body["pipeline_ids"]; exists {
 					return app.Result{}, result.New("input", i18n.T("Choose --workflow or pipeline_ids in --file"))
@@ -710,6 +726,14 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 			return emitCommand(diagnostics, flags, app.Result{Meta: value.Meta}, err)
 		}
 		return nil
+	}
+	if spec.id == "knowledge.base.references" {
+		_ = cmd.Flags().MarkHidden("yes")
+		cmd.Short = i18n.T("Find saved references to a knowledge base")
+		cmd.Long += "\n" + i18n.T("Covers saved Chat and Agent settings, Workflow knowledge and Agent nodes, and Bot event routes to those resources. Runtime and plugin-selected targets may differ. Use next_offset for the next page.")
+		cmd.Example = "  lbctl knowledge-base references <kb_uuid> --limit 25 -o json"
+		cmd.Flags().Int64("limit", 50, i18n.T("Maximum references per page (1..200)"))
+		cmd.Flags().Int64("offset", 0, i18n.T("Number of reference rows to skip"))
 	}
 	parent.AddCommand(cmd)
 }

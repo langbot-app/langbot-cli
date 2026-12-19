@@ -327,6 +327,7 @@ Read one document with `knowledge-base file get <kb-id> <document-id>`. The ID i
 ```sh
 lbctl knowledge-base list
 lbctl knowledge-base get <uuid>
+lbctl knowledge-base references <uuid> --limit 25 -o json
 lbctl knowledge-base create --file knowledge-base.yaml
 lbctl knowledge-base update <uuid> --file knowledge-base.yaml
 lbctl knowledge-base retrieve <uuid> --file query.yaml
@@ -335,6 +336,8 @@ lbctl knowledge-base file get <kb-id> <document-id>
 lbctl knowledge-base file delete <uuid> <file-id> --yes
 lbctl knowledge-base delete <uuid> --yes
 ```
+
+`knowledge-base references` covers saved Chat and Agent settings, Workflow knowledge and Agent nodes, and Bot event routes to those resources. Unresolved targets appear separately. Use `next_offset` as `--offset` to read the next page. Runtime selections can differ.
 
 For a versioned LangRAG base, use the file ID from `kb file list`. Read the current version before editing. Prefer `edit` for small changes. It replaces exactly one matching passage and keeps the rest of the document intact.
 

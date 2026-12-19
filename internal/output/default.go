@@ -337,6 +337,10 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			}
 			return nil
 		}
+	case "knowledge-base.references":
+		if rows, ok := data["rows"].([]any); ok && data["scope"] == "saved_static_configuration" {
+			return renderKnowledgeReferences(w, data, rows)
+		}
 	case "install", "adopt", "start", "stop", "restart", "upgrade", "uninstall":
 		return renderLocalAction(w, data)
 	case "upgrade.backups":
@@ -499,6 +503,81 @@ func renderIngestBatch(w io.Writer, data map[string]any) error {
 		}
 	}
 	return nil
+}
+
+func renderKnowledgeReferences(w io.Writer, data map[string]any, rows []any) error {
+	if _, err := fmt.Fprintf(w, i18n.T("Saved configuration for knowledge base %s — %d rows on this page, %s total\n"), displayCell(data["kb_uuid"]), len(rows), displayCell(data["total"])); err != nil {
+		return err
+	}
+	kindLabel := func(value any) string {
+		switch value {
+		case "pipeline":
+			return i18n.T("Chat")
+		case "workflow":
+			return i18n.T("Workflow")
+		case "bot":
+			return "Bot"
+		case "agent":
+			return "Agent"
+		}
+		return displayCell(value)
+	}
+	for _, item := range rows {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return renderValue(w, item, "")
+		}
+		var details []string
+		switch row["relation"] {
+		case "direct":
+			details = append(details, i18n.T("Direct reference"))
+		case "bot_route":
+			details = append(details, fmt.Sprintf(i18n.T("Via route %s to %s %s"), displayCell(row["route_id"]), kindLabel(row["target_kind"]), displayCell(row["target_uuid"])))
+		case "uncertain":
+			reason := displayCell(row["reason"])
+			switch reason {
+			case "runner_unavailable":
+				reason = i18n.T("Runner unavailable")
+			case "invalid_configuration":
+				reason = i18n.T("Invalid configuration")
+			case "dynamic_target":
+				reason = i18n.T("Dynamic target")
+			}
+			details = append(details, fmt.Sprintf(i18n.T("Unresolved (%s)"), reason))
+		default:
+			details = append(details, displayCell(row["relation"]))
+		}
+		if node := row["node_id"]; node != nil {
+			details = append(details, fmt.Sprintf(i18n.T("Node %s"), displayCell(node)))
+		}
+		if runner := row["runner_id"]; runner != nil {
+			details = append(details, fmt.Sprintf(i18n.T("Runner %s"), displayCell(runner)))
+		}
+		if enabled, ok := row["enabled"].(bool); ok {
+			label := i18n.T("Disabled")
+			if enabled {
+				label = i18n.T("Enabled")
+			}
+			details = append(details, label)
+		}
+		if enabled, ok := row["route_enabled"].(bool); ok {
+			label := i18n.T("Route disabled")
+			if enabled {
+				label = i18n.T("Route enabled")
+			}
+			details = append(details, label)
+		}
+		if _, err := fmt.Fprintf(w, "%s %s [%s] — %s\n", kindLabel(row["kind"]), displayCell(row["name"]), displayCell(row["uuid"]), strings.Join(details, " · ")); err != nil {
+			return err
+		}
+	}
+	if next := data["next_offset"]; next != nil {
+		if _, err := fmt.Fprintf(w, i18n.T("Next page: --offset %s\n"), displayCell(next)); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintln(w, i18n.T("This report covers saved configuration. Runtime selections may differ."))
+	return err
 }
 
 func renderLocalAction(w io.Writer, data map[string]any) error {

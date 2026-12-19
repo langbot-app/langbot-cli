@@ -27,6 +27,33 @@ func TestArtifactCollectHumanOutputRetainsPartialDeliveryEvidence(t *testing.T) 
 	}
 }
 
+func TestKnowledgeReferencesShowsScopeRelationsAndNextPage(t *testing.T) {
+	rows := []any{
+		map[string]any{"kind": "workflow", "name": "Support", "uuid": "flow-id", "relation": "direct", "node_id": "node-a", "enabled": false},
+		map[string]any{"kind": "bot", "name": "Chat Bot", "uuid": "bot-id", "relation": "bot_route", "route_id": "weekend", "target_kind": "workflow", "target_uuid": "flow-id", "enabled": true, "route_enabled": false},
+		map[string]any{"kind": "pipeline", "name": "Old Chat", "uuid": "chat-id", "relation": "uncertain", "runner_id": "runner-id", "reason": "runner_unavailable"},
+	}
+	data := map[string]any{"scope": "saved_static_configuration", "kb_uuid": "kb-id", "total": 8, "rows": rows, "next_offset": 3}
+	var out bytes.Buffer
+	if err := RenderCommand(&out, map[string]any{"ok": true, "data": data}, FormatDefault, "knowledge-base.references"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"知识库 kb-id", "本页 3 条，共 8 条", "Support [flow-id]", "直接引用", "节点 node-a", "经路由 weekend 指向", "路由已停用", "无法判定（Runner 不可用）", "Runner runner-id", "--offset 3", "实际运行可能选择其他资源"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in %s", want, out.String())
+		}
+	}
+	delete(data, "next_offset")
+	data["rows"] = []any{}
+	out.Reset()
+	if err := RenderCommand(&out, map[string]any{"ok": true, "data": data}, FormatDefault, "knowledge-base.references"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "本页 0 条，共 8 条") || strings.Contains(out.String(), "--offset") {
+		t.Fatalf("empty final page: %s", out.String())
+	}
+}
+
 func TestJournalIngestOutputShowsConfirmationPhases(t *testing.T) {
 	var out bytes.Buffer
 	value := map[string]any{"ok": false, "error": map[string]any{"type": "journal_unresolved", "message": "保留进度记录"}, "data": map[string]any{

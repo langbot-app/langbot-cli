@@ -300,6 +300,7 @@ lbctl pipeline delete <uuid> --yes
 ```sh
 lbctl knowledge-base list
 lbctl knowledge-base get <uuid>
+lbctl knowledge-base references <uuid> --limit 25 -o json
 lbctl knowledge-base create --file knowledge-base.yaml
 lbctl knowledge-base update <uuid> --file knowledge-base.yaml
 lbctl knowledge-base retrieve <uuid> --file query.yaml
@@ -308,6 +309,8 @@ lbctl knowledge-base file get <kb-id> <document-id>
 lbctl knowledge-base file delete <uuid> <file-id> --yes
 lbctl knowledge-base delete <uuid> --yes
 ```
+
+`knowledge-base references` 列出已保存的 Chat 和 Agent 配置、工作流的知识库节点和 Agent 节点，以及指向这些资源的 Bot 事件路由。无法判断的目标会单独标明。把返回的 `next_offset` 传入 `--offset` 即可读取下一页。实际运行可能选择其他资源。
 
 对支持版本管理的 LangRAG 知识库，先从 `kb file list` 获取文件 ID，再读取当前版本。小范围修改优先使用 `edit`，原文必须恰好匹配一处，其他内容会保留。
 

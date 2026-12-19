@@ -22,6 +22,7 @@ var friendlyOperationDetails = map[string]operationDetails{
 	"workflow.version.list":             {"read", "resource.view", false, false, "workflow_uuid"},
 	"workflow.version.get":              {"read", "resource.view", false, false, "version workflow_uuid"},
 	"workflow.version.restore":          {"write", "resource.manage", true, false, "version workflow_uuid"},
+	"knowledge.base.references":         {"read", "resource.view", false, false, "kb_uuid limit offset"},
 	"workflow.table.list":               {"read", "resource.view", false, false, ""},
 	"workflow.table.get":                {"read", "resource.view", false, false, "table_uuid"},
 	"workflow.table.create":             {"write", "resource.manage", true, false, "columns description name"},
