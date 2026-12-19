@@ -68,6 +68,8 @@ func (c Client) MemberCapabilities(ctx context.Context, target Target) (Capabili
 		"knowledge.base.retrieve":   "knowledge_base.retrieve",
 		"knowledge.file.list":       "knowledge_base.file.list",
 		"knowledge.file.store":      "knowledge_base.file.store",
+		"mcp.server.get":            "mcp_server.get",
+		"mcp.server.test":           "mcp_server.test",
 		"monitoring.message.detail": "monitoring.message_details",
 	}
 	for _, value := range operations {

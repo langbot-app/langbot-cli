@@ -84,12 +84,13 @@ func TestMemberContextPreservesOptionalInstanceIdentity(t *testing.T) {
 	}
 }
 
-func TestMemberCapabilitiesRecognizesKnowledgeCatalogNames(t *testing.T) {
+func TestMemberCapabilitiesRecognizesCatalogNames(t *testing.T) {
 	for _, canonical := range []bool{true, false} {
 		t.Run(fmt.Sprintf("canonical_%t", canonical), func(t *testing.T) {
-			identifiers := []string{"knowledge_base.list", "knowledge_base.get", "knowledge_base.retrieve", "knowledge_base.file.list", "knowledge_base.file.store", "file.document.upload"}
+			native := []string{"knowledge_base.list", "knowledge_base.get", "knowledge_base.retrieve", "knowledge_base.file.list", "knowledge_base.file.store", "mcp_server.get", "mcp_server.test", "monitoring.message_details", "file.document.upload"}
+			identifiers := native
 			if canonical {
-				identifiers = []string{"knowledge.base.list", "knowledge.base.get", "knowledge.base.retrieve", "knowledge.file.list", "knowledge.file.store", "file.document.upload"}
+				identifiers = []string{"knowledge.base.list", "knowledge.base.get", "knowledge.base.retrieve", "knowledge.file.list", "knowledge.file.store", "mcp.server.get", "mcp.server.test", "monitoring.message.detail", "file.document.upload"}
 			}
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -108,13 +109,13 @@ func TestMemberCapabilitiesRecognizesKnowledgeCatalogNames(t *testing.T) {
 			if err != nil || calls != 1 {
 				t.Fatalf("catalog error=%v calls=%d", err, calls)
 			}
-			for _, identifier := range append(identifiers, "knowledge_base.list", "knowledge_base.get", "knowledge_base.retrieve", "knowledge_base.file.list", "knowledge_base.file.store") {
+			for _, identifier := range append(identifiers, native...) {
 				if !capabilities.Operations[identifier] {
 					t.Errorf("catalog operation missing %s", identifier)
 				}
 			}
-			if capabilities.Operations["knowledge_base.create"] || capabilities.Operations["knowledge_base.file.delete"] {
-				t.Fatal("catalog inferred unadvertised knowledge operations")
+			if capabilities.Operations["knowledge_base.create"] || capabilities.Operations["knowledge_base.file.delete"] || capabilities.Operations["mcp_server.update"] || capabilities.Operations["task.get"] {
+				t.Fatal("catalog inferred unadvertised operations")
 			}
 		})
 	}
