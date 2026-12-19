@@ -6,11 +6,36 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/langbot-app/langbot-cli/internal/result"
 )
+
+func TestPluginGetIncludesOnlyRecognizedComponentKinds(t *testing.T) {
+	body := `{"code":0,"data":{"plugin":{"enabled":true,"components":[
+		{"manifest":{"manifest":{"kind":"Webhook","metadata":{"name":"inbox_2"}}}},
+		{"manifest":{"manifest":{"kind":"Command"}}},{"manifest":{"manifest":{"kind":"Command"}}},
+		{"manifest":{"manifest":{"kind":"Parser"}}},{"manifest":{"manifest":{"kind":"private-marker"}}},
+		{"manifest":{"kind":"Tool"}},null]}}}`
+	client := Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	plugin, err := client.PluginGet(t.Context(), Target{Endpoint: "http://example.test", APIKey: "key"}, "Fixture", "Receiver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds, _ := plugin["component_kinds"].([]string)
+	if !slices.Equal(kinds, []string{"Command", "Parser", "Webhook"}) || plugin["component_count"] != 7 || plugin["components"] != nil {
+		t.Fatalf("unexpected component projection: %#v", plugin)
+	}
+	body = strings.ReplaceAll(body, "inbox_2", "not/a/webhook")
+	plugin, err = client.PluginGet(t.Context(), Target{Endpoint: "http://example.test", APIKey: "key"}, "Fixture", "Receiver")
+	if err != nil || slices.Contains(plugin["component_kinds"].([]string), "Webhook") {
+		t.Fatalf("invalid Webhook metadata should not advertise a usable webhook: %#v, %v", plugin, err)
+	}
+}
 
 func TestPluginAndSkillReadsUseSafeProjectionsAndValidatedPaths(t *testing.T) {
 	client := Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {

@@ -90,14 +90,19 @@ func newSandboxConfigCommand(service *app.Service, deps Dependencies, flags *glo
 			cmd.Short = i18n.T("Save workspace sandbox settings and verify by reading back")
 			cmd.Long = i18n.T("Save backend, E2B connection and resource limits; requires --yes. Only new tasks are affected; existing tasks and MCP connections retain their snapshots. Core preserves omitted E2B credentials and validates whether changing URLs requires new credentials.")
 			cmd.Example = i18n.Punct("  # sandbox.yaml：{\"backend\":\"docker\",\"limits\":{\"timeout_sec\":60}}\n  lbctl sandbox config update --file sandbox.yaml --dry-run\n  lbctl sandbox config update --file sandbox.yaml --yes")
+			cmd.Example += "\n  echo '{\"backend\":\"e2b\",\"e2b_source\":\"platform\"}' | lbctl sandbox config update --file - --dry-run"
 		case "check":
 			cmd.Short = i18n.T("Check draft E2B connectivity without saving or creating a sandbox")
 			cmd.Long = i18n.T("Check connectivity using draft or current E2B settings without saving or creating a sandbox. Draft format: {e2b:{api_url,sandbox_url,template}}; inject credentials with --e2b-api-key-env.")
-			cmd.Example = "  lbctl sandbox config check\n  lbctl sandbox config check --file e2b.yaml --e2b-api-key-env E2B_API_KEY"
+			cmd.Example = "  lbctl sandbox config check\n  lbctl sandbox config check --file e2b.yaml --e2b-api-key-env E2B_API_KEY\n  echo '{\"e2b_source\":\"platform\"}' | lbctl sandbox config check --file -"
 		case "test":
 			cmd.Short = i18n.T("Explicitly create, execute and clean up a temporary E2B sandbox")
 			cmd.Long = i18n.T("Test consumes E2B quota and may incur charges; requires --yes. Core creates a temporary sandbox, executes verification and deletes it without saving configuration. Test or cleanup failure returns nonzero and preserves diagnostics. Use --timeout 2m to allow creation and cleanup; after a timeout inspect server state before retrying.")
-			cmd.Example = "  lbctl --timeout 2m sandbox config test --file e2b.yaml --e2b-api-key-env E2B_API_KEY --yes"
+			cmd.Example = "  # e2b.yaml  {\"e2b_source\":\"workspace\"}\n  lbctl --timeout 2m sandbox config test --file e2b.yaml --e2b-api-key-env E2B_API_KEY --yes"
+			cmd.Long += "\n\n" + i18n.T("Use lbctl sandbox config check for platform sandboxes. An explicit workspace test requires a key. Omit the file to test the current configuration.")
+		}
+		if action != "test" {
+			cmd.Long += "\n\n" + i18n.T("Set e2b_source to platform for managed E2B or workspace to reuse saved credentials. Only workspace accepts a draft with this selector and requires a key for the draft.")
 		}
 		cmd.Flags().StringVar(&file, "file", "", i18n.T("JSON/YAML request body file; use - to read stdin; optional for check/test"))
 		cmd.Flags().StringVar(&keyEnv, "e2b-api-key-env", "", i18n.T("Read E2B API Key from the specified environment variable; do not save in CLI context"))

@@ -181,6 +181,7 @@ func applyTimeout(connection *Connection, opts Options, getenv func(string) (str
 	}
 	if !present {
 		connection.Timeout = defaultTimeout
+		connection.TimeoutIsDefault = true
 		return nil
 	}
 	if strings.TrimSpace(value) == "" {

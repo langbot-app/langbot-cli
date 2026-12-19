@@ -14,21 +14,221 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/langbot-app/langbot-cli/internal/app"
 	"go.yaml.in/yaml/v3"
 )
 
 type operationTransport func(*http.Request) (*http.Response, error)
+
+func TestPluginGetSuggestsOnlyApplicableReadAction(t *testing.T) {
+	deps := normalizeDependencies(Dependencies{LookupEnv: func(string) (string, bool) { return "", false }})
+	for _, tc := range []struct {
+		name, author     string
+		kinds            []string
+		enabled, pending bool
+		action           []string
+	}{
+		{"webhook", "CaseSensitive", []string{"Webhook", "Tool"}, true, false, []string{"plugin", "webhooks"}},
+		{"pending", "CaseSensitive", []string{"Webhook"}, true, true, []string{"plugin", "permissions", "get"}},
+		{"disabled", "CaseSensitive", []string{"Webhook"}, false, false, nil},
+		{"parser", "CaseSensitive", []string{"Parser"}, true, false, nil},
+		{"legacy", "CaseSensitive", nil, true, false, nil},
+		{"unknown identity", "", []string{"Webhook"}, true, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin := map[string]any{"name": "Receiver", "author": tc.author, "enabled": tc.enabled, "component_kinds": tc.kinds, "pending_confirmation": tc.pending}
+			value := enrichResult(deps, &globalFlags{commandPath: "plugin.get", context: "qa", apiKeyStdin: true}, app.Result{Data: map[string]any{"plugin": plugin}}, nil)
+			steps, _ := value.Meta["next_steps"].([]map[string]any)
+			if tc.action == nil {
+				if len(steps) != 0 {
+					t.Fatal(steps)
+				}
+				return
+			}
+			want := append([]string{"lbctl", "--context", "qa", "--api-key-stdin"}, tc.action...)
+			want = append(want, tc.author, "Receiver")
+			if len(steps) != 1 || !reflect.DeepEqual(steps[0]["argv"], want) {
+				t.Fatal(steps)
+			}
+		})
+	}
+}
 
 func artifactMetadataResponse(w http.ResponseWriter, identifier, digest string, size int) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
 		"id": identifier, "name": "../../same-name.bin", "size": size, "digest": digest,
 	}})
+}
+
+func TestPipelineRunMonitoringReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, id, pipeline, capability string
+		member                                 bool
+		code                                   int
+		action                                 []string
+	}{
+		{"failed", "failed", "-record", "p", "monitoring.message_details", false, 10, []string{"monitoring", "message", "--", "-record"}},
+		{"member failure", "failed", "record", "p", "monitoring.message.detail", true, 10, []string{"monitoring", "message", "--", "record"}},
+		{"Core timeout", "unknown", "person_websocket_p:fixture", "p", "monitoring.messages", false, 7, []string{"monitoring", "messages", "--pipeline", "p", "--session", "person_websocket_p:fixture"}},
+		{"no capability", "failed", "record", "p", "", false, 10, nil},
+		{"invalid message", "failed", "invalid/id", "p", "monitoring.message_details", false, 10, nil},
+		{"different target", "unknown", "session", "other", "monitoring.messages", false, 7, nil},
+		{"lost response", "", "", "", "monitoring.messages", false, 7, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := memberConfig(t, "https://core.example", "fixture-member")
+			auth := "--api-key-stdin"
+			if tc.member {
+				auth = "--as-member"
+			}
+			var out bytes.Buffer
+			posted := 0
+			deps := Dependencies{In: strings.NewReader("fixture-key\n"), Out: &out, Err: &out, Version: "test", LookupEnv: func(string) (string, bool) { return "", false },
+				Transport: operationTransport(func(r *http.Request) (*http.Response, error) {
+					var body string
+					switch r.URL.Path {
+					case "/api/v1/system/context":
+						body = `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"fixture","permissions":["resource.view","runtime.operate"]}}`
+					case "/api/v1/workspaces/current":
+						body = `{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":["resource.view","runtime.operate"]}}`
+					case "/api/v1/system/capabilities":
+						ops := map[string]any{"pipeline.get": map[string]bool{"supported": true}, "pipeline.run": map[string]bool{"supported": true}}
+						if tc.capability != "" {
+							ops[tc.capability] = map[string]bool{"supported": true}
+						}
+						encoded, _ := json.Marshal(ops)
+						body = fmt.Sprintf(`{"code":0,"data":{"schema_version":1,"operations":%s}}`, encoded)
+					case "/api/v1/operations":
+						body = fmt.Sprintf(`{"operations":[{"id":"pipeline.get"},{"id":"pipeline.run"},{"id":%q}]}`, tc.capability)
+					case "/api/v1/pipelines/p/run":
+						posted++
+						if tc.status == "" {
+							return nil, io.ErrUnexpectedEOF
+						}
+						field := "message_id"
+						if tc.status == "unknown" {
+							field = "session_id"
+						}
+						body = fmt.Sprintf(`{"code":0,"data":{"status":%q,"pipeline_uuid":%q,%q:%q}}`, tc.status, tc.pipeline, field, tc.id)
+					default:
+						t.Fatalf("unexpected request: %s", r.URL.Path)
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				}),
+			}
+			code := executeChinese(t.Context(), []string{"--config", path, "--context", "test", auth, "-o", "json", "pipeline", "run", "p", "--message", "fixture"}, deps)
+			var receipt struct {
+				Meta struct {
+					NextSteps []struct{ Argv []string } `json:"next_steps"`
+				}
+			}
+			if err := json.Unmarshal(out.Bytes(), &receipt); err != nil || code != tc.code || posted != 1 {
+				t.Fatalf("code=%d run requests=%d: %s", code, posted, out.String())
+			}
+			if tc.action == nil {
+				for _, step := range receipt.Meta.NextSteps {
+					if slices.Contains(step.Argv, "monitoring") {
+						t.Fatalf("fabricated locator %v", step.Argv)
+					}
+				}
+				return
+			}
+			want := append([]string{"lbctl", "--config", path, "--context", "test", auth}, tc.action...)
+			if len(receipt.Meta.NextSteps) != 1 || !reflect.DeepEqual(receipt.Meta.NextSteps[0].Argv, want) {
+				t.Fatalf("incorrect readback: %s", out.String())
+			}
+		})
+	}
+}
+
+func TestPipelineRunRequestDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, flag, env, saved string
+		preflight, run         time.Duration
+		parent, dry            bool
+	}{
+		{name: "built-in", preflight: 30 * time.Second, run: 2 * time.Minute},
+		{name: "explicit default value", flag: "30s", preflight: 30 * time.Second, run: 30 * time.Second},
+		{name: "environment default value", env: "30s", preflight: 30 * time.Second, run: 30 * time.Second},
+		{name: "saved default value", saved: "30s", preflight: 30 * time.Second, run: 30 * time.Second},
+		{name: "flag before environment and context", flag: "11s", env: "20s", saved: "40s", preflight: 11 * time.Second, run: 11 * time.Second},
+		{name: "environment before context", env: "20s", saved: "40s", preflight: 20 * time.Second, run: 20 * time.Second},
+		{name: "shorter parent", preflight: 30 * time.Second, run: 2 * time.Minute, parent: true},
+		{name: "preview", preflight: 30 * time.Second, dry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			fixture := fmt.Sprintf(`version: 1
+contexts:
+  test:
+    endpoint: https://core.example
+    expected_workspace_uuid: workspace
+    credential: {type: env, name: TEST_KEY}
+    timeout: %q
+`, tc.saved)
+			if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			var parentDeadline time.Time
+			if tc.parent {
+				parentDeadline = time.Now().Add(5 * time.Second)
+				bounded, cancel := context.WithDeadline(ctx, parentDeadline)
+				defer cancel()
+				ctx = bounded
+			}
+			var out bytes.Buffer
+			reads, writes := 0, 0
+			start := time.Now()
+			deps := Dependencies{Out: &out, Err: &out, Version: "test", LookupEnv: func(name string) (string, bool) {
+				if name == "LANGBOT_TIMEOUT" {
+					return tc.env, tc.env != ""
+				}
+				return "fixture-key", name == "TEST_KEY"
+			}, Transport: operationTransport(func(r *http.Request) (*http.Response, error) {
+				want := tc.preflight
+				body := ""
+				switch r.URL.Path {
+				case "/api/v1/system/context":
+					reads++
+					body = `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"fixture","permissions":["resource.view","runtime.operate"]}}`
+				case "/api/v1/system/capabilities":
+					reads++
+					body = `{"code":0,"data":{"schema_version":1,"operations":{"pipeline.run":{"supported":true},"pipeline.get":{"supported":true}}}}`
+				case "/api/v1/pipelines/p/run":
+					writes++
+					want = tc.run
+					body = `{"code":0,"data":{"status":"completed"}}`
+				default:
+					t.Fatalf("unexpected request: %s", r.URL.Path)
+				}
+				deadline, ok := r.Context().Deadline()
+				if !ok || tc.parent && !deadline.Equal(parentDeadline) || !tc.parent && (deadline.Before(start.Add(want)) || deadline.After(time.Now().Add(want))) {
+					t.Fatalf("%s deadline %v, expected wait %v", r.URL.Path, deadline, want)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			args := []string{"--config", path, "--context", "test", "-o", "json", "pipeline", "run", "p", "--message", "fixture"}
+			if tc.flag != "" {
+				args = append(args, "--timeout", tc.flag)
+			}
+			if tc.dry {
+				args = append(args, "--dry-run")
+			}
+			code := executeChinese(ctx, args, deps)
+			if code != 0 || reads != 2 || tc.dry && writes != 0 || !tc.dry && writes != 1 {
+				t.Fatalf("code=%d reads=%d writes=%d: %s", code, reads, writes, out.String())
+			}
+		})
+	}
 }
 
 func TestArtifactCollectBinaryDuplicatesAndExistingFiles(t *testing.T) {
@@ -406,24 +606,223 @@ func operationCLIContext(t *testing.T, ctx context.Context, server *httptest.Ser
 
 func operationCLIFormatContext(t *testing.T, ctx context.Context, server *httptest.Server, input, format string, transport http.RoundTripper, arguments ...string) (int, string) {
 	t.Helper()
+	var output bytes.Buffer
+	code := operationCLIWithWriters(t, ctx, server.URL, input, format, transport, &output, &output, arguments...)
+	return code, output.String()
+}
+
+func operationCLIWithWriters(t *testing.T, ctx context.Context, endpoint, input, format string, transport http.RoundTripper, stdout, stderr io.Writer, arguments ...string) int {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	configuration := fmt.Sprintf("version: 1\ncurrent_context: test\ncontexts:\n  test:\n    endpoint: %s\n    expected_workspace_uuid: workspace\n    credential:\n      type: env\n      name: TEST_KEY\n", server.URL)
+	configuration := fmt.Sprintf("version: 1\ncurrent_context: test\ncontexts:\n  test:\n    endpoint: %s\n    expected_workspace_uuid: workspace\n    credential:\n      type: env\n      name: TEST_KEY\n", endpoint)
 	if err := os.WriteFile(path, []byte(configuration), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var output bytes.Buffer
 	prefix := []string{"--config", path}
 	if format != "" {
 		prefix = append(prefix, "-o", format)
 	}
-	code := executeChinese(ctx, append(prefix, arguments...), Dependencies{
-		In: strings.NewReader(input), Out: &output, Err: &output, Version: "test",
+	return executeChinese(ctx, append(prefix, arguments...), Dependencies{
+		In: strings.NewReader(input), Out: stdout, Err: stderr, Version: "test",
 		Transport: transport,
 		LookupEnv: func(name string) (string, bool) {
 			return "test-secret", name == "TEST_KEY" || name == "LANGBOT_USER_TOKEN"
 		},
 	})
-	return code, output.String()
+}
+
+func TestCreatedAPIKeyOutput(t *testing.T) {
+	const issued = "lbk_synthetic-once"
+	for _, tc := range []struct {
+		name, format, response string
+		flags                  []string
+		code, writes           int
+		raw                    bool
+		status                 int
+	}{
+		{name: "explicit", flags: []string{"--key-stdout", "--yes"}, writes: 1, raw: true},
+		{name: "member", flags: []string{"--as-member", "--key-stdout", "--yes"}, writes: 1, raw: true},
+		{name: "default redacts", flags: []string{"--yes"}, writes: 1},
+		{name: "JSON redacts", format: "json", flags: []string{"--yes"}, writes: 1},
+		{name: "YAML redacts", format: "yaml", flags: []string{"--yes"}, writes: 1},
+		{name: "generic call redacts", format: "json", flags: []string{"--yes"}, writes: 1},
+		{name: "confirmation required", flags: []string{"--key-stdout"}, code: 2},
+		{name: "extra argument", flags: []string{"extra", "--key-stdout", "--yes"}, code: 2},
+		{name: "invalid flag", flags: []string{"--oops", "--key-stdout", "--yes"}, code: 2},
+		{name: "format conflict", format: "json", flags: []string{"--key-stdout", "--yes"}, code: 2},
+		{name: "missing permission", flags: []string{"--key-stdout", "--yes"}, code: 4},
+		{name: "unavailable", flags: []string{"--key-stdout", "--yes"}, response: `{"key":"lbk_synthetic-once","secret_available":false}`, code: 8, writes: 1},
+		{name: "malformed", flags: []string{"--key-stdout", "--yes"}, response: `{"key":"lbk_synthetic-once\nsecond","secret_available":true}`, code: 8, writes: 1},
+		{name: "failed response", flags: []string{"--key-stdout", "--yes"}, status: 500, code: 10, writes: 1},
+		{name: "lost response", flags: []string{"--key-stdout", "--yes"}, code: 7, writes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.name == "missing permission" && r.URL.Path == "/api/v1/system/context" {
+					fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"key","permissions":["resource.view"]}}`)
+					return
+				}
+				if operationPreflight(w, r, true) {
+					return
+				}
+				if r.URL.Path == "/api/v1/operations/api_key.create" && r.Method == http.MethodGet {
+					fmt.Fprint(w, `{"id":"api_key.create","risk":"write","permission":"api_key.manage","side_effect":true}`)
+					return
+				}
+				if r.URL.Path != "/api/v1/operations/api_key.create" || r.Method != http.MethodPost {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				if tc.name == "member" && r.Header.Get("Authorization") != "Bearer test-secret" {
+					t.Error("member identity missing from create request")
+				}
+				writes.Add(1)
+				if tc.name == "lost response" {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, `{"code":"internal","data":{"key":"lbk_synthetic-once"},"msg":"lbk_synthetic-once"}`)
+					return
+				}
+				response := tc.response
+				if response == "" {
+					response = `{"key":"lbk_synthetic-once","secret_available":true,"id":42}`
+				}
+				fmt.Fprintf(w, `{"code":0,"data":%s}`, response)
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"api-key", "create", "--file", "-"}, tc.flags...)
+			if tc.name == "generic call redacts" {
+				args = []string{"op", "call", "api_key.create", "--file", "-", "--yes"}
+			}
+			code := operationCLIWithWriters(t, context.Background(), server.URL, `{"name":"fixture","scopes":["resource.view"]}`, tc.format, nil, &stdout, &stderr, args...)
+			if gotWrites := int(writes.Load()); code != tc.code || gotWrites != tc.writes {
+				t.Fatalf("exit=%d writes=%d diagnostics=%s", code, gotWrites, stderr.String())
+			}
+			if tc.raw {
+				if stdout.String() != issued+"\n" {
+					t.Error("expected only the newly created key and one newline")
+				}
+			} else if strings.Contains(stdout.String(), issued) || tc.code != 0 && stdout.Len() != 0 {
+				t.Error("unexpected stdout for redacted or failed output")
+			} else if tc.code == 0 && !strings.Contains(stdout.String(), "42") {
+				t.Error("redacted create omitted key metadata")
+			}
+			if strings.Contains(stderr.String(), issued) || strings.Contains(stdout.String()+stderr.String(), "test-secret") {
+				t.Error("credential appeared in diagnostics")
+			}
+		})
+	}
+}
+
+func TestInvitationCreateOutput(t *testing.T) {
+	const token = "lbi_synthetic"
+	const link = "https://private.example/langbot/invitations/accept#token=" + token
+	for _, tc := range []struct {
+		name, format                                  string
+		args                                          []string
+		generic, fail, lost, malformed, rejected, raw bool
+		writes                                        int
+	}{
+		{name: "human pipe", args: []string{"--yes"}, writes: 1},
+		{name: "json", format: "json", args: []string{"--yes"}, writes: 1},
+		{name: "yaml", format: "yaml", args: []string{"--yes"}, writes: 1},
+		{name: "generic", format: "json", args: []string{"--yes"}, generic: true, writes: 1},
+		{name: "raw", args: []string{"--link-stdout", "--yes"}, raw: true, writes: 1},
+		{name: "requires confirmation", args: []string{"--link-stdout"}, fail: true},
+		{name: "invalid config", args: []string{"--link-stdout", "--yes", "--config="}, fail: true},
+		{name: "format conflict", format: "json", args: []string{"--link-stdout", "--yes"}, fail: true},
+		{name: "lost response", args: []string{"--link-stdout", "--yes"}, fail: true, lost: true, writes: 1},
+		{name: "malformed issued link", args: []string{"--link-stdout", "--yes"}, fail: true, malformed: true, writes: 1},
+		{name: "server rejected", args: []string{"--link-stdout", "--yes"}, fail: true, rejected: true, writes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes int
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if operationPreflight(w, r, true) {
+					return w.Result(), nil
+				}
+				if r.URL.Path != "/api/v1/operations/workspace.invitation.create" || r.Header.Get("Authorization") != "Bearer test-secret" {
+					t.Fatalf("unexpected operation request: %s %s", r.Method, r.URL.Path)
+				}
+				if r.Method == http.MethodGet {
+					fmt.Fprint(w, `{"id":"workspace.invitation.create","risk":"write","permission":"member.invite","side_effect":true}`)
+					return w.Result(), nil
+				}
+				if r.Method != http.MethodPost {
+					t.Fatalf("unexpected method: %s", r.Method)
+				}
+				writes++
+				if tc.lost {
+					return nil, io.ErrUnexpectedEOF
+				}
+				if tc.rejected {
+					w.WriteHeader(http.StatusForbidden)
+					fmt.Fprintf(w, `{"code":"forbidden","msg":%q,"data":{"link":%q}}`, token, link)
+					return w.Result(), nil
+				}
+				issued := link
+				if tc.malformed {
+					issued = "https://example.invalid/unrelated"
+				}
+				fmt.Fprintf(w, `{"code":0,"data":{"invitation":{"uuid":"fixture-invitation"},"delivery":{"status":"link_only"},"token":%q,"link":%q}}`, token, issued)
+				return w.Result(), nil
+			})
+			args := []string{"workspace", "invitation", "create"}
+			if tc.generic {
+				args = []string{"op", "call", "workspace.invitation.create"}
+			}
+			args = append(args, "--file", "-")
+			args = append(args, tc.args...)
+			var stdout, stderr bytes.Buffer
+			code := operationCLIWithWriters(t, t.Context(), "http://workspace.test", `{"email":"recipient@example.invalid","role":"viewer"}`, tc.format, transport, &stdout, &stderr, args...)
+			if (code != 0) != tc.fail || writes != tc.writes || strings.Contains(stderr.String(), token) {
+				t.Fatalf("exit=%d writes=%d", code, writes)
+			}
+			switch {
+			case tc.raw:
+				if stdout.String() != link+"\n" {
+					t.Fatal("private handoff did not write exactly one link")
+				}
+			case tc.fail:
+				if stdout.Len() != 0 || stderr.Len() == 0 {
+					t.Fatal("errors must use stderr alone")
+				}
+			default:
+				if strings.Contains(stdout.String(), token) || !strings.Contains(stdout.String(), "fixture-invitation") || !strings.Contains(stdout.String(), "link_only") {
+					t.Fatal("receipt leaked the token or omitted delivery metadata")
+				}
+			}
+		})
+	}
+}
+
+func TestInvitationManualDelivery(t *testing.T) {
+	const link = "https://example.test/base/invitations/accept#token=lbi_test"
+	for _, status := range []string{"sent", "link_only", "failed", "unknown"} {
+		for _, interactive := range []bool{false, true} {
+			receipt := map[string]any{"delivery": map[string]any{"status": status}, "link": link, "token": "lbi_test"}
+			secret, manual := prepareInvitationReceipt(receipt, false, interactive)
+			want := interactive && (status == "link_only" || status == "failed")
+			if manual != want || (secret == link) != want || receipt["link"] == link || receipt["token"] == "lbi_test" {
+				t.Fatalf("unexpected handoff for status %s, interactive %t", status, interactive)
+			}
+		}
+	}
+	for _, bad := range []string{"", "file:///invitations/accept#token=lbi_test", "https://example.test/other#token=lbi_test", "https://example.test/invitations/accept#token=other", link + "\nextra", link + "&token=duplicate"} {
+		if issuedInvitationLink(map[string]any{"link": bad, "token": "lbi_test"}) != "" {
+			t.Fatal("accepted invalid invitation response")
+		}
+	}
 }
 
 func TestTaskWaitReportsReusedIDWithoutReturningTheReplacementResult(t *testing.T) {
@@ -841,6 +1240,64 @@ func TestAgentDebugMessageAndFileInputsUseExistingStream(t *testing.T) {
 			first, last := envelopes[0], envelopes[1]
 			if first["ok"] != true || first["data"].(map[string]any)["data"].(map[string]any)["text"] != "回应🙂" || last["ok"] != true || last["data"].(map[string]any)["completed"] != true {
 				t.Fatalf("Agent debug stream envelopes = %#v", envelopes)
+			}
+		})
+	}
+}
+
+func TestAgentDebugCommandResult(t *testing.T) {
+	const failed = `{"status":"failed","command":"report","run_id":"run-2","error":"failed to generate report"}`
+	const done = "event: done\ndata: {}\n\n"
+	for _, tc := range []struct {
+		name, kind, payload string
+		generic, disconnect bool
+		code                int
+		runID               string
+	}{
+		{"command failed", "completed", failed, false, false, 10, "run-2"},
+		{"command succeeded", "completed", `{"status":"completed","command":"report","run_id":"run-1"}`, false, false, 0, ""},
+		{"ordinary agent", "completed", `{"event_id":"event","final_text":"failed","outputs":[]}`, false, false, 0, ""},
+		{"intermediate failure", "result", failed, false, false, 0, ""},
+		{"generic stream", "completed", failed, true, false, 0, ""},
+		{"connection lost", "result", failed, false, true, 7, ""},
+		{"terminal then disconnected", "completed", failed, false, true, 7, "run-2"},
+		{"unavailable run ID", "completed", `{"status":"failed","command":"report","run_id":null}`, false, false, 10, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			streams := 0
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if operationPreflight(w, r, true) {
+					return w.Result(), nil
+				}
+				switch r.URL.Path {
+				case "/api/v1/operations/agent.debug.stream":
+					w.WriteHeader(http.StatusNotFound)
+				case "/api/v1/operations/agent.debug.stream/stream":
+					streams++
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, "data: {\"kind\":%q,\"data\":%s}\n\n", tc.kind, tc.payload)
+					if !tc.disconnect {
+						fmt.Fprint(w, done)
+					}
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				return w.Result(), nil
+			})
+			args := []string{"agent", "debug", "processor", "--message", "report", "--yes"}
+			input := ""
+			if tc.generic {
+				args = []string{"op", "stream", "agent.debug.stream", "--file", "-", "--yes"}
+				input = `{"agent_uuid":"processor","payload":{"text":"report"}}`
+			}
+			code, output := operationCLITransport(t, &httptest.Server{URL: "https://core.test"}, input, transport, args...)
+			frames := decodeOperationStream(t, output, "json")
+			last := frames[len(frames)-1]
+			data, _ := last["data"].(map[string]any)
+			runID, _ := data["run_id"].(string)
+			if code != tc.code || streams != 1 || data["completed"] != (code == 0) || runID != tc.runID {
+				t.Fatalf("exit=%d streams=%d final=%v", code, streams, last)
 			}
 		})
 	}
@@ -1575,6 +2032,99 @@ func operationPreflight(writer http.ResponseWriter, request *http.Request, suppo
 	return true
 }
 
+func TestWorkflowTestExitStatus(t *testing.T) {
+	server := &httptest.Server{URL: "https://core.invalid"}
+	for _, tc := range []struct {
+		name, format, status, id string
+		code                     int
+		generic, member          bool
+	}{
+		{"completed", "json", "completed", "run-1", 0, false, false},
+		{"failed", "json", "failed", "run-2", 10, false, false},
+		{"member failure", "yaml", "failed", "run-3", 10, false, true},
+		{"stdin key", "json", "failed", "run-key", 10, false, false},
+		{"human failure", "", "failed", "run-human", 10, false, false},
+		{"still running", "json", "running", "run-4", 7, false, false},
+		{"future status", "json", "paused", "run-5", 7, false, false},
+		{"missing status", "json", "", "run-6", 8, false, false},
+		{"invalid ID", "json", "completed", "../foreign", 8, false, false},
+		{"connection lost", "json", "", "", 7, false, false},
+		{"generic keeps receipt", "yaml", "failed", "run-7", 0, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			transport := operationTransport(func(req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if operationPreflight(w, req, true) {
+					return w.Result(), nil
+				}
+				if req.URL.Path != "/api/v1/operations/workflow.test" {
+					t.Fatalf("unexpected request %s", req.URL)
+				}
+				if req.Method == http.MethodGet && tc.generic {
+					fmt.Fprint(w, `{"id":"workflow.test","risk":"write","permission":"runtime.operate","side_effect":true,"streaming":false}`)
+					return w.Result(), nil
+				}
+				if req.Method != http.MethodPost {
+					t.Fatalf("unexpected method %s", req.Method)
+				}
+				calls++
+				if tc.name == "connection lost" {
+					return nil, io.ErrUnexpectedEOF
+				}
+				if tc.name == "stdin key" && req.Header.Get("X-API-Key") != "stdin-key" {
+					t.Fatal("wrong credential")
+				}
+				receipt := map[string]any{"execution_uuid": tc.id, "status": tc.status, "steps": []any{}, "replies": []string{req.Header.Get("X-API-Key"), "reply-private"}, "error": "step failed"}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": receipt})
+				return w.Result(), nil
+			})
+			args := []string{"workflow", "test", "wf-1", "--yes"}
+			if tc.generic {
+				args = []string{"op", "call", "workflow.test", "--yes"}
+			}
+			if tc.member {
+				args = append(args, "--as-member")
+			}
+			input := ""
+			if tc.name == "stdin key" {
+				args = append(args, "--context", "test", "--api-key-stdin")
+				input = "stdin-key\n"
+			}
+			code, out := operationCLIFormatContext(t, context.Background(), server, input, tc.format, transport, args...)
+			if tc.format == "" {
+				if code != tc.code || calls != 1 || !strings.Contains(out, tc.id) || !strings.Contains(out, "step failed") || !strings.Contains(out, "workflow executions get wf-1 run-human") || strings.Contains(out, "reply-private") {
+					t.Fatalf("human failure: %d %s", code, out)
+				}
+				return
+			}
+			frames := decodeOperationStream(t, out, tc.format)
+			if calls != 1 || code != tc.code || len(frames) != 1 || frames[0]["ok"] != (tc.code == 0) || strings.Contains(out, "test-secret") || strings.Contains(out, "stdin-key") {
+				t.Fatalf("calls=%d code=%d output=%s", calls, code, out)
+			}
+			if tc.id != "" {
+				data, _ := frames[0]["data"].(map[string]any)
+				if data["execution_uuid"] != tc.id || data["status"] != tc.status || data["error"] != "step failed" || data["steps"] == nil || data["replies"] == nil {
+					t.Fatalf("lost execution receipt: %s", out)
+				}
+			}
+			if tc.code != 0 {
+				steps := frames[0]["meta"].(map[string]any)["next_steps"].([]any)
+				argv := steps[0].(map[string]any)["argv"].([]any)
+				want := "workflow executions get wf-1 " + tc.id
+				if tc.id == "" || tc.name == "invalid ID" {
+					want = "workflow executions list wf-1"
+				}
+				got := strings.Trim(fmt.Sprint(argv), "[]")
+				memberFlags, stdinFlags := strings.Count(got, "--as-member"), strings.Count(got, "--api-key-stdin")
+				if len(steps) != 1 || !strings.HasSuffix(got, want) || (memberFlags == 1) != tc.member || (stdinFlags == 1) != (tc.name == "stdin key") || memberFlags+stdinFlags > 1 || !strings.Contains(got, "--context test") {
+					t.Fatalf("unsafe recovery args %q", got)
+				}
+			}
+		})
+	}
+}
+
 func TestEveryFriendlyOperationMapping(t *testing.T) {
 	for _, spec := range operationCommands() {
 		t.Run(spec.path, func(t *testing.T) {
@@ -1632,6 +2182,8 @@ func TestEveryFriendlyOperationMapping(t *testing.T) {
 				if spec.stream {
 					writer.Header().Set("Content-Type", "text/event-stream")
 					fmt.Fprint(writer, "data: {\"message\":\"hello\"}\n\nevent: done\ndata: {}\n\n")
+				} else if spec.id == "workflow.test" {
+					fmt.Fprint(writer, `{"code":0,"data":{"execution_uuid":"run-uuid","status":"completed"}}`)
 				} else {
 					fmt.Fprint(writer, `{"code":0,"data":[{"value":"ok"}]}`)
 				}
@@ -2066,6 +2618,119 @@ func TestUploadOperations(t *testing.T) {
 				t.Fatalf("code=%d calls=%d %s", code, calls, output)
 			}
 		})
+	}
+}
+
+func TestModelChats(t *testing.T) {
+	const id = "88dd2c80-a77e-47e4-a9bd-8aa3b3f40003"
+	const metadata = `[{"name":"ai","stages":[
+		{"name":"runner","config":[{"name":"id","options":[{"name":"a"},{"name":"b"},{"name":"empty"},{"name":"masked"}]}]},
+		{"name":"a","config":[{"name":"prompt","type":"string"},{"name":"pick","type":"model-fallback-selector"}]},
+		{"name":"b","config":[{"name":"custom","type":"select-llm-model","default":"` + id + `"},{"name":"other","type":"llm-model-selector"}]},
+		{"name":"masked","config":[{"name":"secret_model","type":"llm-model-selector"}]}
+	]}]`
+	var chats []any
+	add := func(name, runner string, fields map[string]any) {
+		ai := map[string]any{"runner": map[string]string{"id": runner}, "runner_config": map[string]any{
+			runner: fields, "inactive": map[string]string{"pick": id},
+		}}
+		chats = append(chats, map[string]any{"uuid": name, "name": name, "config": map[string]any{"ai": ai}})
+	}
+	add("main", "a", map[string]any{"pick": id, "prompt": "do not print"})
+	add("backup", "a", map[string]any{"pick": map[string]any{"primary": "else", "fallbacks": []string{"***", id}}})
+	add("hidden", "a", map[string]any{"pick": map[string]any{"primary": "else", "fallbacks": []string{"***"}}})
+	add("default", "b", map[string]any{})
+	add("sparse", "b", nil)
+	add("unset", "", map[string]any{})
+	chats = append(chats, map[string]any{"name": "none", "uuid": "none", "config": map[string]any{}})
+	add("other", "b", map[string]any{"custom": "", "other": id})
+	add("text", "a", map[string]any{"prompt": id, "pick": id + "-suffix"})
+	add("no-fields", "empty", map[string]any{})
+	add("offline", "missing", map[string]any{})
+	add("private", "masked", map[string]any{"secret_model": id})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if operationPreflight(w, r, true) {
+			return
+		}
+		calls.Add(1)
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "POST /api/v1/operations/pipeline.metadata":
+			fmt.Fprintf(w, `{"code":0,"data":%s}`, metadata)
+		case "GET /api/v1/pipelines":
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"pipelines": chats}})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	code, out := operationCLI(t, server, "", "model", "chats", id)
+	var env struct {
+		Data struct {
+			Model    string `json:"model_uuid"`
+			Complete *bool
+			Chats    []struct{ UUID, Name, Role, Reason string }
+		}
+	}
+	if code != 0 || calls.Load() != 2 || json.Unmarshal([]byte(out), &env) != nil || env.Data.Model != id ||
+		env.Data.Complete == nil || *env.Data.Complete || strings.Contains(out, "do not print") || strings.Contains(out, "runner_config") {
+		t.Fatalf("code=%d calls=%d %s", code, calls.Load(), out)
+	}
+	got := map[string]string{}
+	for _, chat := range env.Data.Chats {
+		if chat.UUID != chat.Name || (chat.Role == "unknown") != (chat.Reason != "") {
+			t.Fatal(out)
+		}
+		got[chat.UUID] = chat.Role
+	}
+	want := map[string]string{"main": "primary", "backup": "fallback", "default": "primary", "sparse": "primary", "offline": "unknown", "private": "unknown", "hidden": "unknown"}
+	if len(env.Data.Chats) != len(want) || !reflect.DeepEqual(got, want) {
+		t.Fatal(out)
+	}
+	code, out = operationCLIFormatContext(t, context.Background(), server, "", "", nil, "model", "chats", id)
+	for _, label := range []string{"主模型", "回退模型", "缺少运行器元数据", "模型已脱敏"} {
+		if code != 0 || !strings.Contains(out, label) || strings.Contains(out, "do not print") {
+			t.Fatalf("missing %q or leaked settings: %s", label, out)
+		}
+	}
+}
+
+func TestModelChatsSchema(t *testing.T) {
+	res := executeSchemaForTest(t, "schema", "--command", "model chats")
+	var env schemaEnvelope
+	if res.code != 0 || json.Unmarshal([]byte(res.output), &env) != nil || len(env.Data.Commands) != 1 {
+		t.Fatal(res.output)
+	}
+	c := env.Data.Commands[0]
+	if c.Mutating || !c.RequiresConnection || c.Arguments.Min != 1 || c.Arguments.Max != 1 ||
+		!hasOperationRole(c.Operations, "pipeline.metadata", "") || !hasOperationRole(c.Operations, "pipeline.list", "") ||
+		!hasOperationRole(c.Operations, "operation.invoke", "precondition") || !strings.Contains(c.Examples, "-o json") {
+		t.Fatal(res.output)
+	}
+}
+
+func TestModelChatsRejectsInvalidInputAndIncompleteResponses(t *testing.T) {
+	const id = "88dd2c80-a77e-47e4-a9bd-8aa3b3f40003"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if operationPreflight(w, r, true) {
+			return
+		}
+		if r.URL.Path != "/api/v1/operations/pipeline.metadata" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		fmt.Fprint(w, `{"code":0,"data":[{"name":"ai"}]}`)
+	}))
+	defer server.Close()
+	for _, invalid := range []string{"", "__none__", "***", "a model name"} {
+		if code, out := operationCLI(t, server, "", "model", "chats", invalid); code != 2 || calls.Load() != 0 {
+			t.Fatalf("invalid model ID %q: %d %s", invalid, code, out)
+		}
+	}
+	if code, out := operationCLI(t, server, "", "model", "chats", id); code == 0 || strings.Contains(out, `"complete":true`) {
+		t.Fatalf("missing metadata: %d %s", code, out)
 	}
 }
 

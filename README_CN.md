@@ -291,7 +291,7 @@ lbctl pipeline copy <uuid>
 lbctl pipeline delete <uuid> --yes
 ```
 
-`pipeline apply` 的请求体包含 `uuid` 时更新，否则创建。
+`pipeline apply` 通过 `uuid` 更新已有聊天，省略 `uuid` 会新建聊天。更新时，需要提交所改动的每个 `config` 一级配置段的完整内容。例如，只提交 `config.ai` 中的知识库列表，可能会清除同段中的模型和提示词。`--dry-run` 仅检查前置条件。
 
 ### Knowledge Base
 
@@ -383,6 +383,8 @@ lbctl knowledge-base evaluate <uuid> --cases cases.yaml --baseline before.json
 
 ### Provider 与 Model
 
+下线大模型前，用 `lbctl model chats <uuid>` 查看当前工作区中将它设为主模型或回退模型的聊天流程。模型已删除时，仍可用原 UUID 查找残留引用。若有流程无法判断，`-o json` 会返回 `complete: false`，相应行的 `role` 为 `unknown`。查询范围仅限可见流程的已保存配置，不含 Agent、工作流和会话临时切换。
+
 ```sh
 lbctl provider list
 lbctl provider get <uuid>
@@ -394,13 +396,22 @@ lbctl provider delete <uuid> --yes
 lbctl model list
 lbctl model list --type llm --provider <provider-uuid>
 lbctl model get <uuid> --type llm
+lbctl model chats <uuid>
 lbctl model create --type llm --file model.yaml
 lbctl model update <uuid> --type llm --file model.yaml
 lbctl model test <uuid> --type llm
+lbctl model test --type embedding --file draft.yaml --dry-run
+lbctl model test --type embedding --file draft.yaml
 lbctl model delete <uuid> --type llm --yes
 ```
 
-Model 类型支持 `llm`、`embedding` 和 `rerank`。Provider/Model 输出使用服务端脱敏和客户端字段筛选；模型扫描提供结构化结果。
+Model 类型支持 `llm`、`embedding`、`rerank`、`asr` 和 `tts`。Provider 和 Model 输出使用服务端脱敏和客户端字段筛选。模型扫描提供结构化结果。
+
+指定模型 UUID 时，`model test` 调用已保存的模型。已保存的 LLM 还支持用文件传入 `{"extra_args":{"temperature":0.3}}`。省略 UUID 可以直接测试草稿，草稿不会保存。实测会调用供应商，可能产生费用。`--dry-run` 只检查输入和连接，不调用供应商。
+
+测试草稿需要在绑定的 Workspace 中具备 `provider_secret.manage` 权限。测试已保存的模型还需要 `resource.view` 才能读取所选模型。
+
+使用内嵌供应商时，草稿需要 `name` 和 `provider` 对象。在对象中填写 `requester`（例如 `openai-chat-completions`）、端点 `base_url` 和该端点所需的凭据。嵌入和重排模型使用内嵌供应商。ASR 和 TTS 也支持 `{"name":"my-model","provider_uuid":"<已保存的供应商 UUID>"}`。对已登录的 Codex LLM，可指定对应的供应商 UUID，由 Core 使用已登录的身份。CLI 不读取已保存的供应商凭据。
 
 ### Plugin 与 Skill
 
@@ -463,12 +474,24 @@ lbctl mcp-server get <name>
 lbctl mcp-server create --file server.yaml
 lbctl mcp-server update <name> --file server.yaml
 lbctl mcp-server test <name> --wait
+lbctl mcp-server test --file server.yaml --wait
 lbctl mcp-server resources <name>
 lbctl mcp-server resource-templates <name>
 lbctl mcp-server resource-read <name> --file request.yaml
 lbctl mcp-server logs <name>
 lbctl mcp-server delete <name> --yes
 ```
+
+指定服务器名称会测试已保存的连接。保存新地址前，可以先用 `--file` 测试包含 `name`、`mode` 和连接参数的草稿文件。
+
+```yaml
+name: staging
+mode: remote
+extra_args:
+  url: https://mcp.example.com/mcp
+```
+
+即使草稿写了 `enable: false`，测试也只在探测期间启用临时副本。原有的 `test _ --file server.yaml` 用法同样支持草稿测试。
 
 ## 写入与任务
 
@@ -592,7 +615,7 @@ lbctl pipeline run PIPELINE_UUID --message '请根据知识库回答这个问题
 
 试运行要求已保存且绑定 Workspace 的 context，以及 `runtime.operate` 和 `resource.view` 权限；会实际调用模型和配置的工具。每次新建会话，不复用之前的历史。返回回复、会话 ID、查询 ID 和可用的消息 ID；执行失败返回非零退出码。
 
-Core 最多等待 60 秒，CLI 的 `--timeout` 控制单次 HTTP 请求等待时间。超时表示**执行状态未知**；后续可在 LangBot Web 管理界面的监控页（`/home/monitoring`）用返回的消息或会话标识查询运行记录。客户端超时时，也可按 聊天 和时间查近期记录。
+Core 最多等待 60 秒，CLI 默认给试跑请求留出两分钟接收回执。可通过 `--timeout`、`LANGBOT_TIMEOUT` 或当前 context 的超时设置调整等待时间。试跑失败时，可用 `lbctl monitoring message MESSAGE_ID` 查看回执中的消息。若 Core 等待超时并返回了会话 ID，可用 `lbctl monitoring messages --pipeline PIPELINE_UUID --session SESSION_ID` 查询。结果为空时，执行状态仍然未知。若连接在收到回执前中断，可先按聊天和时间查找监控记录，再决定是否重新试跑。
 
 服务端需要声明 `pipeline.run` capability；可用 `--dry-run` 检查前置条件。
 
@@ -654,6 +677,10 @@ limits:
 
 `e2b.yaml` 的检查/测试请求形如 `{"e2b":{"api_url":"https://api.example.com","sandbox_url":"https://sandbox.example.com","template":"base"}}`；也可以省略文件，检查或测试服务端当前的 E2B 配置。`check` 不保存、不创建沙箱；显式 `test --yes` 会消耗 E2B 配额并可能计费，由 Core 创建临时沙箱、执行验证命令并清理。HTTP 200 不代表测试成功；创建、执行或清理未确认成功都会返回非零退出码并保留后端诊断。CLI 不自动重试这些操作。
 
+如果 Core 提供平台沙箱，可向 `check` 传入 `{"e2b_source":"platform"}` 检查连通性。向 `update` 传入 `{"backend":"e2b","e2b_source":"platform"}` 即可切换并保留工作区的自有密钥和资源限制。选择平台时请省略 `e2b` 和密钥。将 `platform` 换为 `workspace` 可复用已保存的自有连接。
+
+平台沙箱仅支持 `check`。`test` 需要确认实际执行和清理才会成功。显式选择 `workspace` 试跑或传入 `e2b` 草稿时，请用 `--e2b-api-key-env` 指定密钥，避免回退到部署密钥。省略来源时沿用 Core 的默认行为。
+
 `reset --yes` 清除工作区的后端、E2B 凭据和资源限额覆盖，让新任务继承部署默认值，并独立回读验证结果。`reset --dry-run` 检查执行前提。
 
 查询要求 `workspace.view`。保存、重置、检查和测试要求 `workspace.update`，并沿用已保存且绑定 Workspace 的 context。保存和重置还要求 `workspace.view` 和查询能力，以独立回读验证提交字段。隐藏密钥只确认是否已配置。保存仅影响新任务，既有任务和 MCP 连接保留原配置快照。
@@ -687,7 +714,9 @@ lbctl agent debug <agent-uuid> --message '你好' --yes
 lbctl agent debug <agent-uuid> --message '请概括附件' --attach ./report.pdf --attach ./image.png --yes
 ```
 
-重复使用 `--attach` 可上传多个本地文件，上传与调试使用同一调用者身份。它也可与 `--file` 合用，将上传 ID 合并到 `payload.artifact_ids`。每个本地文件最多 10 MiB，总计最多 20 个不同引用。上传失败时不启动调试，超时后不自动重跑，调试事件逐条流式输出。Core 授权附件并向 Runner 提供引用，实际内容读取和理解取决于 Runner 与模型。
+重复使用 `--attach` 可上传多个本地文件，上传与调试使用同一调用者身份。它也可与 `--file` 合用，将上传 ID 合并到 `payload.artifact_ids`。每个本地文件最多 10 MiB，总计最多 20 个不同引用。上传失败时不启动调试，超时后不自动重跑，调试事件逐条流式输出。调试普通 Agent 时，Core 会把授权的附件引用交给 Runner，具体如何读取由 Runner 和模型决定。命令处理器只使用文本，调试时请省略 `--attach`。
+
+命令处理器报告运行失败时，`agent debug` 以退出码 10 结束。Core 提供运行 ID 时，最终回执会包含该 ID。
 
 `agent debug --message` 将文本作为 `payload.text` 发送。`--message` 和 `--file` 选择其中一项。
 
@@ -699,10 +728,13 @@ Codex 设备登录和 Assistant 会话使用已保存的成员身份。
 lbctl provider codex login <provider-uuid> --yes
 lbctl assistant chat --message '列出我的机器人' --yes -o json
 lbctl assistant chat <会话ID> -o json
+lbctl assistant chat <会话ID> --choose bot=new --choose model=model-2 --revision 1 --yes
 lbctl assistant chat <会话ID> --approve --revision 1 --yes
 ```
 
 设备登录先显示授权网址与设备代码，再轮询授权结果。`--wait-timeout` 可限制等待时长。在终端运行 `lbctl assistant chat` 可连续输入消息，并逐批审阅工具调用。脚本先读出待审批内容，再携带该修订号，通过 `--approve` 或 `--reject` 提交决定。断线后用会话 ID 查看执行进度。
+
+工作区助手返回 `status: choice` 时，从 `choice_plan.fields` 查看字段键和选项 ID。每个字段传一个 `--choose`，并指定该方案的修订号。如果下一轮提出写操作，再根据新的修订号审阅并确认。
 
 要切换一条已有 Bot 路由，先用 `lbctl bot get <bot-uuid>` 找到绑定 ID。执行 `lbctl bot routes bind <bot-uuid> --binding <id> --agent <agent-uuid> --dry-run` 预览，再用 `--yes` 应用。绑定到聊天时使用 `--pipeline`，绑定到工作流时使用 `--workflow`。此命令要求 Core 提供 `bot.routes.bind` 操作。
 
@@ -739,7 +771,7 @@ lbctl assistant chat <会话ID> --approve --revision 1 --yes
 | System | `storage-analysis`、`model-availability`、`model-recommended`、`plugin-status` |
 | 其他原有命令 | `task`、`sandbox`、`api`、`raw`、`schema`、`completion` |
 
-Bot setup 平台：`dingtalk`、`lark`、`qqofficial`、`slack`、`wecombot`、`weixin`，二维码/授权信息以文本输出。导出类型：`messages`、`sessions`、`errors`、`llm-calls`、`embedding-calls`、`feedback`。`assistant run` 调用 `assistant.run.start`，`assistant stream` 使用 SSE。ASR/TTS 不走操作目录，而是在 CRUD/test 前探测 `/api/v1/provider/models/asr|tts` 路由；不指定类型的 `model list` 保持原有三类聚合。
+Bot setup 平台：`dingtalk`、`lark`、`qqofficial`、`slack`、`wecombot`、`weixin`，二维码/授权信息以文本输出。导出类型：`messages`、`sessions`、`errors`、`llm-calls`、`embedding-calls`、`feedback`。`assistant run` 调用 `assistant.run.start`，`assistant stream` 使用 SSE。操作已保存的 ASR/TTS 模型时，CLI 会探测模型列表路由。测试草稿时，如果 Core 的能力目录缺少该项，CLI 会用 `OPTIONS` 探测测试路由。不指定类型的 `model list` 保持原有三类聚合。
 
 ### 插件安装与权限确认
 
@@ -760,6 +792,35 @@ lbctl plugin permissions confirm <author> <name> --capability storage.plugin --o
 
 操作目录按权限、principal 和 exposure 过滤，不等于全部友好命令。目录隐藏但 CLI 已登记的操作可使用固定契约调用，最终权限仍由 Core 校验。Workspace 成员/邀请、provider codex、Assistant、聊天 迁移、知识库迁移自动使用成员会话，等价的 `op call/describe/stream` ID 同样适用。其他命令即使已配置成员 token 也默认使用 API Key；显式传入 `--as-member` 才改用成员会话。知识库迁移 `preview` 对应 `/api/v1/knowledge/migration/status`。
 
+### 接收新创建的 API Key
+
+Core 只在创建时返回一次新密钥。如需签发只读密钥，可将 `{"name":"ci-reader","scopes":["resource.view"]}` 写入 `key.json`，使用拥有 `api_key.manage` 权限的身份执行以下 Shell 命令。
+
+```sh
+LANGBOT_CI_KEY=$(lbctl api-key create --file key.json --key-stdout --yes) || exit 1
+```
+
+命令向标准输出写入新密钥和一个换行。原先读取 JSON `.data.key` 的脚本应改用上述写法。普通终端、JSON 和 YAML 输出均会遮蔽密钥，`op call api_key.create` 同样适用。创建请求中断后，可先用 `lbctl api-key list` 核实是否已经创建。
+
+### Workspace 邀请
+
+使用 `lbctl auth login` 登录对当前 Workspace 具备 `member.invite` 权限的成员账户。在 `invite.json` 中填写受邀邮箱和角色，例如 `{"email":"teammate@example.invalid","role":"viewer"}`。
+
+```sh
+lbctl workspace invitation create --file invite.json --yes
+lbctl workspace invitation list
+```
+
+回执显示 Core 是否已发送邮件。未配置邮件服务或投递失败时，如果标准输入和输出均为终端，CLI 会显示一次链接，方便私下交给受邀人。JSON、YAML、管道、重定向输出和 `op call workspace.invitation.create` 都会遮蔽令牌和链接。
+
+脚本如需接收链接，请在创建邀请时捕获。原先读取 `.data.link` 的脚本可直接把标准输出存入变量。
+
+```sh
+INVITE_LINK=$(lbctl workspace invitation create --file invite.json --link-stdout --yes) || exit 1
+```
+
+标准输出只写一行 URL，错误写入标准错误。请求中断后，先查看邀请列表再决定是否重发。为同一邮箱再次发出邀请会撤销先前待接受的链接。
+
 ### 成员会话
 
 ```bash
@@ -771,6 +832,17 @@ lbctl workspace member list
 lbctl op list --as-member
 lbctl auth logout
 ```
+
+如果你的成员账号能访问多个工作区，可以先在目标 Core 上列出它们的名称和 ID，再将所选 ID 绑定到已保存的 context。以下示例使用名为 `team` 的 context。
+
+```bash
+lbctl --context team auth login --email you@example.com
+lbctl --context team workspace list
+lbctl context update team --expect-workspace <uuid>
+lbctl --context team --as-member whoami
+```
+
+把 `<uuid>` 换成目标工作区的 ID。同名的工作区按 ID 区分。即使 context 同时配置了 API Key，列举工作区也会使用成员会话。绑定后，后续成员命令会使用所选工作区。最后一步 `whoami` 核对 Core 返回的身份。API Key 使用 Core 为该 Key 绑定的工作区。
 
 登录要求已保存的 context。密码、TOTP/恢复码均隐藏输入；`--totp` 完成 Core 返回的 challenge，密码来自 stdin 时仍需可用的控制终端输入验证码。成员 token 保存到当前 context 配置文件的可选 `user_token` 字段，凭据配置原子写入且权限为 `0600`；API Key 仍只保存环境变量引用。`LANGBOT_USER_TOKEN` 优先于保存的 token。输出会打码；不要将密码或 token 放入命令行参数。
 

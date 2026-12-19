@@ -2,6 +2,7 @@ package output
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/langbot-app/langbot-cli/internal/i18n"
@@ -75,6 +77,9 @@ func renderDefault(w io.Writer, value any, command string) error {
 		meta, _ := envelope["meta"].(map[string]any)
 		for key, item := range object {
 			if key == "local_auth_error" {
+				continue
+			}
+			if key == "business_validation" && item == "not_run" && object["step"] == "completed" && envelope["ok"] == true {
 				continue
 			}
 			if key == "error" && envelope["ok"] == false && reflect.DeepEqual(item, envelope["error"]) {
@@ -206,6 +211,10 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			}
 		}
 		return renderValue(w, data["issues"], fieldLabel("issues"))
+	case "assistant.chat":
+		if data["status"] == "choice" {
+			return renderFields(w, data, []string{"conversation_id", "revision", "status", "choice_plan"})
+		}
 	case "list":
 		items, _ := data["instances"].([]any)
 		return renderResourceList(w, "instances", items)
@@ -312,6 +321,13 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 		if data["batch"] == true {
 			return renderIngestBatch(w, data)
 		}
+	case "task.get":
+		formatTaskCreationTime(data["task"])
+	case "task.list":
+		tasks, _ := data["tasks"].([]any)
+		for _, task := range tasks {
+			formatTaskCreationTime(task)
+		}
 	case "logs":
 		if lines, ok := data["lines"].([]any); ok {
 			for _, line := range lines {
@@ -332,8 +348,37 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			}
 		}
 		return renderFields(w, data, []string{"autostart", "supported", "mechanism", "location", "instance_dir"})
+	case "workflow.test":
+		if data["status"] != "completed" {
+			return renderFields(w, data, []string{"execution_uuid", "status", "error"})
+		}
 	case "whoami":
 		return renderValue(w, data, "")
+	case "model.chats":
+		items, _ := data["chats"].([]any)
+		if len(items) == 0 {
+			_, err := fmt.Fprintln(w, i18n.T("No saved Chats select this model"))
+			return err
+		}
+		labels := map[string]string{
+			"primary": i18n.T("Primary model"), "fallback": i18n.T("Fallback model"),
+			"metadata_unavailable": i18n.T("Unknown (missing runner metadata)"),
+			"selection_hidden":     i18n.T("Unknown (model hidden)"),
+		}
+		cells := [][]string{{i18n.T("Saved Chat"), i18n.T("Model selection"), "Chat ID"}}
+		for _, item := range items {
+			chat, _ := item.(map[string]any)
+			key, _ := chat["role"].(string)
+			if key == "unknown" {
+				key, _ = chat["reason"].(string)
+			}
+			label := labels[key]
+			if label == "" {
+				label = i18n.T("Unknown (invalid settings)")
+			}
+			cells = append(cells, []string{truncateCell(displayCell(chat["name"]), 32), label, displayCell(chat["uuid"])})
+		}
+		return renderCells(w, cells)
 	case "capabilities":
 		if err := renderFields(w, data, []string{"schema_version", "instance_uuid", "workspace_uuid", "api_key_id", "permissions", "capabilities"}); err != nil {
 			return err
@@ -857,6 +902,11 @@ func renderAction(w io.Writer, data map[string]any) error {
 	if _, err := fmt.Fprintln(w, actionSummary(data)); err != nil {
 		return err
 	}
+	if data["test_target"] == "draft" {
+		if _, err := fmt.Fprintln(w, i18n.T("This test uses an enabled temporary copy of the draft.")); err != nil {
+			return err
+		}
+	}
 	keys := []string{"operation", "action", "changed", "version", "profile", "endpoint", "dir", "image", "uuid", "model_uuid", "provider_uuid", "skill_name", "name", "author", "plugin_name", "server_name", "path", "file_id", "task_id", "model_type", "dry_run", "executed", "step", "submitted", "submission_result", "server_write", "verified", "server_cancelled", "delete_data", "business_validation"}
 	if err := renderFields(w, data, keys); err != nil {
 		return err
@@ -948,6 +998,8 @@ func renderDoctorChecks(w io.Writer, checks []any) error {
 
 func commandListKey(command string) string {
 	switch command {
+	case "workspace.list":
+		return "workspaces"
 	case "context.list":
 		return "contexts"
 	case "bot.list":
@@ -976,6 +1028,8 @@ func commandListKey(command string) string {
 
 func resourceFields(key string) []string {
 	switch key {
+	case "workspaces":
+		return []string{"name", "uuid"}
 	case "timeline":
 		return []string{"time", "stage", "record_source", "id", "status", "error"}
 	case "instances":
@@ -1107,6 +1161,15 @@ func presentResourceFields(fields []string, items []any) []string {
 	return selected
 }
 
+func formatTaskCreationTime(value any) {
+	task, _ := value.(map[string]any)
+	if epoch, ok := task["created_at"].(json.Number); ok {
+		if seconds, err := epoch.Float64(); err == nil {
+			task["created_at"] = time.Unix(int64(seconds), 0).Format(time.RFC3339)
+		}
+	}
+}
+
 func renderFields(w io.Writer, data map[string]any, fields []string) error {
 	for _, field := range fields {
 		if value, exists := data[field]; exists {
@@ -1150,7 +1213,11 @@ func renderValueAt(w io.Writer, value any, label, indent string) error {
 			}
 		}
 		for _, key := range sortedKeys(v) {
-			if err := renderValueAt(w, v[key], fieldLabel(key), childIndent(indent, label)); err != nil {
+			childLabel := fieldLabel(key)
+			if label == fieldLabel("plugins") && strings.Contains(key, "/") {
+				childLabel = formatCell(key)
+			}
+			if err := renderValueAt(w, v[key], childLabel, childIndent(indent, label)); err != nil {
 				return err
 			}
 		}

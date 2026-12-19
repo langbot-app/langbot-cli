@@ -244,6 +244,24 @@ func TestAllChecksRetainFailuresAndRejectOverrides(t *testing.T) {
 	if len(checks) != 3 {
 		t.Fatalf("batch lost outcomes: %s", r.out)
 	}
+	steps := r.data["meta"].(map[string]any)["next_steps"].([]any)
+	if len(steps) != 2 {
+		t.Fatalf("expected a diagnostic for each failed context: %v", steps)
+	}
+	for i, want := range []string{"denied", "missing"} {
+		argv := steps[i].(map[string]any)["argv"].([]any)
+		if fmt.Sprint(argv) != "[lbctl context check -- "+want+"]" {
+			t.Fatalf("next step for %s = %v", want, argv)
+		}
+		args := make([]string, 0, len(argv)-1)
+		for _, arg := range argv[1:] {
+			args = append(args, arg.(string))
+		}
+		single := run(t, path, keys, "", args...)
+		if single.code == 0 || single.data["meta"].(map[string]any)["context"] != want {
+			t.Fatalf("next step diagnosed the wrong context: %s", single.out)
+		}
+	}
 	for _, name := range []string{"LANGBOT_API_KEY", "LANGBOT_ENDPOINT"} {
 		before := calls.Load()
 		blocked := run(t, path, map[string]string{name: ""}, "", "context", "check", "--all")
@@ -514,7 +532,7 @@ func TestExpectedWorkspaceMismatchIsPreconditionAndPreservesIdentity(t *testing.
 	defer server.Close()
 	requireSuccess(t, run(t, path, nil, "", "context", "add", "production", "--endpoint", server.URL, "--expect-workspace", "expected-workspace"))
 	whoami := run(t, path, map[string]string{"LANGBOT_API_KEY": "test-key"}, "", "--context", "production", "whoami")
-	if whoami.code != 6 || whoami.data["error"].(map[string]any)["type"] != "target_mismatch" {
+	if whoami.code != 6 || whoami.data["error"].(map[string]any)["type"] != "target_mismatch" || strings.Contains(whoami.out, "--expect-workspace") {
 		t.Fatalf("whoami workspace mismatch was not a precondition: %s", whoami.out)
 	}
 	whoamiData := whoami.data["data"].(map[string]any)
@@ -530,6 +548,46 @@ func TestExpectedWorkspaceMismatchIsPreconditionAndPreservesIdentity(t *testing.
 	identity := data["identity"].(map[string]any)
 	if identity["workspace_uuid"] != "actual-workspace" || strings.Contains(checked.out, "expected-workspace") {
 		t.Fatalf("mismatch lost safe actual identity or exposed unexpected data: %s", checked.out)
+	}
+}
+
+func TestUnboundWritesGuideWorkspaceVerification(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("X-API-Key") != "binding-key" {
+			t.Error("unbound writes must only read using the selected credential")
+		}
+		switch r.URL.Path {
+		case "/api/v1/system/context":
+			fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"instance-a","workspace_uuid":"review-this-id","api_key_id":"key-a","permissions":["resource.manage"]}}`)
+		case "/api/v1/system/capabilities":
+			fmt.Fprint(w, `{"code":0,"data":{"schema_version":1,"operations":{"operation.invoke":{"supported":true}}}}`)
+		case "/api/v1/operations/bot.create":
+			fmt.Fprint(w, `{"id":"bot.create","risk":"write","permission":"resource.manage"}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	requireSuccess(t, run(t, path, nil, "", "context", "add", "review", "--endpoint", server.URL, "--api-key-env", "REVIEW_KEY"))
+	env := map[string]string{"LANGBOT_CONTEXT": "review", "REVIEW_KEY": "binding-key"}
+	for _, command := range [][]string{{"bot", "create", "--file", "-"}, {"op", "call", "bot.create", "--file", "-"}} {
+		r := run(t, path, env, `{"name":"test"}`, command...)
+		failure := r.data["error"].(map[string]any)
+		if r.code != 6 || failure["type"] != "precondition" || failure["reason"] != "workspace_unbound" {
+			t.Fatalf("unbound %v = %s", command, r.out)
+		}
+		steps := r.data["meta"].(map[string]any)["next_steps"].([]any)
+		first := steps[0].(map[string]any)
+		if len(steps) != 1 || fmt.Sprint(first["argv"]) != "[lbctl --context review whoami]" ||
+			!strings.Contains(first["description"].(string), "--expect-workspace") {
+			t.Fatalf("unexpected recovery guidance: %v", steps)
+		}
+	}
+	verified := run(t, path, env, "", "--context", "review", "whoami")
+	requireSuccess(t, verified)
+	if verified.data["data"].(map[string]any)["workspace_uuid"] != "review-this-id" {
+		t.Fatalf("verification did not return the actual workspace: %s", verified.out)
 	}
 }
 

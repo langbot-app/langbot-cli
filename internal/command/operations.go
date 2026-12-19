@@ -6,16 +6,21 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/langbot-app/langbot-cli/internal/api"
 	"github.com/langbot-app/langbot-cli/internal/app"
 	"github.com/langbot-app/langbot-cli/internal/i18n"
+	"github.com/langbot-app/langbot-cli/internal/redact"
 	"github.com/langbot-app/langbot-cli/internal/result"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 type operationCommand struct {
@@ -24,6 +29,8 @@ type operationCommand struct {
 	arguments string
 	stream    bool
 }
+
+var issuedAPIKey = regexp.MustCompile(`^lbk_[A-Za-z0-9_-]+$`)
 
 var friendlyOperations = []operationCommand{
 	{"workflow list", "workflow.list", "", false},
@@ -227,6 +234,15 @@ func newArtifactCollectCommand(service *app.Service, deps Dependencies, flags *g
 }
 
 func addOperationCommands(root *cobra.Command, service *app.Service, deps Dependencies, flags *globalFlags) {
+	commandGroup(root, []string{"workspace"}).AddCommand(&cobra.Command{
+		Use: "list", Short: i18n.T("List Workspace names and IDs available to the signed-in member"),
+		Example: "  lbctl --context team workspace list\n  lbctl context update team --expect-workspace <uuid>",
+		Args:    cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			return emitCall(deps, flags, func() (app.Result, error) {
+				return service.MemberWorkspaces(cmd.Context(), connectionOptions(flags))
+			})
+		},
+	})
 	commandGroup(root, []string{"artifact"}).AddCommand(newArtifactCollectCommand(service, deps, flags))
 	op := commandGroup(root, []string{"op"})
 	var domain, search string
@@ -326,12 +342,71 @@ func confirmOperationContext(ctx context.Context, deps Dependencies, yes bool, s
 	return nil
 }
 
+// Core returns the test's execution status inside a successful HTTP response.
+func workflowTestResult(session *app.OperationSession, workflow string, value any, callErr error) (app.Result, error) {
+	out := session.Result(value)
+	if callErr != nil {
+		if result.AsError(callErr).Kind != "network" {
+			return out, callErr
+		}
+		failure := *result.AsError(callErr)
+		failure.Kind, failure.Type = "result_unknown", "result_unknown"
+		failure.Message = i18n.T("The workflow test outcome is unknown. Check recent executions before running another test")
+		callErr = &failure
+	} else {
+		receipt, ok := value.(map[string]any)
+		if !ok {
+			out.Data = nil
+		}
+		execution, _ := receipt["execution_uuid"].(string)
+		status, _ := receipt["status"].(string)
+		switch {
+		case !executionReceiptID(execution) || strings.TrimSpace(status) == "":
+			callErr = result.New("incompatible", i18n.T("Invalid workflow test receipt"))
+		case status == "completed":
+			return out, nil
+		case status == "failed":
+			callErr = result.New("server", i18n.T("Workflow test failed"))
+		default:
+			callErr = result.New("result_unknown", i18n.T("Core has not confirmed a terminal workflow test result"))
+		}
+	}
+	if executionReceiptID(workflow) &&
+		(session.Target.APIKey == "" || !strings.Contains(workflow, session.Target.APIKey)) &&
+		(session.Target.UserToken == "" || !strings.Contains(workflow, session.Target.UserToken)) {
+		out.Meta["workflow_uuid"] = workflow
+	}
+	return out, callErr
+}
+
+func executionReceiptID(id string) bool {
+	return api.ValidateResourceID(id) == nil && !strings.HasPrefix(id, "-") && !strings.Contains(id, "***")
+}
+
+// A command processor returns its business result inside the completed SSE frame.
+func failedDebugCommandRun(event any) (string, bool) {
+	frame, _ := event.(map[string]any)
+	if frame["kind"] != "completed" {
+		return "", false
+	}
+	receipt, _ := frame["data"].(map[string]any)
+	command, _ := receipt["command"].(string)
+	if command == "" || receipt["status"] != "failed" {
+		return "", false
+	}
+	id, _ := receipt["run_id"].(string)
+	if !executionReceiptID(id) {
+		return "", true
+	}
+	return id, true
+}
+
 func addOperationCommand(parent *cobra.Command, spec operationCommand, service *app.Service, deps Dependencies, flags *globalFlags) {
 	var decodeField, destination string
 	var file, message string
 	var workflows []string
 	var attachmentPaths []string
-	var yes bool
+	var yes, keyStdout, linkStdout bool
 	fields := strings.Fields(spec.arguments)
 	use := spec.path
 	for _, field := range fields {
@@ -346,6 +421,14 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 	}
 	cmd.Flags().StringVar(&file, "file", "", i18n.T("Operation input JSON/YAML object; - reads stdin; see op describe for fields"))
 	cmd.Flags().BoolVar(&yes, "yes", false, i18n.T("Confirm write"))
+	if spec.id == "api_key.create" {
+		cmd.Long += "\n" + i18n.T("Core returns the new key once. To capture it at creation, use --key-stdout --yes.")
+		cmd.Flags().BoolVar(&keyStdout, "key-stdout", false, i18n.T("Print only the newly created API key to stdout (requires --yes)"))
+	}
+	if spec.id == "workspace.invitation.create" {
+		cmd.Long += "\n" + i18n.T("When email delivery needs manual handoff, an interactive terminal displays the invitation link once. For scripts, use --link-stdout --yes when creating the invitation.")
+		cmd.Flags().BoolVar(&linkStdout, "link-stdout", false, i18n.T("Print only the newly created invitation link to stdout (requires --yes)"))
+	}
 	if spec.id == "agent.debug.stream" {
 		cmd.Flags().StringVar(&message, "message", "", i18n.T("Agent debug message text"))
 		cmd.Flags().StringArrayVar(&attachmentPaths, "attach", nil, i18n.T("Local attachment; repeat for more files (10 MiB per file, 20 total references)"))
@@ -361,7 +444,12 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 		_ = cmd.MarkFlagRequired("file")
 	}
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		return emitCall(deps, flags, func() (app.Result, error) {
+		var inviteLink string
+		var manualHandoff bool
+		out, isFile := deps.Out.(*os.File)
+		interactiveInvite := spec.id == "workspace.invitation.create" && !linkStdout && !flags.outputSet &&
+			inputTTY(deps) && isFile && term.IsTerminal(int(out.Fd()))
+		call := func() (app.Result, error) {
 			outputField := decodeField
 			if spec.id == "skill.package.get" && destination != "" {
 				outputField = "content"
@@ -483,7 +571,12 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 						return session.Result(beforeDebug), result.New("network", i18n.T("Request cancelled"))
 					}
 				}
+				var commandFailed bool
+				var failedRunID string
 				err = session.Client.OperationStream(cmd.Context(), session.Target, identifier, body, func(event any) error {
+					if spec.id == "agent.debug.stream" && !commandFailed {
+						failedRunID, commandFailed = failedDebugCommandRun(event)
+					}
 					if flags.output == "yaml" || flags.output == "yml" {
 						fmt.Fprintln(deps.Out, "---")
 					}
@@ -492,16 +585,37 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 				if flags.output == "yaml" || flags.output == "yml" {
 					fmt.Fprintln(deps.Out, "---")
 				}
+				if err == nil && commandFailed {
+					err = result.New("server", i18n.T("The command processor reported a failed run"))
+				}
+				data := map[string]any{"completed": err == nil}
 				if len(attachments) > 0 {
 					status := "completed"
 					if err != nil {
 						status = debugFailureStatus(err)
 					}
-					return session.Result(attachments.report(status)), err
+					data = attachments.report(status)
 				}
-				return session.Result(map[string]any{"completed": err == nil}), err
+				if failedRunID != "" {
+					data["run_id"] = failedRunID
+				}
+				return session.Result(data), err
 			}
 			value, err := session.Client.OperationCall(cmd.Context(), session.Target, identifier, body)
+			if created, ok := value.(map[string]any); ok && identifier == "api_key.create" && !keyStdout {
+				if _, present := created["key"]; present {
+					created["key"] = redact.Mask
+				}
+			}
+			if created, ok := value.(map[string]any); ok && identifier == "workspace.invitation.create" {
+				inviteLink, manualHandoff = prepareInvitationReceipt(created, err == nil && linkStdout, err == nil && interactiveInvite)
+				if manualHandoff && inviteLink == "" {
+					return session.Result(created), result.New("incompatible", i18n.T("The invitation link is unavailable. Check the invitation list before creating another invitation."))
+				}
+			}
+			if spec.id == "workflow.test" {
+				return workflowTestResult(session, args[0], value, err)
+			}
 			if err != nil && strings.HasPrefix(identifier, "bot.upgrade.") && result.AsError(err).HTTPStatus == 404 {
 				return session.Result(nil), result.New("incompatible", i18n.T("This Core does not provide message upgrade checks"))
 			}
@@ -554,7 +668,82 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 				value = saved
 			}
 			return session.Result(value), err
-		})
+		}
+		diagnostics := deps
+		diagnostics.Out = deps.Err
+		if !keyStdout && !linkStdout {
+			err := emitCall(deps, flags, call)
+			if err == nil && flags.exitCode == 0 && manualHandoff {
+				if _, writeErr := fmt.Fprintf(deps.Out, "%s\n%s\n", i18n.T("Share this one-time link privately with the recipient."), inviteLink); writeErr != nil {
+					return emitCommand(diagnostics, flags, app.Result{}, result.New("internal", i18n.T("Could not write the invitation link. Check the invitation list before creating another invitation.")))
+				}
+			}
+			return err
+		}
+		if !yes || flags.outputSet {
+			if linkStdout {
+				return emitCommand(diagnostics, flags, app.Result{}, result.New("input", i18n.T("--link-stdout requires --yes and cannot be combined with --output")))
+			}
+			return emitCommand(diagnostics, flags, app.Result{}, result.New("input", i18n.T("--key-stdout requires --yes and cannot be combined with --output")))
+		}
+		value, err := call()
+		if err == nil {
+			secret := inviteLink
+			unavailable := i18n.T("The invitation link is unavailable. Check the invitation list before creating another invitation.")
+			writeFailure := i18n.T("Could not write the invitation link. Check the invitation list before creating another invitation.")
+			if keyStdout {
+				created, _ := value.Data.(map[string]any)
+				key, _ := created["key"].(string)
+				if created["secret_available"] == true && issuedAPIKey.MatchString(key) {
+					secret = key
+				}
+				unavailable = i18n.T("The new API key is unavailable. Check the key list before creating another key.")
+				writeFailure = i18n.T("Could not write the newly created API key. Check the key list before creating another key.")
+			}
+			if secret == "" {
+				err = result.New("incompatible", unavailable)
+			} else if _, writeErr := fmt.Fprintln(deps.Out, secret); writeErr != nil {
+				err = result.New("internal", writeFailure)
+			}
+		}
+		if err != nil {
+			return emitCommand(diagnostics, flags, app.Result{Meta: value.Meta}, err)
+		}
+		return nil
 	}
 	parent.AddCommand(cmd)
+}
+
+func prepareInvitationReceipt(created map[string]any, explicit, interactive bool) (link string, manual bool) {
+	delivery, _ := created["delivery"].(map[string]any)
+	manual = interactive && (delivery["status"] == "link_only" || delivery["status"] == "failed")
+	if explicit || manual {
+		link = issuedInvitationLink(created)
+	}
+	for _, field := range []string{"link", "token"} {
+		if _, exists := created[field]; exists {
+			created[field] = redact.Mask
+		}
+	}
+	return link, manual
+}
+
+// The invitation secret is issued in the URL fragment. Preserve Core's public
+// origin and path prefix, which may differ from the CLI's API endpoint.
+func issuedInvitationLink(created map[string]any) string {
+	link, _ := created["link"].(string)
+	u, err := url.Parse(link)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		!strings.HasSuffix(u.EscapedPath(), "/invitations/accept") || strings.IndexFunc(link, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
+		return ""
+	}
+	fragment, err := url.ParseQuery(u.EscapedFragment())
+	tokens := fragment["token"]
+	if err != nil || len(fragment) != 1 || len(tokens) != 1 || tokens[0] == "" || tokens[0] == redact.Mask || tokens[0] == "***" {
+		return ""
+	}
+	if token, exists := created["token"]; exists && token != tokens[0] {
+		return ""
+	}
+	return link
 }

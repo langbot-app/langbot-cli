@@ -134,7 +134,7 @@ func TestModelTestDryRunDoesNotPost(t *testing.T) {
 	})
 	defer closeServer()
 
-	dryRun, err := service.ModelTest(context.Background(), api.ModelTypeLLM, "model-a", map[string]any{"prompt": "hello"}, true, options)
+	dryRun, err := service.ModelTest(context.Background(), api.ModelTypeLLM, "model-a", map[string]any{"extra_args": map[string]any{"temperature": 0.5}}, true, options)
 	if err != nil || testCalls != 0 || dryRun.Data.(map[string]any)["server_write"] != false {
 		t.Fatalf("dry-run = %#v, error = %v, test calls = %d", dryRun, err, testCalls)
 	}
@@ -145,6 +145,10 @@ func TestModelTestDryRunDoesNotPost(t *testing.T) {
 	data := tested.Data.(map[string]any)
 	if data["executed"] != true || data["business_validation"] != "target_exists" {
 		t.Fatalf("test result = %#v", data)
+	}
+	_, err = service.ModelTest(context.Background(), api.ModelTypeLLM, "model-a", map[string]any{"extra_args": map[string]any{"temperature": 0.5}}, false, options)
+	if err != nil || testCalls != 2 || requestBody != `{"extra_args":{"temperature":0.5}}` {
+		t.Fatalf("saved LLM override: error=%v calls=%d body=%s", err, testCalls, requestBody)
 	}
 }
 
@@ -168,6 +172,112 @@ func TestModelTestReportsUnknownWithoutRetry(t *testing.T) {
 	failure := resultError(err)
 	if failure.Type != "result_unknown" || testCalls != 1 {
 		t.Fatalf("result = %#v, error = %+v, calls = %d", result, failure, testCalls)
+	}
+}
+
+func TestModelDraftUsesTemporaryEndpoint(t *testing.T) {
+	for _, kind := range []string{"llm", "embedding", "rerank", "asr", "tts"} {
+		t.Run(kind, func(t *testing.T) {
+			const draftKey = "synthetic-draft-secret"
+			draft := map[string]any{"name": "candidate", "uuid": "saved", "provider": map[string]any{"requester": "fixture", "api_keys": []any{draftKey}}}
+			var posts int
+			base := "/api/v1/provider/models/" + kind
+			s, options, closeServer := providerModelTestService(t, []string{"provider_secret.manage"}, nil, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case (kind == "asr" || kind == "tts") && r.Method == http.MethodOptions && r.URL.Path == base+"/_/test":
+					w.Header().Set("Allow", "OPTIONS, POST")
+				case r.Method == http.MethodPost && r.URL.Path == base+"/_/test":
+					posts++
+					var body struct {
+						UUID     *string
+						Name     string
+						Provider struct {
+							APIKeys []string `json:"api_keys"`
+						}
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.UUID != nil || body.Name != "candidate" || len(body.Provider.APIKeys) != 1 || body.Provider.APIKeys[0] != draftKey {
+						t.Errorf("incorrect temporary model payload")
+					}
+					fmt.Fprint(w, `{"code":0,"data":null}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					writeNotFound(w)
+				}
+			})
+			defer closeServer()
+			if _, err := s.ModelTest(context.Background(), kind, "saved", nil, true, options); err == nil || resultError(err).Kind != "permission" {
+				t.Fatalf("saved model must retain its read permission: %v", err)
+			}
+			for _, tc := range []struct {
+				id            string
+				preview       bool
+				expectedPosts int
+			}{{"", true, 0}, {"", false, 1}, {"_", false, 2}} {
+				probe, err := s.ModelTest(context.Background(), kind, tc.id, draft, tc.preview, options)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data := probe.Data.(map[string]any)
+				if data["test_target"] != "draft" || data["model_name"] != "candidate" || data["model_uuid"] != nil || strings.Contains(fmt.Sprint(data), draftKey) || draft["uuid"] != "saved" {
+					t.Fatalf("incorrect draft target or disclosed credential")
+				}
+				executed, _ := data["executed"].(bool)
+				if executed == tc.preview || posts != tc.expectedPosts {
+					t.Fatalf("incorrect receipt or number of provider calls, preview=%t calls=%d", tc.preview, posts)
+				}
+			}
+		})
+	}
+}
+
+func TestModelTestRejectsAmbiguousInputBeforeConnection(t *testing.T) {
+	s := &Service{}
+	for _, tc := range []struct {
+		kind, uuid string
+		body       map[string]any
+	}{
+		{"llm", "saved", map[string]any{"name": "draft"}},
+		{"llm", "saved", map[string]any{"extra_args": "invalid"}},
+		{"embedding", "saved", map[string]any{"extra_args": map[string]any{}}},
+		{"llm", "_", nil},
+		{"asr", "", map[string]any{"name": "model"}},
+		{"tts", "", map[string]any{"name": "model", "provider": "invalid"}},
+		{"tts", "", map[string]any{"name": "model", "provider": nil, "provider_uuid": "provider-id"}},
+		{"asr", "_", map[string]any{"name": "model", "provider_uuid": "provider-id", "extra_args": nil}},
+		{"embedding", "", map[string]any{"name": "model", "provider_uuid": "provider-id"}},
+		{"rerank", "_", map[string]any{"name": "model", "provider": map[string]any{"uuid": "provider-id"}}},
+	} {
+		_, err := s.ModelTest(context.Background(), tc.kind, tc.uuid, tc.body, true, CheckOptions{})
+		if err == nil || resultError(err).Kind != "input" {
+			t.Errorf("expected input error for %s/%s, got %v", tc.kind, tc.uuid, err)
+		}
+	}
+}
+
+func TestModelDraftRequiresProviderPermissionAndConfirmedRoute(t *testing.T) {
+	draft := map[string]any{"name": "candidate", "provider_uuid": "fixture"}
+	for _, tc := range []struct {
+		permission string
+		allow      string
+		wantKind   string
+		wantProbes int
+	}{
+		{"resource.view", "", "permission", 0},
+		{"provider_secret.manage", "GET, OPTIONS", "precondition", 1},
+	} {
+		var probes int
+		s, options, closeServer := providerModelTestService(t, []string{tc.permission}, nil, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodOptions || r.URL.Path != "/api/v1/provider/models/tts/_/test" {
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			probes++
+			w.Header().Set("Allow", tc.allow)
+		})
+		_, err := s.ModelTest(context.Background(), "tts", "", draft, false, options)
+		closeServer()
+		if err == nil || resultError(err).Kind != tc.wantKind || probes != tc.wantProbes {
+			t.Fatalf("permission %s: error=%v probes=%d", tc.permission, err, probes)
+		}
 	}
 }
 

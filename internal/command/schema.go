@@ -65,6 +65,7 @@ type schemaCondition struct {
 	Equals    any      `json:"equals,omitempty"`
 	OneOf     []string `json:"one_of,omitempty"`
 	Absent    bool     `json:"absent,omitempty"`
+	Present   bool     `json:"present,omitempty"`
 	Argument  string   `json:"argument,omitempty"`
 	NotEquals any      `json:"not_equals,omitempty"`
 }
@@ -248,6 +249,7 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"provider.scan-models": writeMeta(operationIDs("provider.scan_models"), schemaWriteOptions{SupportsDryRun: true, Preconditions: []schemaOperation{preconditionID("provider.get")}}),
 
 	"model.list":   modelMeta("list"),
+	"model.chats":  readMeta(operationIDs("pipeline.metadata", "pipeline.list", preconditionID("operation.invoke"))...),
 	"model.get":    modelMeta("get"),
 	"model.create": modelMeta("create", "file"),
 	"model.update": modelMeta("update", "file"),
@@ -423,7 +425,7 @@ func flagEquals(name string, value any) *schemaCondition {
 }
 
 func conditionalArgumentID(id, argument string, notEquals any) schemaOperation {
-	return schemaOperation{ID: id, When: &schemaCondition{Argument: argument, NotEquals: notEquals}}
+	return schemaOperation{ID: id, When: &schemaCondition{Argument: argument, Present: true, NotEquals: notEquals}}
 }
 
 func readbackID(id string) schemaOperation {
@@ -436,10 +438,6 @@ func preconditionID(id string) schemaOperation {
 
 func readbackTemplate(template string, values []string) schemaOperation {
 	return schemaOperation{Template: template, Values: values, Role: "readback"}
-}
-
-func preconditionTemplate(template string, values []string) schemaOperation {
-	return schemaOperation{Template: template, Values: values, Role: "precondition"}
 }
 
 func readMeta(operations ...schemaOperation) schemaCommandMeta {
@@ -480,7 +478,10 @@ func modelMeta(operation string, requiredFlags ...string) schemaCommandMeta {
 		meta.Operations = append(meta.Operations, schemaOperation{Template: "model.{type}.get", Values: modelTypes, Role: "readback"})
 	}
 	if operation == "test" {
-		meta.Operations = append(meta.Operations, preconditionTemplate("model.{type}.get", modelTypes))
+		meta.Operations = append(meta.Operations, schemaOperation{
+			Template: "model.{type}.get", Values: modelTypes, Role: "precondition",
+			When: &schemaCondition{Argument: "uuid", Present: true, NotEquals: "_"},
+		})
 	}
 	if operation == "list" {
 		meta.Operations = append(meta.Operations, schemaOperation{Template: "model.{type}.list", Values: []string{"llm", "embedding", "rerank"}, When: &schemaCondition{Flag: "type", Absent: true}})

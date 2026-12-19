@@ -10,6 +10,7 @@ func init() {
 	schemaMetaByName["auth.login"] = schemaCommandMeta{Mutating: true, RequiresConnection: true, RequiresSavedContext: true, RequiredFlags: requiredFlagSet("email")}
 	schemaMetaByName["auth.set-token"] = schemaCommandMeta{Mutating: true, RequiresSavedContext: true, RequiredFlags: requiredFlagSet("stdin")}
 	schemaMetaByName["auth.logout"] = schemaCommandMeta{Mutating: true, RequiresSavedContext: true}
+	schemaMetaByName["workspace.list"] = readMeta()
 	schemaMetaByName["file.image.get"] = readMeta(operationIDs("file.image.get")...)
 	for path, identifier := range uploadOperations {
 		schemaMetaByName[strings.ReplaceAll(path, " ", ".")] = writeMeta(operationIDs(identifier), schemaWriteOptions{RequiresYes: identifier != "skill.zip.preview", RequiredFlags: []string{"file"}})
@@ -23,7 +24,15 @@ func init() {
 	bind.RequiredOneOf = [][]string{{"agent", "pipeline", "workflow"}}
 	schemaMetaByName["bot.routes.bind"] = bind
 	schemaMetaByName["provider.codex.login"] = writeMeta(operationIDs("provider.codex.start", "provider.codex.poll", "provider.codex.cancel"), schemaWriteOptions{RequiresYes: true, Readbacks: []schemaOperation{readbackID("provider.codex.status")}})
-	schemaMetaByName["assistant.chat"] = writeMeta(operationIDs(conditionalID("assistant.create", &schemaCondition{Argument: "conversation_id", Absent: true}), "assistant.stream"), schemaWriteOptions{RequiresYes: true, Preconditions: []schemaOperation{preconditionID("assistant.get")}})
+	chat := writeMeta(operationIDs(
+		conditionalID("assistant.create", &schemaCondition{Argument: "conversation_id", Absent: true}),
+		conditionalID("assistant.stream", &schemaCondition{Flag: "choose", Absent: true}),
+		schemaOperation{Template: "POST /api/v1/assistant/conversations/{conversation_id}/turn", When: &schemaCondition{Flag: "choose"}},
+	), schemaWriteOptions{RequiresYes: true, Preconditions: []schemaOperation{preconditionID("assistant.get")}})
+	for _, other := range []string{"message", "approve", "reject"} {
+		chat.InputConflicts = append(chat.InputConflicts, schemaConflict{Operands: []schemaOperand{{Flag: "choose", Present: true}, {Flag: other, Present: true}}, Reason: i18n.T("Submit setup choices separately")})
+	}
+	schemaMetaByName["assistant.chat"] = chat
 	for _, name := range []string{"agent.runs.watch", "monitoring.watch", "provider.codex.login"} {
 		meta := schemaMetaByName[name]
 		meta.ConditionalOutputs = []schemaConditionalOutput{
@@ -38,7 +47,24 @@ func init() {
 		meta := readMeta(operationIDs(spec.id)...)
 		details := friendlyOperationDetails[spec.id]
 		meta.Operations = append(meta.Operations, preconditionID("operation.invoke"))
+		if spec.id == "skill.directory.import" {
+			meta.RequiredFlags = requiredFlagSet("file")
+		}
 		meta.InputConflicts = []schemaConflict{{Operands: []schemaOperand{{Flag: "file", Equals: "-"}, {Flag: "api-key-stdin", Equals: true}}, Reason: i18n.T("stdin can only have one reader")}}
+		var outputFlag, conflict string
+		switch spec.id {
+		case "api_key.create":
+			outputFlag, conflict = "key-stdout", i18n.Source("--key-stdout requires --yes and cannot be combined with --output")
+		case "workspace.invitation.create":
+			outputFlag, conflict = "link-stdout", i18n.Source("--link-stdout requires --yes and cannot be combined with --output")
+		}
+		if outputFlag != "" {
+			meta.ConditionalOutputs = []schemaConditionalOutput{{When: flagEquals(outputFlag, true), Format: "default", Encoding: "text-lines"}}
+			meta.InputConflicts = append(meta.InputConflicts, schemaConflict{
+				Operands: []schemaOperand{{Flag: outputFlag, Equals: true}, {Flag: "output", Present: true}},
+				Reason:   conflict,
+			})
+		}
 		if spec.id == "agent.debug.stream" {
 			meta.Operations = append(meta.Operations, conditionalID("artifact.create", &schemaCondition{Flag: "attach", NotEquals: []string{}}))
 			meta.RequiredOneOf = [][]string{{"message", "file"}}

@@ -46,11 +46,7 @@ func (c Client) applicationRequest(ctx context.Context, target Target, method, p
 		cancel()
 		return nil, nil, result.New("input", i18n.T("Unable to construct operation request"))
 	}
-	if target.UserToken != "" {
-		request.Header.Set("Authorization", "Bearer "+target.UserToken)
-	} else if target.APIKey != "" {
-		request.Header.Set("X-API-Key", target.secret())
-	}
+	target.authenticate(request)
 	request.Header.Set("Content-Type", contentType)
 	clientidentity.Apply(request)
 	client := &http.Client{Transport: c.Transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
@@ -71,22 +67,33 @@ func applicationBody(body map[string]any) (io.Reader, error) {
 	return bytes.NewReader(encoded), nil
 }
 
+type applicationReplyOptions struct {
+	bare         bool
+	setupChoices bool
+}
+
 func applicationResponse(response *http.Response, target Target, bare bool) (any, error) {
+	return decodeApplicationResponse(response, target, applicationReplyOptions{bare: bare})
+}
+
+func decodeApplicationResponse(response *http.Response, target Target, options applicationReplyOptions) (any, error) {
 	data, tooLarge, err := readLimited(response.Body)
 	if err != nil || tooLarge {
 		return nil, result.New("network", i18n.T("Failed to read operation response, or response too large"))
 	}
 	parsed, parseErr := parseEnvelope(data)
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		if target.UserToken != "" && (response.StatusCode == 401 || response.StatusCode == 403) {
+		requestID := responseRequestID(response.Header, parsed, target.secret())
+		choiceDenied := options.setupChoices && response.StatusCode == http.StatusForbidden && safeServerCode(parsed.Code, target.secret()) == "permission_denied"
+		if target.UserToken != "" && !choiceDenied && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
 			failure := result.RequiresMemberSession()
 			failure.HTTPStatus = response.StatusCode
-			failure.RequestID = responseRequestID(response.Header, parsed, target.secret())
+			failure.RequestID = requestID
 			return nil, failure
 		}
-		return nil, httpError(response.StatusCode, parsed.Code, responseRequestID(response.Header, parsed, target.secret()), target.secret())
+		return nil, httpError(response.StatusCode, parsed.Code, requestID, target.secret())
 	}
-	if !bare {
+	if !options.bare {
 		if parseErr != nil {
 			return nil, result.New("incompatible", i18n.T("Invalid operation response format"))
 		}
@@ -137,7 +144,33 @@ func (c Client) OperationCall(ctx context.Context, target Target, identifier str
 	return c.applicationJSON(ctx, target, http.MethodPost, operationsPath+"/"+identifier, body, false)
 }
 
+// AssistantSetupChoices submits one decision on an existing member conversation.
+func (c Client) AssistantSetupChoices(ctx context.Context, target Target, id string, revision int64, choices map[string]string) (any, error) {
+	if target.UserToken == "" {
+		return nil, result.RequiresMemberSession()
+	}
+	path, err := resourcePath("/api/v1/assistant/conversations", id)
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{"revision": revision, "choices": choices}
+	value, err := c.readApplicationJSON(ctx, target, http.MethodPost, path+"/turn", body, applicationReplyOptions{setupChoices: true})
+	if err != nil {
+		if failure := result.AsError(err); failure.HTTPStatus == http.StatusConflict && failure.ServerCode == "stale_turn" {
+			failure.Kind, failure.Type = "precondition", "precondition"
+			failure.Message = i18n.T("Conversation changed. Review the latest turn")
+			return nil, failure
+		}
+		return nil, classifyWriteError(err)
+	}
+	return value, nil
+}
+
 func (c Client) applicationJSON(ctx context.Context, target Target, method, path string, body map[string]any, bare bool) (any, error) {
+	return c.readApplicationJSON(ctx, target, method, path, body, applicationReplyOptions{bare: bare})
+}
+
+func (c Client) readApplicationJSON(ctx context.Context, target Target, method, path string, body map[string]any, options applicationReplyOptions) (any, error) {
 	var reader io.Reader
 	if method != http.MethodGet {
 		var err error
@@ -152,7 +185,7 @@ func (c Client) applicationJSON(ctx context.Context, target Target, method, path
 	}
 	defer cancel()
 	defer response.Body.Close()
-	return applicationResponse(response, target, bare)
+	return decodeApplicationResponse(response, target, options)
 }
 
 func (c Client) OperationStream(ctx context.Context, target Target, identifier string, body map[string]any, emit func(any) error) error {

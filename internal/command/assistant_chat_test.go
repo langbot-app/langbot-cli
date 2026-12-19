@@ -13,6 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/langbot-app/langbot-cli/internal/api"
+	"github.com/langbot-app/langbot-cli/internal/result"
 )
 
 func TestAssistantChatConversation(t *testing.T) {
@@ -156,5 +159,110 @@ func TestAssistantChatInterruptAtIdlePrompt(t *testing.T) {
 				t.Fatal("cancelled prompt is waiting for another line")
 			}
 		})
+	}
+}
+
+func TestAssistantSetupChoicesUseReviewedRevision(t *testing.T) {
+	selected := []string{"--choose", "bot=new", "--choose", "model=slot=vendor=a", "--revision", "1", "--yes"}
+	plan := map[string]any{"summary": "Select a model", "fields": []any{
+		map[string]any{"key": "bot", "label": "Bot", "selected": "reuse", "options": []any{map[string]any{"id": "reuse"}, map[string]any{"id": "new"}}},
+		map[string]any{"key": "model=slot", "label": "Model", "selected": "first", "options": []any{map[string]any{"id": "first"}, map[string]any{"id": "vendor=a"}}},
+	}}
+	for _, tc := range []struct {
+		name                string
+		args                []string
+		response            string
+		want, reads, writes int
+	}{
+		{"read", nil, "", 0, 1, 0},
+		{"choice", selected, "approval", 0, 1, 1},
+		{"disconnected", selected, "disconnect", 7, 2, 1},
+		{"absent endpoint", selected, "404", 5, 2, 1},
+		{"revoked", selected, "403", 4, 2, 1},
+		{"expired session", selected, "401", 3, 2, 1},
+		{"unclassified forbidden", selected, "403 without code", 3, 2, 1},
+		{"concurrent turn", selected, "409", 6, 2, 1},
+		{"missing field", []string{"--choose", "bot=new", "--revision", "1", "--yes"}, "", 2, 1, 0},
+		{"unknown option", []string{"--choose", "bot=new", "--choose", "model=slot=missing", "--revision", "1", "--yes"}, "", 2, 1, 0},
+		{"repeated field", []string{"--choose", "bot=new", "--choose", "bot=reuse", "--revision", "1", "--yes"}, "", 2, 1, 0},
+		{"stale", []string{"--choose", "bot=new", "--revision", "0", "--yes"}, "", 6, 1, 0},
+		{"missing revision", []string{"--choose", "bot=new", "--yes"}, "", 2, 0, 0},
+		{"mixed with approval", []string{"--choose", "bot=new", "--approve", "--revision", "1", "--yes"}, "", 2, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, writes := 0, 0
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if operationPreflight(w, r, true) {
+					return w.Result(), nil
+				}
+				if r.Header.Get("Authorization") == "" || r.Header.Get("X-API-Key") != "" {
+					t.Fatal("expected a member request")
+				}
+				data := map[string]any{"uuid": "room", "status": "choice", "revision": 1, "choice_plan": plan}
+				switch r.URL.Path {
+				case "/api/v1/operations/assistant.get":
+					reads++
+				case "/api/v1/assistant/conversations/room/turn":
+					writes++
+					var body map[string]any
+					if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body, map[string]any{"revision": float64(1), "choices": map[string]any{"bot": "new", "model=slot": "vendor=a"}}) {
+						t.Fatalf("unreviewed payload %v", body)
+					}
+					switch tc.response {
+					case "disconnect":
+						return nil, io.ErrUnexpectedEOF
+					case "404":
+						http.NotFound(w, r)
+						return w.Result(), nil
+					case "401":
+						w.WriteHeader(http.StatusUnauthorized)
+						fmt.Fprint(w, `{"code":"permission_denied"}`)
+						return w.Result(), nil
+					case "403 without code":
+						w.WriteHeader(http.StatusForbidden)
+						return w.Result(), nil
+					case "403":
+						w.WriteHeader(http.StatusForbidden)
+						fmt.Fprint(w, `{"code":"permission_denied"}`)
+						return w.Result(), nil
+					case "409":
+						w.WriteHeader(http.StatusConflict)
+						fmt.Fprint(w, `{"code":"stale_turn"}`)
+						return w.Result(), nil
+					}
+					data = map[string]any{"uuid": "room", "revision": 2, "status": "approval", "pending": []any{map[string]any{"name": "workspace_call", "arguments": map[string]any{}}}}
+				default:
+					t.Fatalf("unexpected request %s", r.URL.Path)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+				return w.Result(), nil
+			})
+			args := append([]string{"--as-member", "assistant", "chat", "room"}, tc.args...)
+			rc, out := operationCLITransport(t, &httptest.Server{URL: "https://assistant.invalid"}, "", transport, args...)
+			if rc != tc.want || reads != tc.reads || writes != tc.writes {
+				t.Fatalf("exit=%d reads=%d writes=%d: %s", rc, reads, writes, out)
+			}
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, []byte(out)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "read" && (!strings.Contains(compact.String(), `"requires_input":true`) || !strings.Contains(compact.String(), `"model=slot="`)) {
+				t.Fatalf("missing setup command template: %s", out)
+			}
+			if tc.response == "approval" && !strings.Contains(compact.String(), `"status":"approval"`) {
+				t.Fatalf("missing separate approval: %s", out)
+			}
+		})
+	}
+}
+
+func TestAssistantSetupChoicesRejectInvalidConversationPath(t *testing.T) {
+	client := api.Client{Transport: operationTransport(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected network request"); return nil, nil })}
+	for _, id := range []string{"", "..", "a/b", `a\b`, "a?b"} {
+		_, err := client.AssistantSetupChoices(context.Background(), api.Target{UserToken: "member"}, id, 1, map[string]string{"bot": "new"})
+		if result.AsError(err).Kind != "input" {
+			t.Fatalf("invalid conversation %q: %v", id, err)
+		}
 	}
 }

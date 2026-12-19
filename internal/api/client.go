@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,10 +54,22 @@ const (
 
 // Target 是一次请求使用的不可变连接快照。
 type Target struct {
-	UserToken string        `json:"-" yaml:"-"`
-	Endpoint  string        `json:"endpoint" yaml:"endpoint"`
-	APIKey    string        `json:"-" yaml:"-"`
-	Timeout   time.Duration `json:"timeout" yaml:"timeout"`
+	WorkspaceUUID string        `json:"-" yaml:"-"`
+	UserToken     string        `json:"-" yaml:"-"`
+	Endpoint      string        `json:"endpoint" yaml:"endpoint"`
+	APIKey        string        `json:"-" yaml:"-"`
+	Timeout       time.Duration `json:"timeout" yaml:"timeout"`
+}
+
+func (t Target) authenticate(request *http.Request) {
+	if t.UserToken != "" {
+		request.Header.Set("Authorization", "Bearer "+t.UserToken)
+		if t.WorkspaceUUID != "" {
+			request.Header.Set("X-Workspace-Id", t.WorkspaceUUID)
+		}
+	} else if t.APIKey != "" {
+		request.Header.Set("X-API-Key", t.APIKey)
+	}
 }
 
 // Client 只封装 HTTP 传输策略，不保存 context 或凭据状态。
@@ -474,7 +487,11 @@ func (c Client) KnowledgeBaseRetrieve(ctx context.Context, target Target, identi
 // CheckDocumentUpload checks the native multipart route. Core omits file upload
 // operations from the member catalog, but advertises POST on the native route.
 func (c Client) CheckDocumentUpload(ctx context.Context, target Target) error {
-	response, cancel, err := c.applicationRequest(ctx, target, http.MethodOptions, documentUploadPath, nil, "")
+	return c.checkPostRoute(ctx, target, documentUploadPath)
+}
+
+func (c Client) checkPostRoute(ctx context.Context, target Target, path string) error {
+	response, cancel, err := c.applicationRequest(ctx, target, http.MethodOptions, path, nil, "")
 	if err != nil {
 		return err
 	}
@@ -681,7 +698,40 @@ func (c Client) getPlugin(ctx context.Context, target Target, author, name strin
 	if projected["author"] != author || projected["name"] != name {
 		return nil, protocolError(i18n.T("Server Plugin identity does not match the request"), resp.StatusCode, responseRequestID(resp.Header, resp.Body, target.secret()))
 	}
+	if components, ok := plugin["components"].([]any); ok {
+		if kinds := pluginComponentKinds(components); len(kinds) > 0 {
+			projected["component_kinds"] = kinds
+		}
+	}
 	return projected, nil
+}
+
+var webhookComponentName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+func pluginComponentKinds(components []any) []string {
+	seen := map[string]bool{}
+	for _, value := range components {
+		component, _ := value.(map[string]any)
+		envelope, _ := component["manifest"].(map[string]any)
+		manifest, _ := envelope["manifest"].(map[string]any)
+		kind, _ := manifest["kind"].(string)
+		switch kind {
+		case "Webhook":
+			metadata, _ := manifest["metadata"].(map[string]any)
+			name, _ := metadata["name"].(string)
+			if webhookComponentName.MatchString(name) {
+				seen[kind] = true
+			}
+		case "Command", "EventListener", "KnowledgeEngine", "Page", "Parser", "Runner", "Tool":
+			seen[kind] = true
+		}
+	}
+	kinds := make([]string, 0, len(seen))
+	for kind := range seen {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	return kinds
 }
 
 func (c Client) Plugins(ctx context.Context, target Target) ([]map[string]any, error) {
@@ -1504,11 +1554,10 @@ func (c Client) doWithContentType(ctx context.Context, target Target, method, pa
 	if err != nil {
 		return response{}, result.New("input", i18n.T("Unable to construct HTTP request"))
 	}
-	if target.UserToken != "" {
-		request.Header.Set("Authorization", "Bearer "+target.UserToken)
-	} else if target.APIKey != "" {
-		request.Header.Set("X-API-Key", target.secret())
+	if path == infoPath {
+		target.WorkspaceUUID = "" // System info is public and shared across Workspaces.
 	}
+	target.authenticate(request)
 	clientidentity.Apply(request)
 	if requestBody != nil && contentType != "" {
 		request.Header.Set("Content-Type", contentType)

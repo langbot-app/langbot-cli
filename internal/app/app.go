@@ -46,8 +46,16 @@ type Dependencies struct {
 }
 
 type Result struct {
-	Data any
-	Meta map[string]any
+	Data     any
+	Meta     map[string]any
+	NextRead *ReadSuggestion
+}
+
+// ReadSuggestion is a follow-up for the same remote identity. The command
+// layer adds the selected connection flags before presenting it to the user.
+type ReadSuggestion struct {
+	Description string
+	Args        []string
 }
 
 // WaitOptions 控制异步任务的本地轮询，不会向服务端发送取消请求。
@@ -481,7 +489,7 @@ func (s *Service) RawInfo(ctx context.Context, options CheckOptions, methodAndPa
 		return Result{Meta: connectionMeta(conn)}, err
 	}
 	client := api.Client{Transport: s.deps.Transport}
-	data, err := client.Raw(ctx, api.Target{Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout}, method, path)
+	data, err := client.Raw(ctx, connectionTarget(conn), method, path)
 	if err != nil {
 		return Result{Meta: connectionMeta(conn)}, err
 	}
@@ -500,7 +508,7 @@ func (s *Service) APIRequest(ctx context.Context, method, path string, body map[
 		return Result{Meta: meta}, err
 	}
 	if operation.Permission != "" && !hasPermission(identity, operation.Permission) {
-		return Result{Meta: meta}, result.New("permission", i18n.T("Current API Key lacks ")+operation.Permission+i18n.T(" permission"))
+		return Result{Meta: meta}, missingPermission(conn, operation.Permission, false)
 	}
 	capabilities, err := s.capabilities(ctx, conn)
 	if err != nil {
@@ -509,9 +517,7 @@ func (s *Service) APIRequest(ctx context.Context, method, path string, body map[
 	if err := requireCapability(WritePreflight{Capabilities: capabilities}, operation.ID); err != nil {
 		return Result{Meta: meta}, err
 	}
-	data, err := (api.Client{Transport: s.deps.Transport}).APIRequest(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, operation, body)
+	data, err := (api.Client{Transport: s.deps.Transport}).APIRequest(ctx, connectionTarget(conn), operation, body)
 	if err != nil {
 		return Result{Meta: meta}, err
 	}
@@ -565,9 +571,7 @@ func (s *Service) BotList(ctx context.Context, options CheckOptions) (Result, er
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	bots, err := (api.Client{Transport: s.deps.Transport}).Bots(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	})
+	bots, err := (api.Client{Transport: s.deps.Transport}).Bots(ctx, connectionTarget(conn))
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -579,9 +583,7 @@ func (s *Service) BotGet(ctx context.Context, identifier string, options CheckOp
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	bot, err := (api.Client{Transport: s.deps.Transport}).Bot(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, identifier)
+	bot, err := (api.Client{Transport: s.deps.Transport}).Bot(ctx, connectionTarget(conn), identifier)
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -593,9 +595,7 @@ func (s *Service) PipelineList(ctx context.Context, options CheckOptions) (Resul
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	pipelines, err := (api.Client{Transport: s.deps.Transport}).Pipelines(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	})
+	pipelines, err := (api.Client{Transport: s.deps.Transport}).Pipelines(ctx, connectionTarget(conn))
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -607,9 +607,7 @@ func (s *Service) PipelineGet(ctx context.Context, identifier string, options Ch
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	pipeline, err := (api.Client{Transport: s.deps.Transport}).Pipeline(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, identifier)
+	pipeline, err := (api.Client{Transport: s.deps.Transport}).Pipeline(ctx, connectionTarget(conn), identifier)
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -630,9 +628,7 @@ func (s *Service) TaskGet(ctx context.Context, identifier string, options CheckO
 	if err := requireCapability(preflight, "task.get"); err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	task, err := (api.Client{Transport: s.deps.Transport}).Task(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, identifier)
+	task, err := (api.Client{Transport: s.deps.Transport}).Task(ctx, connectionTarget(conn), identifier)
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -653,9 +649,7 @@ func (s *Service) TaskList(ctx context.Context, taskType, kind string, options C
 	if err := requireCapability(preflight, "task.list"); err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	tasks, err := (api.Client{Transport: s.deps.Transport}).Tasks(ctx, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, api.TaskListFilters{Type: taskType, Kind: kind})
+	tasks, err := (api.Client{Transport: s.deps.Transport}).Tasks(ctx, connectionTarget(conn), api.TaskListFilters{Type: taskType, Kind: kind})
 	if err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
@@ -679,9 +673,7 @@ func (s *Service) TaskWait(ctx context.Context, identifier string, wait WaitOpti
 	if err := requireCapability(preflight, "task.get"); err != nil {
 		return Result{Meta: resourceMeta(conn, identity)}, err
 	}
-	task, waitErr := waitForTask(ctx, api.Client{Transport: s.deps.Transport}, api.Target{
-		Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout,
-	}, identifier, wait)
+	task, waitErr := waitForTask(ctx, api.Client{Transport: s.deps.Transport}, connectionTarget(conn), identifier, wait)
 	data := map[string]any{"task_id": identifier, "server_cancelled": false}
 	if task != nil {
 		data["task"] = task
@@ -1214,7 +1206,7 @@ func (s *Service) mcpRead(ctx context.Context, name, operation, permission strin
 }
 
 func readTarget(preflight WritePreflight) api.Target {
-	return api.Target{Endpoint: preflight.Connection.Endpoint, APIKey: preflight.Connection.APIKey, UserToken: preflight.Connection.UserToken, Timeout: preflight.Connection.Timeout}
+	return connectionTarget(preflight.Connection)
 }
 
 func fileIdentifier(value any) string {
@@ -1997,8 +1989,35 @@ func (s *Service) MCPServerTest(ctx context.Context, name string, body map[strin
 	if dryRun && wait {
 		return Result{}, result.New("input", i18n.T("dry-run cannot wait for asynchronous tasks"))
 	}
-	preflight, err := s.WritePreflight(ctx, "mcp_server.test", options)
+	draft := name == "_"
+	if !draft && len(body) > 0 {
+		return Result{}, result.New("input", i18n.T("A named MCP test uses the saved connection. To test the file, omit the server name."))
+	}
+	if draft {
+		draftName, _ := body["name"].(string)
+		mode, _ := body["mode"].(string)
+		if strings.TrimSpace(draftName) == "" || strings.TrimSpace(mode) == "" {
+			return Result{}, result.New("input", i18n.T("To test an MCP draft, provide --file with a configuration containing name and mode."))
+		}
+		// Core treats a payload without a persisted UUID as a temporary session.
+		probe := map[string]any{"name": draftName, "mode": mode, "enable": true}
+		if extra, exists := body["extra_args"]; exists {
+			if _, ok := extra.(map[string]any); !ok {
+				return Result{}, result.New("input", i18n.T("MCP extra_args must be an object"))
+			}
+			probe["extra_args"] = extra
+		}
+		body = probe
+	}
+	readPermission := "resource.view"
+	if draft && !wait {
+		readPermission = ""
+	}
+	preflight, err := s.boundWriteAccess(ctx, "resource.manage", readPermission, options)
 	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	if err := requireCapability(preflight, "mcp_server.test"); err != nil {
 		return Result{Meta: preflight.Meta()}, err
 	}
 	if wait {
@@ -2015,7 +2034,10 @@ func (s *Service) MCPServerTest(ctx context.Context, name string, body map[strin
 		"preconditions_confirmed": true,
 		"business_validation":     "not_run",
 	}
-	if name != "_" {
+	if draft {
+		data["test_target"], data["name"] = "draft", body["name"]
+	} else {
+		data["test_target"] = "saved"
 		if err := requireCapability(preflight, "mcp_server.get"); err != nil {
 			return Result{Meta: preflight.Meta()}, err
 		}
@@ -2024,6 +2046,10 @@ func (s *Service) MCPServerTest(ctx context.Context, name string, body map[strin
 			return Result{Data: data, Meta: preflight.Meta()}, getErr
 		}
 		data["server"] = server
+		if server["enable"] == false {
+			data["business_validation"] = "target_disabled"
+			return Result{Data: data, Meta: preflight.Meta()}, result.New("precondition", i18n.T("This saved MCP server is disabled. To test a temporary copy, use mcp-server test --file with its configuration."))
+		}
 		data["business_validation"] = "target_exists"
 	}
 	if dryRun {
@@ -2394,9 +2420,30 @@ func (s *Service) PipelineCopy(ctx context.Context, uuid string, dryRun bool, op
 			expected[field] = value
 		}
 	}
+	if prefs, ok := expected["extensions_preferences"].(map[string]any); ok {
+		copied, _ := pipeline["extensions_preferences"].(map[string]any)
+		expected["extensions_preferences"] = expectedCopiedPreferences(prefs, copied)
+	}
 	finished, verifyErr := verifyResourceWrite(preflight, data, expected, pipeline)
 	data["verification"].(map[string]any)["scope"] = "copied_fields"
 	return finished, verifyErr
+}
+
+// Core can materialize missing extension preferences when copying a pipeline.
+// Only accept known defaults returned by this Core. Explicit settings stay exact.
+func expectedCopiedPreferences(source, copied map[string]any) map[string]any {
+	expected := maps.Clone(source)
+	for key, value := range map[string]any{
+		"enable_all_plugins": true, "enable_all_mcp_servers": true, "enable_all_skills": true,
+		"mcp_resource_agent_read_enabled": true, "allow_reminders": true,
+		"plugins": []any{}, "mcp_servers": []any{}, "skills": []any{}, "mcp_resources": []any{},
+		"workspace_operations": []any{}, "allowed_platform_tools": []any{},
+	} {
+		if _, explicit := source[key]; !explicit && reflect.DeepEqual(copied[key], value) {
+			expected[key] = value
+		}
+	}
+	return expected
 }
 
 func (s *Service) PipelineDelete(ctx context.Context, uuid string, confirmed, dryRun bool, options CheckOptions) (Result, error) {
@@ -2545,7 +2592,7 @@ func (s *Service) resourceConnection(ctx context.Context, options CheckOptions) 
 		return conn, identity, err
 	}
 	if !hasPermission(identity, "resource.view") {
-		return conn, identity, result.New("permission", i18n.T("Current API Key lacks resource.view permission"))
+		return conn, identity, missingPermission(conn, "resource.view", false)
 	}
 	return conn, identity, nil
 }
@@ -2558,7 +2605,7 @@ func (s *Service) readPreflight(ctx context.Context, operation, permission strin
 		return preflight, err
 	}
 	if permission != "" && !hasPermission(identity, permission) {
-		return preflight, result.New("permission", i18n.T("Current API Key lacks ")+permission+i18n.T(" permission"))
+		return preflight, missingPermission(conn, permission, false)
 	}
 	capabilities, err := s.capabilities(ctx, conn)
 	if err != nil {
@@ -2604,6 +2651,31 @@ func (s *Service) WritePreflight(ctx context.Context, operation string, options 
 
 // writePreflight 校验写操作所需的权限、能力和连接绑定。
 func (s *Service) writePreflight(ctx context.Context, operation, permission string, options CheckOptions) (WritePreflight, error) {
+	readPermission := "resource.view"
+	if operation == "workspace.sandbox.update" || operation == "workspace.sandbox.reset" {
+		readPermission = "workspace.view"
+	} else if operation == "workspace.sandbox.check" || operation == "workspace.sandbox.test" {
+		readPermission = ""
+	}
+	preflight, err := s.boundWriteAccess(ctx, permission, readPermission, options)
+	if err != nil {
+		return preflight, err
+	}
+	if err := s.probeAudioModel(ctx, &preflight, operation); err != nil {
+		return preflight, err
+	}
+	if err := requireCapability(preflight, operation); err != nil {
+		return preflight, err
+	}
+	if readback := readbackCapability(operation); readback != "" {
+		if err := requireCapability(preflight, readback); err != nil {
+			return preflight, result.New("precondition", i18n.T("Server has not explicitly confirmed read-after-write support"))
+		}
+	}
+	return preflight, nil
+}
+
+func (s *Service) boundWriteAccess(ctx context.Context, permission, readPermission string, options CheckOptions) (WritePreflight, error) {
 	if options.EndpointSet {
 		return WritePreflight{}, result.New("precondition", i18n.T("Writes cannot use a temporary endpoint"))
 	}
@@ -2620,12 +2692,8 @@ func (s *Service) writePreflight(ctx context.Context, operation, permission stri
 	if err != nil {
 		return WritePreflight{}, err
 	}
-	saved, ok := file.Contexts[contextName]
-	if !ok {
+	if _, ok := file.Contexts[contextName]; !ok {
 		return WritePreflight{}, result.New("precondition", i18n.T("Writes require a saved context"))
-	}
-	if strings.TrimSpace(saved.ExpectedWorkspaceUUID) == "" {
-		return WritePreflight{}, result.New("precondition", i18n.T("Writes require a Workspace-bound context"))
 	}
 	conn, err := config.Resolve(file, configOptions, s.deps.LookupEnv)
 	if err != nil {
@@ -2633,6 +2701,9 @@ func (s *Service) writePreflight(ctx context.Context, operation, permission stri
 	}
 	if conn.Temporary {
 		return WritePreflight{Connection: conn}, result.New("precondition", i18n.T("Writes cannot use a temporary connection"))
+	}
+	if strings.TrimSpace(conn.ExpectedWorkspaceUUID) == "" {
+		return WritePreflight{Connection: conn}, workspaceUnboundError()
 	}
 	conn, err = s.withCredential(ctx, conn, configOptions)
 	if err != nil {
@@ -2646,34 +2717,16 @@ func (s *Service) writePreflight(ctx context.Context, operation, permission stri
 		return WritePreflight{Connection: conn, Identity: identity}, err
 	}
 	if permission != "" && !hasPermission(identity, permission) {
-		return WritePreflight{Connection: conn, Identity: identity}, result.New("permission", i18n.T("Current API Key lacks ")+permission+i18n.T(" permission"))
-	}
-	readPermission := "resource.view"
-	if operation == "workspace.sandbox.update" || operation == "workspace.sandbox.reset" {
-		readPermission = "workspace.view"
-	} else if operation == "workspace.sandbox.check" || operation == "workspace.sandbox.test" {
-		readPermission = ""
+		return WritePreflight{Connection: conn, Identity: identity}, missingPermission(conn, permission, false)
 	}
 	if readPermission != "" && !hasPermission(identity, readPermission) {
-		return WritePreflight{Connection: conn, Identity: identity}, result.New("permission", i18n.T("Current API Key lacks the readback permission: ")+readPermission+i18n.T(" permission"))
+		return WritePreflight{Connection: conn, Identity: identity}, missingPermission(conn, readPermission, true)
 	}
 	capabilities, err := s.capabilities(ctx, conn)
 	if err != nil {
 		return WritePreflight{Connection: conn, Identity: identity}, err
 	}
-	preflight := WritePreflight{Connection: conn, Identity: identity, Capabilities: capabilities}
-	if err := s.probeAudioModel(ctx, &preflight, operation); err != nil {
-		return preflight, err
-	}
-	if err := requireCapability(preflight, operation); err != nil {
-		return preflight, err
-	}
-	if readback := readbackCapability(operation); readback != "" {
-		if err := requireCapability(preflight, readback); err != nil {
-			return preflight, result.New("precondition", i18n.T("Server has not explicitly confirmed read-after-write support"))
-		}
-	}
-	return preflight, nil
+	return WritePreflight{Connection: conn, Identity: identity, Capabilities: capabilities}, nil
 }
 
 func readbackCapability(operation string) string {
@@ -2699,9 +2752,6 @@ func readbackCapability(operation string) string {
 	case operation == "provider.scan_models":
 		return "provider.get"
 	case strings.HasPrefix(operation, "model.") && (strings.HasSuffix(operation, ".create") || strings.HasSuffix(operation, ".update") || strings.HasSuffix(operation, ".delete")):
-		modelType := strings.Split(operation, ".")[1]
-		return "model." + modelType + ".get"
-	case strings.HasPrefix(operation, "model.") && strings.HasSuffix(operation, ".test"):
 		modelType := strings.Split(operation, ".")[1]
 		return "model." + modelType + ".get"
 	case operation == "plugin.delete":
@@ -2743,6 +2793,19 @@ func hasPermission(identity api.Context, required string) bool {
 		}
 	}
 	return false
+}
+
+func missingPermission(conn config.Connection, permission string, readback bool) error {
+	message := "Current API Key lacks %s permission"
+	switch {
+	case conn.UserToken != "" && readback:
+		message = "Current member session lacks %s permission for readback"
+	case conn.UserToken != "":
+		message = "Current member session lacks %s permission"
+	case readback:
+		message = "Current API Key lacks %s permission for readback"
+	}
+	return result.New("permission", fmt.Sprintf(i18n.T(message), permission))
 }
 
 func resourceMeta(conn config.Connection, identity api.Context) map[string]any {
@@ -2841,18 +2904,18 @@ func readCredential(ctx context.Context, reader io.Reader) (string, error) {
 
 func (s *Service) info(ctx context.Context, conn config.Connection) (api.Info, error) {
 	client := api.Client{Transport: s.deps.Transport}
-	return client.Info(ctx, api.Target{Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout})
+	return client.Info(ctx, connectionTarget(conn))
 }
 
 func (s *Service) identity(ctx context.Context, conn config.Connection) (api.Context, error) {
 	if conn.UserToken != "" {
-		return (api.Client{Transport: s.deps.Transport}).MemberContext(ctx, api.Target{Endpoint: conn.Endpoint, UserToken: conn.UserToken, Timeout: conn.Timeout})
+		return (api.Client{Transport: s.deps.Transport}).MemberContext(ctx, connectionTarget(conn))
 	}
 	if strings.TrimSpace(conn.APIKey) == "" {
 		return api.Context{}, result.AuthSetupError("missing_api_key", "LANGBOT_API_KEY")
 	}
 	client := api.Client{Transport: s.deps.Transport}
-	identity, err := client.Context(ctx, api.Target{Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout})
+	identity, err := client.Context(ctx, connectionTarget(conn))
 	if err != nil && result.AsError(err).Reason == "authentication_rejected" && strings.HasPrefix(conn.CredentialSource, "env:") {
 		result.AddAuthGuidance(result.AsError(err), "authentication_rejected", strings.TrimPrefix(conn.CredentialSource, "env:"))
 	}
@@ -2862,9 +2925,9 @@ func (s *Service) identity(ctx context.Context, conn config.Connection) (api.Con
 func (s *Service) capabilities(ctx context.Context, conn config.Connection) (api.Capabilities, error) {
 	client := api.Client{Transport: s.deps.Transport}
 	if conn.UserToken != "" {
-		return client.MemberCapabilities(ctx, api.Target{Endpoint: conn.Endpoint, UserToken: conn.UserToken, Timeout: conn.Timeout})
+		return client.MemberCapabilities(ctx, connectionTarget(conn))
 	}
-	return client.Capabilities(ctx, api.Target{Endpoint: conn.Endpoint, APIKey: conn.APIKey, UserToken: conn.UserToken, Timeout: conn.Timeout})
+	return client.Capabilities(ctx, connectionTarget(conn))
 }
 
 func unknownCapabilities() map[string]any {
@@ -3047,6 +3110,12 @@ func identityView(identity api.Context) map[string]any {
 		"api_key_id":     identity.APIKeyID,
 		"permissions":    identity.Permissions,
 	}
+}
+
+func workspaceUnboundError() error {
+	err := result.New("precondition", i18n.T("Writes require a Workspace-bound context"))
+	err.Reason = "workspace_unbound"
+	return err
 }
 
 func workspaceBindingError(conn config.Connection, identity api.Context) error {

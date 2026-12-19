@@ -3,6 +3,7 @@ package command
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,13 +25,17 @@ func (f environmentTransport) RoundTrip(request *http.Request) (*http.Response, 
 }
 
 type recordingRunner struct {
-	calls    int
-	blocking bool
-	stopped  bool
+	calls       int
+	blocking    bool
+	stopped     bool
+	daemonError string
 }
 
-func (r *recordingRunner) Docker(ctx context.Context, _ ...string) (deploy.CommandResult, error) {
+func (r *recordingRunner) Docker(ctx context.Context, args ...string) (deploy.CommandResult, error) {
 	r.calls++
+	if r.daemonError != "" && args[0] == "info" {
+		return deploy.CommandResult{Stderr: r.daemonError}, fmt.Errorf("docker info failed")
+	}
 	if r.blocking {
 		<-ctx.Done()
 		return deploy.CommandResult{}, ctx.Err()
@@ -40,6 +45,9 @@ func (r *recordingRunner) Docker(ctx context.Context, _ ...string) (deploy.Comma
 
 func (r *recordingRunner) Compose(context.Context, deploy.Record, ...string) (deploy.CommandResult, error) {
 	r.calls++
+	if r.daemonError != "" {
+		return deploy.CommandResult{Stderr: r.daemonError}, fmt.Errorf("compose unavailable")
+	}
 	if r.stopped {
 		return deploy.CommandResult{Stdout: `[{"Service":"langbot","State":"exited"},{"Service":"langbot_plugin_runtime","State":"exited"}]`}, nil
 	}
@@ -88,6 +96,61 @@ func TestStatusReportsStoppedManagedDeploymentWithoutHTTP(t *testing.T) {
 	})
 	if code != 0 || runner.calls == 0 || !strings.Contains(out.String(), `"status": "stopped"`) || !strings.Contains(out.String(), `"discovery": "partial"`) {
 		t.Fatalf("offline local status failed: code=%d calls=%d output=%s", code, runner.calls, out.String())
+	}
+}
+
+func TestLocalDiagnosticRecoveryKeepsSelectedDirectory(t *testing.T) {
+	configPath := writeEnvironmentConfig(t, "https://other.example", "workspace-other")
+	const localEndpoint = "http://127.0.0.1:5300"
+	dir := writeDeploymentRecord(t, deploy.Record{Driver: deploy.DriverDockerCompose, Endpoint: localEndpoint, ComposeProject: "local"})
+	coreReachable := false
+	transport := environmentTransport(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host != "127.0.0.1:5300" || request.Header.Get("X-API-Key") != "" {
+			t.Errorf("recovery used a different instance or credential: %v", request.URL)
+		}
+		if coreReachable {
+			return discoveryTransport("community", false).RoundTrip(request)
+		}
+		return nil, fmt.Errorf("offline")
+	})
+	registries := environmentTransport(func(*http.Request) (*http.Response, error) { return nil, fmt.Errorf("offline") })
+	runner := &recordingRunner{}
+	next := func(args []string, wantExit int) []string {
+		t.Helper()
+		var out bytes.Buffer
+		code := executeChinese(context.Background(), append(slices.Clone(args), "-o", "json"), Dependencies{
+			Out: &out, LookupEnv: environmentLookup, Transport: transport, LocalHTTP: &http.Client{Transport: registries}, LocalRunner: runner,
+		})
+		var reply struct {
+			Meta struct {
+				Next []struct{ Argv []string } `json:"next_steps"`
+			}
+		}
+		if err := json.Unmarshal(out.Bytes(), &reply); err != nil || code != wantExit || len(reply.Meta.Next) != 1 {
+			t.Fatalf("recovery for %v: exit=%d %s", args, code, out.String())
+		}
+		return reply.Meta.Next[0].Argv
+	}
+	for _, test := range []struct {
+		message string
+		want    []string
+	}{
+		{"Cannot connect to the Docker daemon", []string{"docker", "context", "ls"}},
+		{"permission denied while connecting to Docker", []string{"docker", "info", "--format", "{{.ServerVersion}}"}},
+	} {
+		runner.daemonError = test.message
+		coreReachable = false
+		argv := next([]string{"--config", configPath, "--timeout", "2s", "status", "--dir", dir}, 7)
+		if want := []string{"lbctl", "--config", configPath, "--timeout", "2s", "doctor", "--dir", dir}; !slices.Equal(argv, want) {
+			t.Fatalf("status recovery = %q; want %q", argv, want)
+		}
+		if got := next(argv[1:], 7); !slices.Equal(got, test.want) {
+			t.Fatalf("doctor recovery for %q = %q; want %q", test.message, got, test.want)
+		}
+		coreReachable = true
+		if got := next(argv[1:], 6); !slices.Equal(got, test.want) {
+			t.Fatalf("doctor recovery when HTTP is reachable = %q; want %q", got, test.want)
+		}
 	}
 }
 

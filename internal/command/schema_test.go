@@ -78,6 +78,9 @@ func TestSandboxConfigurationSchemaIsOfflineAndSeparatesCheckFromTest(t *testing
 		t.Fatal("sandbox config group or children missing")
 	}
 	for _, command := range envelope.Data.Commands {
+		if (command.Name == "sandbox.config.check" || command.Name == "sandbox.config.update" || command.Name == "sandbox.config.test") && !strings.Contains(command.Examples, "e2b_source") {
+			t.Fatalf("missing E2B source example for %s", command.Name)
+		}
 		switch command.Name {
 		case "sandbox.config.check":
 			if command.Mutating || command.RequiresYes || !command.RequiresSavedContext || !command.RequiresWorkspaceBind || !strings.Contains(command.Examples, "--e2b-api-key-env") {
@@ -92,6 +95,24 @@ func TestSandboxConfigurationSchemaIsOfflineAndSeparatesCheckFromTest(t *testing
 			}
 		}
 	}
+}
+
+func TestMCPTestSchemaDescribesSavedAndDraftTargets(t *testing.T) {
+	value := executeSchemaForTest(t, "schema", "--command", "mcp-server.test")
+	var envelope schemaEnvelope
+	if err := json.Unmarshal([]byte(value.output), &envelope); err != nil || len(envelope.Data.Commands) != 1 {
+		t.Fatal("missing MCP test schema")
+	}
+	command := envelope.Data.Commands[0]
+	if command.Arguments.Min != 0 || command.Arguments.Max != 1 || !strings.Contains(command.Examples, "test --file") || !hasFlag(command.Flags, "file", "local", false) {
+		t.Fatalf("invalid MCP test inputs: %#v", command)
+	}
+	for _, operation := range command.Operations {
+		if operation.ID == "mcp_server.get" && operation.When != nil && operation.When.Argument == "server-name" && operation.When.Present && operation.When.NotEquals == "_" {
+			return
+		}
+	}
+	t.Fatal("saved configuration lookup must require a named target")
 }
 
 func TestListFilterPreservesGroupsAndNumericIDs(t *testing.T) {
@@ -334,6 +355,15 @@ func TestSchemaIsOfflineStableAndDescribesCommands(t *testing.T) {
 	}
 	if !commands["model.test"].Mutating || !commands["model.test"].SupportsDryRun || !commands["model.test"].RequiresSavedContext {
 		t.Fatalf("model test metadata is inaccurate: %#v", commands["model.test"])
+	}
+	testModel := commands["model.test"]
+	if testModel.Arguments.Min != 0 || testModel.Arguments.Max != 1 || !strings.Contains(testModel.Examples, "--file draft.yaml") {
+		t.Fatalf("model draft test is missing from schema: %#v", testModel)
+	}
+	for _, op := range testModel.Operations {
+		if op.Template == "model.{type}.get" && (op.When == nil || op.When.Argument != "uuid" || !op.When.Present || op.When.NotEquals != "_") {
+			t.Fatalf("model.get must be conditional on a saved target: %#v", op)
+		}
 	}
 	if envelope.Data.ExitCodes["server"] != 10 || envelope.Data.ExitCodes["result_unknown"] != 7 || envelope.Data.ExitCodeDescriptions["internal"] == "" {
 		t.Fatalf("error exit code definitions are incomplete: %#v %#v", envelope.Data.ExitCodes, envelope.Data.ExitCodeDescriptions)

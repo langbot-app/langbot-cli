@@ -44,6 +44,7 @@ type Connection struct {
 	ExpectedWorkspaceUUID string        `json:"expected_workspace_uuid,omitempty" yaml:"expected_workspace_uuid,omitempty"`
 	Temporary             bool          `json:"temporary" yaml:"temporary"`
 	Timeout               time.Duration `json:"-" yaml:"-"`
+	TimeoutIsDefault      bool          `json:"-" yaml:"-"`
 	APIKey                string        `json:"-" yaml:"-"`
 
 	credentialRef              string

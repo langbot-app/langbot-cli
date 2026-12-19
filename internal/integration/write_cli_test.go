@@ -309,8 +309,29 @@ func TestBotAndPipelineWritesRejectIgnoredPayload(t *testing.T) {
 }
 
 func TestPipelineCopyVerifiesCopiedSettings(t *testing.T) {
-	for _, mode := range []string{"matched", "ignored config", "same identity"} {
-		t.Run(mode, func(t *testing.T) {
+	const oldPrefs = `{"enable_all_plugins":false,"plugins":[{"author":"local","name":"calendar"}]}`
+	const defaulted = `{"enable_all_plugins":false,"plugins":[{"author":"local","name":"calendar"}],"enable_all_skills":true,"skills":[],"workspace_operations":[],"allow_reminders":true}`
+	for _, tc := range []struct {
+		name, sourcePrefs, copiedPrefs string
+		wantOK                         bool
+	}{
+		{"matched", "", "", true},
+		{"ignored config", "", "", false},
+		{"same identity", "", "", false},
+		{"older Core preserves preferences", oldPrefs, oldPrefs, true},
+		{"Core adds defaults", oldPrefs, defaulted, true},
+		{"Core adds some defaults", "{}", `{"skills":[],"enable_all_skills":true}`, true},
+		{"Core expands sparse preferences", `{"enable_all_plugins":false}`, `{"enable_all_plugins":false,"enable_all_mcp_servers":true,"mcp_resource_agent_read_enabled":true,"plugins":[],"mcp_servers":[],"mcp_resources":[],"allowed_platform_tools":[]}`, true},
+		{"disabled preference lost", `{"enable_all_plugins":false}`, `{"enable_all_plugins":true}`, false},
+		{"plugin selection lost", oldPrefs, `{"enable_all_plugins":false,"plugins":[]}`, false},
+		{"extra nondefault preference", "{}", `{"skills":["extra"]}`, false},
+		{"extra disabled preference", "{}", `{"allow_reminders":false}`, false},
+		{"wrong default type", "{}", `{"skills":null}`, false},
+		{"extra unknown preference", "{}", `{"future_preference":true}`, false},
+		{"malformed source", "null", `{"skills":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/system/context":
@@ -318,30 +339,41 @@ func TestPipelineCopyVerifiesCopiedSettings(t *testing.T) {
 				case "/api/v1/system/capabilities":
 					fmt.Fprint(w, `{"code":0,"data":{"schema_version":1,"operations":{"pipeline.get":{"supported":true},"pipeline.copy":{"supported":true}}}}`)
 				case "/api/v1/pipelines/source/copy":
+					if r.Method != http.MethodPost {
+						t.Errorf("copy method = %s", r.Method)
+					}
+					writes.Add(1)
 					id := "copied"
-					if mode == "same identity" {
+					if tc.name == "same identity" {
 						id = "source"
 					}
 					fmt.Fprintf(w, `{"code":0,"data":{"uuid":%q}}`, id)
 				default:
-					id, limit := "source", 2
+					id, limit, prefs := "source", 2, tc.sourcePrefs
 					if r.URL.Path == "/api/v1/pipelines/copied" {
-						id = "copied"
-						if mode == "ignored config" {
+						id, prefs = "copied", tc.copiedPrefs
+						if tc.name == "ignored config" {
 							limit = 3
 						}
 					}
-					fmt.Fprintf(w, `{"code":0,"data":{"pipeline":{"uuid":%q,"description":"source description","config":{"limit":%d}}}}`, id, limit)
+					pipeline := map[string]any{"uuid": id, "description": "source description", "config": map[string]int{"limit": limit}}
+					if prefs != "" {
+						pipeline["extensions_preferences"] = json.RawMessage(prefs)
+					}
+					json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"pipeline": pipeline}})
 				}
 			}))
 			defer server.Close()
 			configPath := filepath.Join(t.TempDir(), "config.yaml")
 			configureWriteContext(t, configPath, server.URL, "COPY_KEY")
 			got := run(t, configPath, map[string]string{"COPY_KEY": "test-key"}, "", "pipeline", "copy", "source")
-			if mode == "matched" {
+			if writes.Load() != 1 {
+				t.Fatalf("copy submitted %d times", writes.Load())
+			}
+			if tc.wantOK {
 				requireSuccess(t, got)
 				data := got.data["data"].(map[string]any)
-				if data["verified"] != true || data["verification"].(map[string]any)["scope"] != "copied_fields" {
+				if data["uuid"] != "copied" || data["verified"] != true || data["verification"].(map[string]any)["scope"] != "copied_fields" {
 					t.Fatalf("copy scope missing: %s", got.out)
 				}
 			} else if got.code == 0 || got.data["error"].(map[string]any)["type"] != "verification_failed" {
@@ -552,6 +584,107 @@ func TestKnowledgeBatchIngestDirectoryAndRepeatedFileFlags(t *testing.T) {
 	}
 }
 
+func TestMCPConnectionChecksChooseSavedOrDraft(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	var requests, savedTests, draftTests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch r.URL.Path {
+		case "/api/v1/system/context":
+			permissions := `["resource.manage","resource.view"]`
+			if r.Header.Get("X-API-Key") == "manage-only" {
+				permissions = `["resource.manage"]`
+			}
+			fmt.Fprintf(w, `{"code":0,"data":{"instance_uuid":"instance-a","workspace_uuid":"workspace-a","api_key_id":"key","permissions":%s}}`, permissions)
+		case "/api/v1/system/capabilities":
+			fmt.Fprint(w, `{"code":0,"data":{"schema_version":1,"operations":{"mcp_server.get":{"supported":true},"mcp_server.test":{"supported":true},"task.get":{"supported":true}}}}`)
+		case "/api/v1/mcp/servers/healthy", "/api/v1/mcp/servers/disabled":
+			name := strings.TrimPrefix(r.URL.Path, "/api/v1/mcp/servers/")
+			fmt.Fprintf(w, `{"code":0,"data":{"server":{"uuid":"saved-id","name":%q,"enable":%t}}}`, name, name == "healthy")
+		case "/api/v1/mcp/servers/healthy/test":
+			savedTests.Add(1)
+			fmt.Fprint(w, `{"code":0,"data":{"task_id":1}}`)
+		case "/api/v1/mcp/servers/_/test":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			extra, _ := body["extra_args"].(map[string]any)
+			if body["name"] != "candidate" || body["mode"] != "remote" || body["enable"] != true || body["uuid"] != nil ||
+				body["workspace_uuid"] != nil || extra["url"] != "https://test.invalid/candidate" {
+				t.Error("temporary probe did not use the isolated draft configuration")
+			}
+			draftTests.Add(1)
+			fmt.Fprint(w, `{"code":0,"data":{"task_id":2}}`)
+		case "/api/v1/system/tasks/1", "/api/v1/system/tasks/2":
+			id, status, detail := "1", "succeeded", "null"
+			if strings.HasSuffix(r.URL.Path, "/2") {
+				id, status, detail = "2", "failed", `{"type":"connect_failed","message":"connection failed"}`
+			}
+			fmt.Fprintf(w, `{"code":0,"data":{"id":%s,"task_type":"user","kind":"mcp-operation","status":"%s","error":%s,"result":null,"created_at":1}}`, id, status, detail)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	configureWriteContext(t, path, server.URL, "MCP_KEY")
+	env := map[string]string{"MCP_KEY": "probe-credential"}
+	const draft = `{"name":"candidate","mode":"remote","enable":false,"uuid":"old-id","workspace_uuid":"old-workspace","extra_args":{"url":"https://test.invalid/candidate","headers":{"Authorization":"draft-private"}}}`
+	for _, args := range [][]string{{}, {"_"}, {"healthy", "--file", "-"}, {"--file", "-", "--api-key-stdin"}} {
+		r := run(t, path, env, draft, append([]string{"mcp-server", "test"}, args...)...)
+		if r.code != 2 || requests.Load() != 0 || strings.Contains(r.out, "draft-private") {
+			t.Fatalf("invalid inputs contacted Core: %v %s", args, r.out)
+		}
+	}
+	for _, input := range []string{`{"name":"candidate"}`, `{"name":"candidate","mode":"remote","extra_args":"invalid"}`} {
+		r := run(t, path, env, input, "mcp-server", "test", "_", "--file", "-", "--dry-run")
+		if r.code != 2 || requests.Load() != 0 {
+			t.Fatalf("incomplete draft passed preflight: %s", r.out)
+		}
+	}
+	for _, args := range [][]string{{"healthy"}, {"healthy", "--file", "-"}} {
+		r := run(t, path, env, "{}", append([]string{"mcp-server", "test", "--wait"}, args...)...)
+		requireSuccess(t, r)
+		if r.data["data"].(map[string]any)["test_target"] != "saved" {
+			t.Fatal("saved probe lost its target")
+		}
+	}
+	if r := run(t, path, env, "", "mcp-server", "test", "disabled", "--wait"); r.code != 6 || savedTests.Load() != 2 {
+		t.Fatalf("disabled saved connection reported success: %s", r.out)
+	}
+	r := run(t, path, env, draft, "mcp-server", "test", "--file", "-", "--dry-run")
+	requireSuccess(t, r)
+	if r.data["data"].(map[string]any)["test_target"] != "draft" || draftTests.Load() != 0 || strings.Contains(r.out, "draft-private") {
+		t.Fatalf("draft preview ran a probe or exposed the input: %s", r.out)
+	}
+	for _, args := range [][]string{{"--file", "-"}, {"_", "--file", "-"}} {
+		r := run(t, path, env, draft, append([]string{"mcp-server", "test", "--wait"}, args...)...)
+		if r.code == 0 || r.data["error"].(map[string]any)["type"] != "task_failed" || r.data["data"].(map[string]any)["test_target"] != "draft" || strings.Contains(r.out, "draft-private") {
+			t.Fatalf("wrong draft connection outcome: %s", r.out)
+		}
+	}
+	if draftTests.Load() != 2 || savedTests.Load() != 2 {
+		t.Fatal("a probe was rerouted or submitted twice")
+	}
+
+	manageOnly := map[string]string{"MCP_KEY": "manage-only"}
+	requireSuccess(t, run(t, path, manageOnly, draft, "mcp-server", "test", "--file", "-", "--dry-run"))
+	if draftTests.Load() != 2 {
+		t.Fatal("draft preview submitted a task")
+	}
+	submitted := run(t, path, manageOnly, draft, "mcp-server", "test", "--file", "-")
+	requireSuccess(t, submitted)
+	if submitted.data["data"].(map[string]any)["task_id"] != "2" || draftTests.Load() != 3 {
+		t.Fatalf("manage-only draft submission: %s", submitted.out)
+	}
+	for _, args := range [][]string{{"--file", "-", "--wait"}, {"healthy"}, {"healthy", "--dry-run"}} {
+		r := run(t, path, manageOnly, draft, append([]string{"mcp-server", "test"}, args...)...)
+		if r.code != 4 || draftTests.Load() != 3 || savedTests.Load() != 2 {
+			t.Fatalf("expected missing read permission before submitting: %v: %s", args, r.out)
+		}
+	}
+}
+
 func TestExtensionCommandsCoverDryRunInstallAndAsyncTest(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	bodyPath := filepath.Join(t.TempDir(), "request.json")
@@ -618,6 +751,14 @@ func TestExtensionCommandsCoverDryRunInstallAndAsyncTest(t *testing.T) {
 	requireSuccess(t, mcp)
 	if mcpWrites.Load() != 1 || mcp.data["data"].(map[string]any)["task_id"] != "52" {
 		t.Fatalf("MCP test = %s", mcp.out)
+	}
+	steps, _ := installed.data["meta"].(map[string]any)["next_steps"].([]any)
+	if len(steps) != 1 {
+		t.Fatalf("plugin installation follow-ups = %v", steps)
+	}
+	argv := steps[0].(map[string]any)["argv"].([]any)
+	if len(argv) < 4 || fmt.Sprint(argv[len(argv)-4:]) != "[--context production plugin list]" {
+		t.Fatalf("expected a read-only follow-up in the installed Workspace: %v", argv)
 	}
 }
 

@@ -47,14 +47,17 @@ func OperationWrites(description map[string]any) bool {
 
 func (session *OperationSession) Authorize(description map[string]any) error {
 	if permission, _ := description["permission"].(string); permission != "" && !hasPermission(session.preflight.Identity, permission) {
-		return result.New("permission", i18n.T("Current API Key lacks ")+permission+i18n.T(" permission"))
+		return missingPermission(session.preflight.Connection, permission, false)
 	}
 	if !OperationWrites(description) {
 		return nil
 	}
 	conn := session.preflight.Connection
-	if conn.Temporary || strings.TrimSpace(conn.ExpectedWorkspaceUUID) == "" {
+	if conn.Temporary || conn.Context == "" {
 		return result.New("precondition", i18n.T("Writes require a saved, Workspace-bound context"))
+	}
+	if strings.TrimSpace(conn.ExpectedWorkspaceUUID) == "" {
+		return workspaceUnboundError()
 	}
 	return workspaceBindingError(conn, session.preflight.Identity)
 }

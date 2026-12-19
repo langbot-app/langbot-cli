@@ -76,6 +76,20 @@ func init() {
 		"Evaluation baseline contains invalid case results":                                     "评估基线包含无效的逐例结果",
 		"Evaluation baseline target or case rules differ from this run":                         "评估基线的目标或用例规则与本次执行不一致",
 		"Evaluation baseline comparison requires confirmed instance and Workspace identities":   "评估基线对照需要已确认的实例和 Workspace 身份",
+
+		"Find Chats using an LLM as their primary or fallback model": "查找将指定大模型用作主模型或回退模型的聊天流程",
+		"Enter an LLM UUID from lbctl model list --type llm":         "请填写大模型 UUID，可通过 lbctl model list --type llm 查看",
+		"Missing or invalid Chat runner metadata":                    "聊天流程的运行器元数据缺失或格式异常",
+		"Check the saved primary and fallback models of visible Chats, even after an LLM is deleted.\nUnknown rows could not be checked. Agents, workflows and temporary session overrides are excluded.": "查询当前可见聊天流程中保存的主模型和回退模型。模型删除后仍可用原 UUID 查询。\n无法确认的流程标为未知。查询不包含 Agent、工作流和会话中临时切换的模型。",
+		"No saved Chats select this model":  "可见聊天流程的已保存配置中未找到这个模型",
+		"Saved Chat":                        "聊天流程",
+		"Model selection":                   "模型用途",
+		"Primary model":                     "主模型",
+		"Fallback model":                    "回退模型",
+		"Unknown (missing runner metadata)": "未知（缺少运行器元数据）",
+		"Unknown (model hidden)":            "未知（模型已脱敏）",
+		"Unknown (invalid settings)":        "未知（配置格式异常）",
+
 		"Base revision": "基础修订", "Proposed revision": "预计修订", "Changes": "变更",
 		"Added": "新增", "Modified": "修改", "Deleted": "删除",
 		"Required permissions": "所需权限", "Can publish": "具备发布权限",
@@ -177,6 +191,9 @@ func init() {
 		"Back up data": "备份数据", "Download update": "下载更新", "Replace executable": "替换可执行文件", "Write deployment assets": "写入部署资产",
 		"Windows reports the startup entry as inactive while the instance is stopped; start the instance to restore it.": "Windows 在实例停止期间将启动项显示为未激活；启动实例后会恢复。",
 
+		"Inspect the recorded message for this failed Chat run":                                      "查看此次聊天试跑失败的消息详情",
+		"Look up messages in this Chat session. An empty result leaves the execution status unknown": "查询此次聊天试跑的会话消息。结果为空时，执行状态仍然未知",
+
 		"Trace a Bot session using recorded identities":                            "按记录标识溯源 Bot 会话",
 		"monitoring trace requires --bot and --session":                            "会话溯源需要 --bot 和 --session",
 		"since must be a positive duration":                                        "since 必须是大于零的时长",
@@ -222,6 +239,16 @@ func init() {
 		"Approve the pending batch at this revision":                      "批准该修订号待执行的整批调用",
 		"Reject the pending batch at this revision":                       "拒绝该修订号待执行的整批调用",
 		"Supply a message or resume a conversation. Approval requires its ID and revision": "请提供消息或继续已有会话。审批需要会话 ID 和修订号",
+
+		"Expected conversation revision for approvals and setup choices":                                                "提交审批或搭建选项时的会话修订号",
+		"Choose FIELD=OPTION_ID for each setup field (repeatable, requires --revision)":                                 "为每个搭建字段指定 FIELD=OPTION_ID，可重复，须提供 --revision",
+		"Choose one listed option ID for each setup field":                                                              "请为每个搭建字段各选择一个已列出的选项 ID",
+		"Submit setup choices separately":                                                                               "请单独提交搭建选项",
+		"Submit a message, setup choices or an approval separately. Decisions require a conversation ID and --revision": "请分开提交消息、搭建选项或审批。提交选择或审批时须指定会话 ID 和 --revision",
+		"Fill in a listed option ID after each = before running":                                                        "按方案列出的选项 ID 填写每个等号右侧，再执行命令",
+
+		"This Core could not find the setup choice endpoint for this conversation": "当前 Core 找不到此会话的搭建选项提交接口",
+
 		"Bot route ID is ambiguous": "有多条 Bot 路由使用同一 ID",
 		"Bot route was not found":   "找不到指定的 Bot 路由",
 		"Select an existing route with --binding. Find its ID with bot get":                                    "请用 --binding 选择已有路由，可用 bot get 查看路由 ID",
@@ -258,6 +285,9 @@ func init() {
 		"Stopped waiting for plugin initialization":                                                            "已停止等待插件初始化",
 		"Inspect the installed plugin":                                                                         "查看已安装插件",
 		"Review plugin permissions":                                                                            "审阅插件权限",
+		"Show this plugin's webhook URLs":                                                                      "查看此插件的 Webhook 地址",
+		"Component kinds":                                                                                      "组件类型",
+		"Full webhook URL":                                                                                     "Webhook 完整地址",
 		"Review permissions in this Workspace's WebUI, or use lbctl plugin permissions confirm. Run this command again to check the resulting state.": "可在此 Workspace 的 WebUI 中审阅权限，也可使用 lbctl plugin permissions confirm。随后再次运行此命令核对状态。",
 
 		"Watch Bot execution states and recorded deliveries":                                              "值守 Bot 执行状态及已记录投递",
@@ -274,6 +304,15 @@ func init() {
 		"Round %d retained=%d pages=%d details=%d partial=%t delivery_refresh=%s expired=%d truncated=%d": "第 %d 轮 保留执行=%d 列表页=%d 详情请求=%d 证据不完整=%t 投递复查=%s 过期=%d 截断=%d",
 		"Retained %s executions and emitted %s changes across %s rounds":                                  "当前保留 %s 个执行，输出 %s 次变化，共 %s 轮",
 		"Resume observing Bot executions":                                                                 "继续观测 Bot 执行",
+
+		"The command processor reported a failed run": "命令处理器报告本次运行失败",
+
+		"Workflow test failed":                                   "工作流测试失败",
+		"Invalid workflow test receipt":                          "工作流测试回执格式无效",
+		"Core has not confirmed a terminal workflow test result": "Core 尚未确认工作流测试的最终结果",
+		"The workflow test outcome is unknown. Check recent executions before running another test": "工作流测试结果未知，请先查看近期执行记录再决定是否重新测试",
+		"Inspect this workflow execution":    "查看本次工作流执行记录",
+		"Inspect recent workflow executions": "查看近期工作流执行记录",
 	} {
 		chinese[key] = value
 		if _, exists := english[value]; !exists {

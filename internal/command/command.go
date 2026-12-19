@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,8 @@ type globalFlags struct {
 	language          string
 	verbose           bool
 	operationError    error
+	memberSession     bool
+	diagnosticDir     string
 
 	asMember    bool
 	listView    listViewOptions
@@ -89,12 +92,23 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 	root.AddCommand(newUpdateCommand(deps, flags))
 	selected, remaining, _ := root.Find(args)
 	var parseErr error
+	var errorOutput string
+	var privateOutput bool
 	if selected != nil {
 		parseErr = selected.ParseFlags(remaining)
+		if parseErr != nil {
+			errorOutput, privateOutput = outputOnFlagError(selected, remaining)
+			flags.output = errorOutput
+		} else {
+			key, _ := selected.Flags().GetBool("key-stdout")
+			link, _ := selected.Flags().GetBool("link-stdout")
+			privateOutput = key || link
+		}
 	}
 	_, formatErr := output.NormalizeFormat(flags.output)
 	machine := (flags.output != "" && formatErr == nil) || (selected != nil && selected.Name() == "schema")
-	if humanHelpRequest(root, selected, parseErr) {
+	helpRequested := humanHelpRequest(root, selected, parseErr)
+	if helpRequested {
 		machine = false
 	}
 	lang := i18n.English
@@ -104,6 +118,11 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 	verbose := flags.verbose
 	restoreLanguage := i18n.UseMode(lang, machine)
 	defer restoreLanguage()
+	// Cobra shows help before it checks positional arguments on command groups.
+	if parseErr == nil && selected != nil && !selected.Runnable() && selected.Flags().NArg() > 0 && !helpRequested {
+		selectOutput(selected, flags)
+		return emit(deps, flags, app.Result{}, unknownSubcommand(selected))
+	}
 	// Help requests (`--help`, `-h`, `help`) are what install scripts use to
 	// probe capabilities with stderr discarded; they must not consume the
 	// one-time terms notice, or the user never sees it.
@@ -151,11 +170,17 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 	passiveUpdateNotice(deps, flags)
 	if err != nil {
 		selectOutput(executed, flags)
+		if parseErr != nil {
+			flags.output, flags.outputSet = errorOutput, errorOutput != ""
+		}
 		var typed *result.Error
 		if !errors.As(err, &typed) {
 			err = commandInputError(executed)
 		}
-		if executed != nil && flags.commandPath == "file.image.get" {
+		if privateOutput {
+			// Even errors before RunE must not be captured as credentials.
+			deps.Out = deps.Err
+		} else if executed != nil && flags.commandPath == "file.image.get" {
 			// In raw output mode stdout belongs to the image, even on failure.
 			if destination, _ := executed.Flags().GetString("out-file"); destination == "" {
 				deps.Out = deps.Err
@@ -223,9 +248,10 @@ func newRoot(deps Dependencies, flags *globalFlags, service *app.Service) *cobra
 		if (commandPath == "op.call" || commandPath == "op.stream" || commandPath == "op.describe") && len(args) > 0 {
 			identifier = args[0]
 		}
-		if flags.asMember || memberOperation(identifier) {
+		if flags.asMember || commandPath == "workspace.list" || memberOperation(identifier) {
 			cmd.SetContext(config.AsMember(cmd.Context()))
 		}
+		flags.memberSession = config.IsMember(cmd.Context())
 		selectOutput(cmd, flags)
 		flags.configSet = cmd.InheritedFlags().Changed("config")
 		if flags.configSet && strings.TrimSpace(flags.config) == "" {
@@ -366,6 +392,16 @@ func newModelCommand(service *app.Service, deps Dependencies, flags *globalFlags
 	}}
 	get.Flags().StringVar(&getType, "type", "", i18n.T("Model type: llm, embedding, rerank, asr or tts (required)"))
 	command.AddCommand(get)
+	command.AddCommand(&cobra.Command{
+		Use: "chats <uuid>", Short: i18n.T("Find Chats using an LLM as their primary or fallback model"),
+		Long:    i18n.T("Check the saved primary and fallback models of visible Chats, even after an LLM is deleted.\nUnknown rows could not be checked. Agents, workflows and temporary session overrides are excluded."),
+		Example: "  lbctl model list --type llm\n  lbctl model chats <uuid>\n  lbctl model chats <uuid> -o json",
+		Args:    cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			return emitCall(deps, flags, func() (app.Result, error) {
+				return modelChats(cmd.Context(), service, connectionOptions(flags), args[0])
+			})
+		},
+	})
 	var createType, createFile string
 	var createDryRun bool
 	create := &cobra.Command{Use: "create", Short: i18n.T("Create a Model"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -418,7 +454,7 @@ func newModelCommand(service *app.Service, deps Dependencies, flags *globalFlags
 	command.AddCommand(deleteCommand)
 	var testType, testFile string
 	var testDryRun bool
-	test := &cobra.Command{Use: "test <uuid>", Short: i18n.T("Test a Model"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	test := &cobra.Command{Use: "test [uuid]", Short: i18n.T("Test a saved model or a draft with a provider call"), Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(testType) == "" {
 			return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("model test requires --type")))
 		}
@@ -426,12 +462,16 @@ func newModelCommand(service *app.Service, deps Dependencies, flags *globalFlags
 		if err != nil {
 			return emitCommand(deps, flags, app.Result{}, err)
 		}
+		var uuid string
+		if len(args) == 1 {
+			uuid = args[0]
+		}
 		return emitCall(deps, flags, func() (app.Result, error) {
-			return service.ModelTest(cmd.Context(), strings.ToLower(strings.TrimSpace(testType)), args[0], body, testDryRun, connectionOptions(flags))
+			return service.ModelTest(cmd.Context(), strings.ToLower(strings.TrimSpace(testType)), uuid, body, testDryRun, connectionOptions(flags))
 		})
 	}}
 	test.Flags().StringVar(&testType, "type", "", i18n.T("Model type: llm, embedding, rerank, asr or tts (required)"))
-	test.Flags().StringVar(&testFile, "file", "", i18n.T("JSON/YAML request body file; use - to read stdin; defaults to an empty object"))
+	test.Flags().StringVar(&testFile, "file", "", i18n.T("JSON/YAML model draft; omit the saved UUID. With a saved LLM, supply only extra_args. Use - for stdin."))
 	test.Flags().BoolVar(&testDryRun, "dry-run", false, i18n.T("Check prerequisites without calling the service"))
 	command.AddCommand(test)
 	return command
@@ -1135,8 +1175,16 @@ func newMCPServerCommand(service *app.Service, deps Dependencies, flags *globalF
 	var file string
 	var dryRun, wait bool
 	var pollInterval, waitTimeout time.Duration
-	testCommand := &cobra.Command{Use: "test <server-name>", Short: i18n.T("Test MCP Server connection"), Args: cobra.ExactArgs(1),
+	testCommand := &cobra.Command{Use: "test [server-name]", Short: i18n.T("Test MCP Server connection"), Args: cobra.MaximumNArgs(1),
+		Long:    i18n.T("Test a saved MCP server by name, or use --file to test an enabled temporary copy of a draft configuration. The draft is never saved. The legacy _ --file form also tests a draft."),
+		Example: "  lbctl mcp-server test production --wait\n  lbctl mcp-server test --file server.yaml --wait",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			name := "_"
+			if len(args) != 0 {
+				name = args[0]
+			} else if file == "" {
+				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("Specify a saved MCP server name or use --file to test a draft.")))
+			}
 			body, err := loadOptionalRequestBody(cmd.Context(), file, flags.apiKeyStdin, deps.In)
 			if err != nil {
 				return emitCommand(deps, flags, app.Result{}, err)
@@ -1145,11 +1193,11 @@ func newMCPServerCommand(service *app.Service, deps Dependencies, flags *globalF
 				return emitCommand(deps, flags, app.Result{}, err)
 			}
 			return emitCall(deps, flags, func() (app.Result, error) {
-				return service.MCPServerTest(cmd.Context(), args[0], body, dryRun, wait, app.WaitOptions{Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout}, connectionOptions(flags))
+				return service.MCPServerTest(cmd.Context(), name, body, dryRun, wait, app.WaitOptions{Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout}, connectionOptions(flags))
 			})
 		},
 	}
-	testCommand.Flags().StringVar(&file, "file", "", i18n.T("JSON/YAML request body file; use - to read stdin; defaults to an empty object"))
+	testCommand.Flags().StringVar(&file, "file", "", i18n.T("Draft MCP server configuration in JSON/YAML (- reads stdin)"))
 	testCommand.Flags().BoolVar(&dryRun, "dry-run", false, i18n.T("Check prerequisites without running the test"))
 	testCommand.Flags().BoolVar(&wait, "wait", false, i18n.T("Wait for the task to reach a terminal state"))
 	testCommand.Flags().DurationVar(&pollInterval, "poll-interval", time.Second, i18n.T("Task polling interval"))
@@ -1349,39 +1397,59 @@ func newContextCheck(service *app.Service, deps Dependencies, flags *globalFlags
 }
 
 func newStatusCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
-	var dir string
 	cmd := &cobra.Command{
 		Use: "status", Short: i18n.T("Show current environment status"), Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return emitCall(deps, flags, func() (app.Result, error) {
 				options := connectionOptions(flags)
-				options.LocalDir = dir
+				options.LocalDir = flags.diagnosticDir
 				options.Human = !flags.outputSet
 				return service.Status(cmd.Context(), options)
 			})
 		},
 	}
-	cmd.Flags().StringVar(&dir, "dir", "", i18n.T("Local deployment directory"))
+	cmd.Flags().StringVar(&flags.diagnosticDir, "dir", "", i18n.T("Local deployment directory"))
 	return cmd
 }
 
 func newDoctorCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
-	var dir, region string
+	var region string
 	cmd := &cobra.Command{
 		Use: "doctor", Short: i18n.T("Diagnose the current environment"), Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return emitCall(deps, flags, func() (app.Result, error) {
 				options := connectionOptions(flags)
-				options.LocalDir = dir
+				options.LocalDir = flags.diagnosticDir
 				warnRegion(cmd, deps)
 				options.Region = region
 				return service.Doctor(cmd.Context(), options)
 			})
 		},
 	}
-	cmd.Flags().StringVar(&dir, "dir", "", i18n.T("Local deployment directory"))
+	cmd.Flags().StringVar(&flags.diagnosticDir, "dir", "", i18n.T("Local deployment directory"))
 	cmd.Flags().StringVar(&region, "region", "", i18n.T("Region: auto, cn or global"))
 	return cmd
+}
+
+func localDoctorRecovery(checks []deploy.Check) (string, []string) {
+	daemonUnavailable := false
+	for _, check := range checks {
+		if check.Status != "error" {
+			continue
+		}
+		switch check.Name {
+		case "docker_cli":
+			return "Install the Docker CLI or add it to PATH, then verify its version", []string{"docker", "--version"}
+		case "permission":
+			return "Restore this user's access to the local Docker daemon, then verify it", []string{"docker", "info", "--format", "{{.ServerVersion}}"}
+		case "docker_daemon":
+			daemonUnavailable = true
+		}
+	}
+	if daemonUnavailable {
+		return "Check which Docker endpoint is selected and whether its local daemon is running", []string{"docker", "context", "ls"}
+	}
+	return "", nil
 }
 
 func newInstallCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
@@ -1919,25 +1987,60 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 	if _, err := time.ParseDuration(flags.timeout); flags.timeout != "" && err == nil {
 		connect = append(connect, "--timeout", flags.timeout)
 	}
+	target := connect
+	if flags.memberSession {
+		connect = append(connect, "--as-member")
+	} else if flags.apiKeyStdin {
+		connect = append(connect, "--api-key-stdin")
+	}
 	steps := []map[string]any{}
 	add := func(label string, prefix []string, args ...string) {
+		if len(prefix) > len(target) && prefix[len(target)] == "--api-key-stdin" {
+			label = fmt.Sprintf(i18n.T("%s (provide the same API Key again on stdin)"), label)
+		}
 		argv := append(append([]string(nil), prefix...), args...)
 		steps = append(steps, map[string]any{"description": label, "argv": argv})
 	}
 	data, _ := value.Data.(map[string]any)
-	if err != nil {
-		e := result.AsError(err)
+	diagnosed, _ := data["environment"].(app.ActiveEnvironment)
+	failure := result.AsError(err)
+	if checks, batch := data["checks"].([]map[string]any); flags.commandPath == "context.check" && batch && err != nil {
+		for _, check := range checks {
+			if name, ok := check["context"].(string); ok && name != "" && check["error"] != nil {
+				add(i18n.T("Recheck the failed environment"), connect, "context", "check", "--", name)
+			}
+		}
+	} else if err != nil && value.NextRead != nil {
+		add(value.NextRead.Description, connect, value.NextRead.Args...)
+	} else if flags.diagnosticDir != "" && failure != nil && (failure.Kind == "network" || failure.Kind == "permission" || diagnosed.Runtime.Management == "local_managed") {
+		local := slices.Clone(base)
+		if flags.timeout != "" {
+			local = append(local, "--timeout", flags.timeout)
+		}
+		if flags.commandPath == "status" {
+			add(i18n.T("Diagnose the current target"), local, "doctor", "--dir", flags.diagnosticDir)
+		} else if checks, ok := data["checks"].([]deploy.Check); ok {
+			label, argv := localDoctorRecovery(checks)
+			if len(argv) != 0 {
+				add(i18n.T(label), nil, argv...)
+			} else {
+				add(i18n.T("Read logs for this deployment"), local, "logs", "--dir", flags.diagnosticDir)
+			}
+		}
+	} else if e := failure; e != nil {
 		switch e.Kind {
 		case "auth":
 			if e.Type == "requires_member_session" || e.Type == "password_login_disabled" {
-				add(i18n.T("Import a valid member session"), connect, "auth", "set-token", "--stdin")
+				add(i18n.T("Import a valid member session"), target, "auth", "set-token", "--stdin")
 			} else {
 				add(i18n.T("Verify credentials for the current target"), connect, "whoami")
 			}
 		case "permission", "incompatible":
 			add(i18n.T("Show capabilities and permissions supported by current target"), connect, "capabilities")
 		case "precondition":
-			if flags.commandPath == "install" {
+			if flags.commandPath == "mcp-server.test" && data["business_validation"] == "target_disabled" {
+				add(i18n.T("Show MCP draft testing examples"), base, "mcp-server", "test", "--help")
+			} else if flags.commandPath == "install" {
 				label := i18n.T("Check installation prerequisites and arguments")
 				if data["step"] == "check_ports" {
 					label = i18n.T("Free conflicting ports, or change the HTTP port with --port")
@@ -1948,8 +2051,14 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 				add(label, base, "install", "--help")
 			} else if e.Message == i18n.T("Server has not explicitly confirmed support for this operation") || e.Message == i18n.T("Server explicitly does not support this operation") {
 				add(i18n.T("Show capabilities supported by current target"), connect, "capabilities")
+			} else if e.Reason == "workspace_unbound" {
+				add(i18n.T("Verify the Workspace UUID, then use context update with --expect-workspace to bind this context"), connect, "whoami")
 			} else if data["readiness"] == nil {
-				add(i18n.T("Check target and Workspace binding"), connect, "context", "show")
+				add(i18n.T("Check target and Workspace binding"), target, "context", "show")
+			}
+		case "server":
+			if id, ok := data["task_id"].(string); ok && id != "" && (e.Type == "wait_timeout" || e.Type == "wait_cancelled") {
+				add(i18n.T("Query a submitted task without resubmitting"), connect, "task", "get", id)
 			}
 		case "network", "result_unknown":
 			if id, ok := data["task_id"].(string); ok && id != "" {
@@ -2007,6 +2116,27 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 			add(i18n.T("Check the selected instance"), base, "status")
 		case "context.remove":
 			add(i18n.T("Show remaining environments"), base, "context", "list")
+		case "plugin.install.github":
+			if data["step"] == "completed" && data["enabled"] != true {
+				add(i18n.T("Find the installed plugin's author, name and approval status"), connect, "plugin", "list")
+			}
+		case "plugin.get":
+			plugin, _ := data["plugin"].(map[string]any)
+			author, _ := plugin["author"].(string)
+			name, _ := plugin["name"].(string)
+			if api.ValidateResourceID(author) == nil && api.ValidateResourceID(name) == nil {
+				identifiers := []string{author, name}
+				if strings.HasPrefix(author, "-") || strings.HasPrefix(name, "-") {
+					identifiers = append([]string{"--"}, identifiers...)
+				}
+				kinds, _ := plugin["component_kinds"].([]string)
+				switch {
+				case plugin["pending_confirmation"] == true || plugin["status"] == "pending_confirmation":
+					add(i18n.T("Review plugin permissions"), connect, append([]string{"plugin", "permissions", "get"}, identifiers...)...)
+				case plugin["enabled"] == true && slices.Contains(kinds, "Webhook"):
+					add(i18n.T("Show this plugin's webhook URLs"), connect, append([]string{"plugin", "webhooks"}, identifiers...)...)
+				}
+			}
 		}
 		if data["submitted"] == true && data["step"] != "completed" {
 			if id, ok := data["task_id"].(string); ok && id != "" {
@@ -2018,25 +2148,38 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 		processor, _ := data["processor_id"].(string)
 		run, _ := data["run_id"].(string)
 		if processor != "" && run != "" {
-			if flags.asMember {
-				connect = append(connect, "--as-member")
-			}
 			add(i18n.T("Resume observing Agent run events"), connect, "agent", "runs", "watch", processor, run, "--after-sequence", fmt.Sprint(data["last_sequence"]))
 		}
 	}
 	if flags.commandPath == "monitoring.watch" && err != nil && data["start_time"] != nil {
-		if flags.asMember {
-			connect = append(connect, "--as-member")
-		}
 		arguments := []string{"monitoring", "watch", "--bot", fmt.Sprint(data["bot_id"]), "--start-time", fmt.Sprint(data["start_time"]), "--poll-interval", fmt.Sprint(data["poll_interval"]), "--max-pages", fmt.Sprint(data["max_pages"]), "--max-details", fmt.Sprint(data["max_details"])}
 		if flags.output != "" {
 			arguments = append(arguments, "-o", flags.output)
 		}
 		add(i18n.T("Resume observing Bot executions"), connect, arguments...)
 	}
+	if workflow, ok := meta["workflow_uuid"].(string); flags.commandPath == "workflow.test" && err != nil && ok {
+		steps = nil
+		if execution, _ := data["execution_uuid"].(string); executionReceiptID(execution) {
+			add(i18n.T("Inspect this workflow execution"), connect, "workflow", "executions", "get", workflow, execution)
+		} else {
+			add(i18n.T("Inspect recent workflow executions"), connect, "workflow", "executions", "list", workflow)
+		}
+	}
 	if flags.commandPath == "assistant.chat" {
 		if id, ok := data["conversation_id"].(string); ok && id != "" {
 			add(i18n.T("Inspect the latest conversation"), connect, "assistant", "chat", id, "-o", "json")
+			if data["status"] == "choice" && err == nil {
+				args := []string{"assistant", "chat", id, "--revision", fmt.Sprint(data["revision"])}
+				plan, _ := data["choice_plan"].(map[string]any)
+				fields, _ := plan["fields"].([]any)
+				for _, raw := range fields {
+					field, _ := raw.(map[string]any)
+					args = append(args, "--choose", fmt.Sprint(field["key"])+"=")
+				}
+				add(i18n.T("Fill in a listed option ID after each = before running"), connect, append(args, "--yes")...)
+				steps[len(steps)-1]["requires_input"] = true
+			}
 			if data["status"] == "approval" {
 				for _, decision := range []string{"approve", "reject"} {
 					add(i18n.T("Review the pending batch"), connect, "assistant", "chat", id, "--"+decision, "--revision", fmt.Sprint(data["revision"]), "--yes")
@@ -2049,9 +2192,6 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 	if flags.commandPath == "plugin.upgrade" && data["readiness"] != nil && err != nil {
 		author, _ := data["author"].(string)
 		name, _ := data["name"].(string)
-		if flags.asMember {
-			connect = append(connect, "--as-member")
-		}
 		add(i18n.T("Inspect the installed plugin"), connect, "plugin", "get", author, name)
 		if data["readiness"] == "pending_confirmation" {
 			add(i18n.T("Review plugin permissions"), connect, "plugin", "permissions", "get", author, name)

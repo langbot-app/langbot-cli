@@ -318,7 +318,7 @@ lbctl pipeline copy <uuid>
 lbctl pipeline delete <uuid> --yes
 ```
 
-`pipeline apply` updates when the request body contains `uuid`, and creates otherwise.
+`pipeline apply` uses `uuid` to update an existing Chat. Omit `uuid` to create one. On update, supply the full contents of each top-level `config` section you change. For example, sending only the knowledge bases inside `config.ai` can erase the models and prompts in that section. `--dry-run` checks prerequisites only.
 
 ### Knowledge Base
 
@@ -410,6 +410,8 @@ Member sessions use the instance identity reported by the current Workspace. Bas
 
 ### Provider and Model
 
+Before retiring an LLM, use `lbctl model chats <uuid>` to find visible Chats in the current workspace that select it as a primary or fallback model. You can still look up a deleted model by its original UUID. If any Chat cannot be checked, `-o json` reports `complete: false` and marks that row with `role: unknown`. This checks saved Chat settings only. Agents, workflows and session overrides are outside its scope.
+
 ```sh
 lbctl provider list
 lbctl provider get <uuid>
@@ -421,13 +423,22 @@ lbctl provider delete <uuid> --yes
 lbctl model list
 lbctl model list --type llm --provider <provider-uuid>
 lbctl model get <uuid> --type llm
+lbctl model chats <uuid>
 lbctl model create --type llm --file model.yaml
 lbctl model update <uuid> --type llm --file model.yaml
 lbctl model test <uuid> --type llm
+lbctl model test --type embedding --file draft.yaml --dry-run
+lbctl model test --type embedding --file draft.yaml
 lbctl model delete <uuid> --type llm --yes
 ```
 
-Model types are `llm`, `embedding`, and `rerank`. Provider/Model output uses server-side redaction and client-side field filtering; model scanning returns structured results.
+Model types are `llm`, `embedding`, `rerank`, `asr`, and `tts`. Provider and model output uses server-side redaction and client-side field filtering. Model scanning returns structured results.
+
+With a model UUID, `model test` calls the saved model. A saved LLM also accepts a file containing only `{"extra_args":{"temperature":0.3}}`. Omit the UUID to exercise a draft without saving it. A live test calls the provider and can incur charges. Use `--dry-run` to check the input and connection without calling the provider.
+
+Draft tests require `provider_secret.manage` in the bound workspace. Testing a saved model also requires `resource.view` to read the selected model.
+
+For an inline provider, the draft contains `name` and a `provider` object with `requester` (for example `openai-chat-completions`), the endpoint in `base_url`, and any credentials that endpoint requires. Embedding and rerank drafts use an inline provider. ASR and TTS can also use `{"name":"my-model","provider_uuid":"<saved-provider-uuid>"}`. For a signed-in Codex LLM, use its saved provider UUID so Core can use that identity. The CLI does not fetch provider credentials.
 
 ### Plugin and Skill
 
@@ -490,12 +501,24 @@ lbctl mcp-server get <name>
 lbctl mcp-server create --file server.yaml
 lbctl mcp-server update <name> --file server.yaml
 lbctl mcp-server test <name> --wait
+lbctl mcp-server test --file server.yaml --wait
 lbctl mcp-server resources <name>
 lbctl mcp-server resource-templates <name>
 lbctl mcp-server resource-read <name> --file request.yaml
 lbctl mcp-server logs <name>
 lbctl mcp-server delete <name> --yes
 ```
+
+Use the server name to check its saved connection. To try a new endpoint before saving it, pass a draft file with `name`, `mode` and the connection settings.
+
+```yaml
+name: staging
+mode: remote
+extra_args:
+  url: https://mcp.example.com/mcp
+```
+
+The test enables a temporary copy for the duration of the probe, even when the file contains `enable: false`. The existing `test _ --file server.yaml` form runs the same draft test.
 
 ## Writes and tasks
 
@@ -619,7 +642,7 @@ lbctl pipeline run PIPELINE_UUID --message 'Answer this question using the knowl
 
 Test runs use a saved, Workspace-bound context and require `runtime.operate` and `resource.view`. They call the configured models and tools. Each run creates a fresh session. Results include the reply, session ID, query ID, and available message IDs; failures return a nonzero exit code.
 
-Core waits up to 60 seconds; CLI `--timeout` controls the HTTP request wait. A timeout means **execution status is unknown**. Inspect runtime records using returned message/session identifiers on the LangBot WebUI monitoring page (`/home/monitoring`). After a client timeout, you can also search recent records by Chat and time.
+Core waits up to 60 seconds. The CLI allows two minutes for the run response by default. Set `--timeout`, `LANGBOT_TIMEOUT`, or the saved context timeout to change that wait. A failed run with a recorded message ID can be inspected with `lbctl monitoring message MESSAGE_ID`. When Core returns a session ID after a timeout, use `lbctl monitoring messages --pipeline PIPELINE_UUID --session SESSION_ID`. An empty result leaves the execution status unknown. If the connection ends before a receipt arrives, search by Chat and time in monitoring before considering another run.
 
 Core declares the `pipeline.run` capability; use `--dry-run` to check prerequisites.
 
@@ -681,6 +704,10 @@ Updates accept `backend: docker/e2b/nsjail`, with optional `e2b` and `limits`. E
 
 A check/test draft such as `e2b.yaml` contains `{"e2b":{"api_url":"https://api.example.com","sandbox_url":"https://sandbox.example.com","template":"base"}}`. Omit the file to use Core's current E2B configuration. `check` neither saves nor creates a sandbox. Explicit `test --yes` consumes E2B capacity and may incur charges: Core creates a temporary sandbox, executes a validation command, and cleans it up. HTTP 200 alone is not success; unconfirmed creation, execution, or cleanup exits nonzero with backend diagnostics retained. The CLI does not retry these operations automatically.
 
+On Core instances with a managed sandbox, use `{"e2b_source":"platform"}` with `check` to check connectivity. Use `{"backend":"e2b","e2b_source":"platform"}` with `update` to switch without clearing saved Workspace credentials or limits. Omit the `e2b` draft and key. Change `platform` to `workspace` to reuse your own saved connection.
+
+Platform sandboxes only support `check`. A successful `test` requires actual execution and cleanup. When explicitly selecting `workspace` for a test or with an `e2b` draft, supply a key via `--e2b-api-key-env` to prevent fallback to a deployment key. Omit the selector to keep Core's default behavior.
+
 `reset --yes` clears the Workspace backend, E2B credentials, and resource-limit overrides so new tasks inherit deployment defaults. It reads the configuration back to verify the reset. `reset --dry-run` checks prerequisites.
 
 Queries require `workspace.view`. Updates, resets, checks, and tests require `workspace.update` and a saved, Workspace-bound context. Updates and resets also require `workspace.view` and the get capability for independent readback verification. Hidden key values remain unverified; only their configured status is visible. Saved settings apply to new tasks; existing tasks and MCP connections retain their configuration snapshots.
@@ -714,7 +741,9 @@ lbctl agent debug <agent-uuid> --message 'Hello' --yes
 lbctl agent debug <agent-uuid> --message 'Summarize the attachments' --attach ./report.pdf --attach ./image.png --yes
 ```
 
-Repeat `--attach` to upload local files with the same caller identity used for debugging. It also works with `--file`, merging uploaded IDs into `payload.artifact_ids`. Each local file is limited to 10 MiB, with at most 20 distinct references in total. An upload failure prevents the debug run. Timeouts do not trigger an automatic rerun. Debug events stream as they arrive. Core authorizes the attachments and supplies their references to the Runner. The Runner and model determine how their content is read and interpreted.
+Repeat `--attach` to upload local files with the same caller identity used for debugging. It also works with `--file`, merging uploaded IDs into `payload.artifact_ids`. Each local file is limited to 10 MiB, with at most 20 distinct references in total. An upload failure prevents the debug run. Timeouts do not trigger an automatic rerun. Debug events stream as they arrive. For ordinary Agents, Core supplies authorized attachment references to the Runner. The Runner and model determine how their content is read. Command processors consume only text, so omit `--attach` when debugging one.
+
+When a command processor reports a failed run, `agent debug` exits with code 10 and includes the run ID in its final receipt when Core provides one.
 
 `agent debug --message` sends text as `payload.text`. Choose one of `--message` and `--file`.
 
@@ -726,10 +755,13 @@ Use a saved member session for device login and Assistant conversations.
 lbctl provider codex login <provider-uuid> --yes
 lbctl assistant chat --message 'List my bots' --yes -o json
 lbctl assistant chat <conversation-id> -o json
+lbctl assistant chat <conversation-id> --choose bot=new --choose model=model-2 --revision 1 --yes
 lbctl assistant chat <conversation-id> --approve --revision 1 --yes
 ```
 
 Device login prints the verification URL and code before polling. Use `--wait-timeout` to limit the wait. In a terminal, `lbctl assistant chat` prompts for messages and shows each proposed tool batch. For scripts, inspect the pending calls and pass their current revision with `--approve` or `--reject`. A disconnected chat can be inspected by its conversation ID.
+
+When the Workspace Assistant returns `status: choice`, read the field keys and option IDs in `choice_plan.fields`. Pass one `--choose` per field with that plan’s revision. If the next turn proposes a write, review its new revision before approving it.
 
 To switch one existing Bot route, get its binding ID with `lbctl bot get <bot-uuid>`. Preview with `lbctl bot routes bind <bot-uuid> --binding <id> --agent <agent-uuid> --dry-run`, then apply with `--yes`. Use `--pipeline` for a Chat target or `--workflow` for a workflow. This command requires the Core `bot.routes.bind` operation.
 
@@ -775,7 +807,7 @@ Friendly positionals populate Core input fields; remaining fields go in `--file`
 | System | `storage-analysis`, `model-availability`, `model-recommended`, `plugin-status` |
 | Other existing groups | `task`, `sandbox`, `api`, `raw`, `schema`, `completion` |
 
-Bot setup platforms: `dingtalk`, `lark`, `qqofficial`, `slack`, `wecombot`, `weixin`; QR/authorization information is printed as text. Export kinds: `messages`, `sessions`, `errors`, `llm-calls`, `embedding-calls`, `feedback`. `assistant run` invokes `assistant.run.start`; `assistant stream` uses SSE. ASR/TTS commands probe `/api/v1/provider/models/asr|tts` before enabling CRUD/test rather than using the operation catalog. Unfiltered `model list` keeps its existing three-type aggregate.
+Bot setup platforms: `dingtalk`, `lark`, `qqofficial`, `slack`, `wecombot`, `weixin`; QR/authorization information is printed as text. Export kinds: `messages`, `sessions`, `errors`, `llm-calls`, `embedding-calls`, `feedback`. `assistant run` invokes `assistant.run.start`; `assistant stream` uses SSE. ASR/TTS commands probe the model list route for saved models. If Core omits the draft test from its catalog, the CLI checks the test route with `OPTIONS`. Unfiltered `model list` keeps its existing three-type aggregate.
 
 ### Plugin permissions
 
@@ -796,6 +828,35 @@ Confirmation grants all declared permissions unless individual IDs are supplied.
 
 The catalog is filtered by permission, principal, and exposure; it is not every friendly command. Catalog-hidden operations already known to the CLI can still be invoked using their fixed contracts; Core remains the authorization authority. Workspace members/invitations, provider Codex, Assistant, Chat migration, and knowledge-base migration automatically use a member session, including equivalent `op call/describe/stream` IDs. Other commands default to API keys even when a member token is configured; `--as-member` explicitly selects the member session. Knowledge migration `preview` uses `/api/v1/knowledge/migration/status`.
 
+### Capture a newly issued API key
+
+Core returns a new Workspace key once, during creation. To issue a read-only key, put `{"name":"ci-reader","scopes":["resource.view"]}` in `key.json` and run the following shell command with an identity that has `api_key.manage`.
+
+```sh
+LANGBOT_CI_KEY=$(lbctl api-key create --file key.json --key-stdout --yes) || exit 1
+```
+
+The command writes the new key and one newline to stdout. Scripts that previously read `.data.key` from JSON should switch to this form. Ordinary human, JSON and YAML output masks the key, including `op call api_key.create`. After an interrupted request, check `lbctl api-key list` before creating another key.
+
+### Workspace invitations
+
+Sign in with `lbctl auth login` as a member with `member.invite` in the selected workspace. In a file such as `invite.json`, set the recipient and role, for example `{"email":"teammate@example.invalid","role":"viewer"}`.
+
+```sh
+lbctl workspace invitation create --file invite.json --yes
+lbctl workspace invitation list
+```
+
+The receipt reports whether Core sent the email. If email is unconfigured or delivery fails, the CLI displays the one-time link when both stdin and stdout are terminals so you can give it to the recipient privately. JSON, YAML, pipes, redirected output and `op call workspace.invitation.create` mask the token and link.
+
+If a script needs the link, capture it **when creating the invitation**. Scripts previously reading `.data.link` can capture it directly in a variable.
+
+```sh
+INVITE_LINK=$(lbctl workspace invitation create --file invite.json --link-stdout --yes) || exit 1
+```
+
+The command writes one URL to stdout and sends errors to stderr. If the request is interrupted, check the invitation list before resending. A replacement invitation to the same address revokes the earlier pending link.
+
 ### Member sessions
 
 ```bash
@@ -807,6 +868,17 @@ lbctl workspace member list
 lbctl op list --as-member
 lbctl auth logout
 ```
+
+For a member with access to multiple Workspaces, list the names and IDs on the target Core and bind the intended ID to a saved context. For example, with a context named `team`, run:
+
+```bash
+lbctl --context team auth login --email you@example.com
+lbctl --context team workspace list
+lbctl context update team --expect-workspace <uuid>
+lbctl --context team --as-member whoami
+```
+
+Replace `<uuid>` with the ID of the desired Workspace, especially when names are identical. Listing uses the member session even if the context also has an API key. Bind the context once to select that Workspace for subsequent member commands. The final `whoami` checks the identity returned by Core. API keys use their server-assigned Workspace.
 
 Login requires a saved context. Password and TOTP/recovery-code prompts hide input; `--totp` completes Core's challenge, including when the password comes from stdin and a controlling terminal is available. Tokens are stored as the optional `user_token` field in the current context's credential-bearing configuration file, atomically written with mode `0600`. API keys remain references to environment variables or private local deployment files. `LANGBOT_USER_TOKEN` overrides the saved token. Tokens are masked in output; never pass passwords or tokens as command-line arguments.
 

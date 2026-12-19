@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"strings"
 
 	"github.com/langbot-app/langbot-cli/internal/api"
@@ -379,28 +380,51 @@ func (s *Service) ModelTest(ctx context.Context, modelType, uuid string, body ma
 	if err := api.ValidateModelType(modelType); err != nil {
 		return Result{}, err
 	}
-	if err := api.ValidateResourceID(uuid); err != nil {
-		return Result{}, err
+	draft := uuid == "" || uuid == "_"
+	if draft {
+		if err := validateModelTestDraft(modelType, body); err != nil {
+			return Result{}, err
+		}
+		uuid = "_"
+		body = maps.Clone(body)
+		delete(body, "uuid")
+	} else {
+		if err := api.ValidateResourceID(uuid); err != nil {
+			return Result{}, err
+		}
+		if len(body) > 0 {
+			_, override := body["extra_args"].(map[string]any)
+			if modelType != api.ModelTypeLLM || len(body) != 1 || !override {
+				return Result{}, result.New("input", i18n.T("To test a model draft, omit the saved UUID. A saved LLM accepts only an extra_args object."))
+			}
+		}
 	}
 	operation := "model." + modelType + ".test"
-	preflight, err := s.writePreflight(ctx, operation, "provider_secret.manage", options)
+	preflight, err := s.modelTestPreflight(ctx, modelType, draft, options)
 	if err != nil {
 		return Result{Meta: preflight.Meta()}, err
 	}
 	data := map[string]any{
 		"operation":               operation,
 		"model_type":              modelType,
-		"model_uuid":              uuid,
 		"dry_run":                 dryRun,
 		"server_write":            false,
 		"preconditions_confirmed": true,
 		"business_validation":     "not_run",
 	}
 	client, target := s.writeClient(preflight)
-	if _, err := client.Model(ctx, target, modelType, uuid); err != nil {
-		return Result{Data: data, Meta: preflight.Meta()}, err
+	if draft {
+		data["test_target"], data["model_name"] = "draft", body["name"]
+	} else {
+		data["test_target"], data["model_uuid"] = "saved", uuid
+		if err := requireCapability(preflight, "model."+modelType+".get"); err != nil {
+			return Result{Data: data, Meta: preflight.Meta()}, err
+		}
+		if _, err := client.Model(ctx, target, modelType, uuid); err != nil {
+			return Result{Data: data, Meta: preflight.Meta()}, err
+		}
+		data["business_validation"] = "target_exists"
 	}
-	data["business_validation"] = "target_exists"
 	if dryRun {
 		return Result{Data: data, Meta: preflight.Meta()}, nil
 	}
@@ -409,8 +433,57 @@ func (s *Service) ModelTest(ctx context.Context, modelType, uuid string, body ma
 		return Result{Data: data, Meta: preflight.Meta()}, err
 	}
 	data["executed"] = true
+	if draft {
+		data["business_validation"] = "provider_test_passed"
+	}
 	data["result"] = testResult
 	return Result{Data: data, Meta: preflight.Meta()}, nil
+}
+
+func (s *Service) modelTestPreflight(ctx context.Context, modelType string, draft bool, options CheckOptions) (WritePreflight, error) {
+	operation := "model." + modelType + ".test"
+	if !draft {
+		return s.writePreflight(ctx, operation, "provider_secret.manage", options)
+	}
+	preflight, err := s.boundWriteAccess(ctx, "provider_secret.manage", "", options)
+	if err != nil {
+		return preflight, err
+	}
+	if _, known := preflight.Capabilities.Operations[operation]; !known && (modelType == api.ModelTypeASR || modelType == api.ModelTypeTTS) {
+		client, target := s.writeClient(preflight)
+		return preflight, client.CheckModelDraftTest(ctx, target, modelType)
+	}
+	return preflight, requireCapability(preflight, operation)
+}
+
+func validateModelTestDraft(modelType string, body map[string]any) error {
+	name, _ := body["name"].(string)
+	if strings.TrimSpace(name) == "" {
+		return result.New("input", i18n.T("Provide a saved model UUID or pass --file with a model draft containing a name and provider."))
+	}
+	if args, exists := body["extra_args"]; exists {
+		if _, ok := args.(map[string]any); !ok {
+			return result.New("input", i18n.T("The draft extra_args must be an object."))
+		}
+	}
+	value, provided := body["provider"]
+	provider, ok := value.(map[string]any)
+	if provided && !ok {
+		return result.New("input", i18n.T("The draft provider must be an object."))
+	}
+	requester, _ := provider["requester"].(string)
+	if strings.TrimSpace(requester) != "" {
+		return nil
+	}
+	if modelType == api.ModelTypeEmbedding || modelType == api.ModelTypeRerank {
+		return result.New("input", i18n.T("Embedding and rerank drafts require an inline provider with a requester."))
+	}
+	providerID, _ := body["provider_uuid"].(string)
+	nestedID, _ := provider["uuid"].(string)
+	if strings.TrimSpace(providerID) == "" && strings.TrimSpace(nestedID) == "" {
+		return result.New("input", i18n.T("The draft needs a provider requester or a supported saved provider UUID."))
+	}
+	return nil
 }
 
 func observableModelFieldsEqual(body, model map[string]any) bool {
