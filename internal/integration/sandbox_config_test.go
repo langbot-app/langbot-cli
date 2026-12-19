@@ -30,6 +30,7 @@ type sandboxContract struct {
 	requests                          []string
 	puts, resets, checks, tests, gets int
 	lastBody                          map[string]any
+	updateE2B, readbackE2B            map[string]any
 }
 
 func newSandboxContract() *sandboxContract {
@@ -101,6 +102,9 @@ func (f *sandboxContract) serve(w http.ResponseWriter, request *http.Request) {
 	}
 	if request.URL.Path == path && request.Method == "GET" {
 		f.gets++
+		if f.puts > 0 && f.readbackE2B != nil {
+			f.settings["e2b"] = f.readbackE2B
+		}
 		if f.mode == "reset-readback-failed" && f.resets > 0 {
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprint(w, `{"code":"fixture_error","data":null}`)
@@ -163,6 +167,9 @@ func (f *sandboxContract) serve(w http.ResponseWriter, request *http.Request) {
 			fmt.Fprint(w, `{"code":"fixture_error","data":null}`)
 			return
 		}
+		if f.updateE2B != nil {
+			f.settings["e2b"] = f.updateE2B
+		}
 		respond(f.settings)
 		return
 	}
@@ -178,7 +185,7 @@ func (f *sandboxContract) serve(w http.ResponseWriter, request *http.Request) {
 				e2b["reason"] = "fixture diagnostic " + key + " " + sandboxWorkspaceKey
 			}
 		}
-		if f.tests > 0 {
+		if f.tests > 0 && f.mode != "platform" {
 			e2b["template_validated"], e2b["template_validation"] = true, "ready"
 		}
 		if f.mode == "unsupported-test" {
@@ -249,13 +256,19 @@ func TestCompiledSandboxConfigHTTPContract(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build failed: %v %s", err, output)
 	}
+	e2b := func(source, api, sandbox, template string) map[string]any {
+		return map[string]any{"source": source, "api_url": api, "sandbox_url": sandbox, "template": template, "api_key_configured": true}
+	}
 	for _, test := range []struct {
 		name, action, body, mode                string
 		input, format                           string
 		flags                                   []string
 		permissions                             []string
+		caps                                    any
 		code, gets, puts, resets, checks, tests int
 		repetitions                             int
+		initialE2B, updateE2B, readbackE2B      map[string]any
+		defaultedFields                         int
 	}{
 		{name: "query refresh", action: "get", flags: []string{"--refresh"}, gets: 1},
 		{name: "reset overrides", action: "reset", flags: []string{"--yes"}, gets: 1, resets: 1},
@@ -279,9 +292,53 @@ func TestCompiledSandboxConfigHTTPContract(t *testing.T) {
 		{name: "reset malformed readback", action: "reset", mode: "reset-readback-malformed", flags: []string{"--yes"}, code: 8, resets: 1, gets: 1},
 		{name: "YAML query", action: "get", format: "yaml", gets: 1},
 		{name: "human check", action: "check", format: "human", checks: 1},
+		{name: "check platform", action: "check", body: `{"e2b_source":"platform"}`, mode: "platform", checks: 1},
+		{name: "wrong source on check", action: "check", body: `{"e2b_source":"workspace"}`, mode: "platform", checks: 1, code: 6},
+		{name: "platform rejects draft", action: "check", body: `{"e2b_source":"platform","e2b":{}}`, code: 2},
+		{name: "platform rejects key", action: "update", body: `{"backend":"e2b","e2b_source":"platform"}`, flags: []string{"--yes", "--e2b-api-key-env", "SANDBOX_E2B_KEY"}, code: 2},
+		{name: "invalid source", action: "check", body: `{"e2b_source":"deployment"}`, code: 2},
+		{name: "non E2B source", action: "update", body: `{"backend":"docker","e2b_source":"workspace"}`, flags: []string{"--yes"}, code: 2},
+		{name: "platform unavailable", action: "update", body: `{"backend":"e2b","e2b_source":"platform"}`, flags: []string{"--yes"}, gets: 1, code: 6},
+		{name: "switch to platform", action: "update", body: `{"backend":"e2b","e2b_source":"platform"}`, mode: "platform", flags: []string{"--yes"}, gets: 2, puts: 1,
+			initialE2B: e2b("workspace", "", "", "saved"), updateE2B: e2b("deployment", "", "", "saved")},
+		{name: "resume workspace", action: "update", body: `{"backend":"e2b","e2b_source":"workspace"}`, mode: "platform", flags: []string{"--yes"}, gets: 2, puts: 1,
+			updateE2B: e2b("workspace", "", "", "saved")},
+		{name: "retained template is not a first setup", action: "update", body: `{"backend":"e2b","e2b_source":"workspace","e2b":{"template":""}}`, mode: "platform", flags: []string{"--yes", "--e2b-api-key-env", "SANDBOX_E2B_KEY"}, gets: 2, puts: 1,
+			updateE2B: e2b("workspace", "", "", "")},
+		{name: "platform not acknowledged", action: "update", body: `{"backend":"e2b","e2b_source":"platform"}`, mode: "platform", flags: []string{"--yes"}, gets: 2, puts: 1, code: 10,
+			updateE2B: e2b("workspace", "", "", "saved"), readbackE2B: e2b("deployment", "", "", "saved")},
+		{name: "workspace source lost", action: "update", body: `{"backend":"e2b","e2b_source":"workspace"}`, flags: []string{"--yes"}, gets: 2, puts: 1, code: 10, readbackE2B: map[string]any{}},
 		{name: "save limits", action: "update", body: `{"backend":"docker","limits":{"timeout_sec":60,"idle_ttl_sec":120,"max_sessions":2,"cpus":0.5,"memory_mb":64,"pids_limit":16,"workspace_quota_mb":128}}`, flags: []string{"--yes"}, gets: 2, puts: 1},
 		{name: "save E2B secret from env", action: "update", body: `{"backend":"e2b","e2b":{"template":"custom"}}`, flags: []string{"--yes", "--e2b-api-key-env", "SANDBOX_E2B_KEY"}, gets: 2, puts: 1},
 		{name: "preserve E2B key", action: "update", body: `{"backend":"e2b","e2b":{"template":"custom"}}`, flags: []string{"--yes"}, gets: 2, puts: 1},
+		{name: "first blank defaults", action: "update", body: `{"backend":"e2b","e2b":{"api_url":"","sandbox_url":"","template":""}}`, flags: []string{"--yes"}, gets: 2, puts: 1, defaultedFields: 3,
+			initialE2B: e2b("deployment", "", "", ""), updateE2B: e2b("workspace", "https://resolved-api.test", "https://resolved-box.test", "resolved-template")},
+		{name: "first custom defaults", action: "update", body: `{"backend":"e2b","e2b":{"api_url":"","sandbox_url":"","template":""}}`, flags: []string{"--yes"}, gets: 2, puts: 1, defaultedFields: 3,
+			initialE2B: e2b("deployment", "https://custom-api.test/", "https://custom-box.test/", "deployment-template"), updateE2B: e2b("workspace", "https://custom-api.test", "https://custom-box.test", "deployment-template")},
+		{name: "first private key concurrently reset to deployment", action: "update", body: `{"backend":"e2b","e2b":{"api_url":"","sandbox_url":"","template":""}}`, flags: []string{"--yes", "--e2b-api-key-env", "SANDBOX_E2B_KEY"}, gets: 2, puts: 1, code: 10, defaultedFields: 3,
+			initialE2B: e2b("deployment", "https://custom-api.test", "https://custom-box.test", "deployment-template"), updateE2B: e2b("deployment", "https://custom-api.test", "https://custom-box.test", "deployment-template")},
+		{name: "workspace private key concurrently reset to deployment", action: "update", body: `{"backend":"e2b","e2b":{"template":"base"}}`, flags: []string{"--yes", "--e2b-api-key-env", "SANDBOX_E2B_KEY"}, gets: 2, puts: 1, code: 10,
+			updateE2B: e2b("deployment", "https://api.example.test", "https://sandbox.example.test", "base")},
+		{name: "private key replaced between PUT and GET", action: "update", body: `{"backend":"e2b","e2b":{"template":"base"}}`, flags: []string{"--yes", "--e2b-api-key-env", "SANDBOX_E2B_KEY"}, gets: 2, puts: 1, code: 10,
+			initialE2B: e2b("deployment", "https://api.example.test", "https://sandbox.example.test", "base"), updateE2B: e2b("deployment", "https://api.example.test", "https://sandbox.example.test", "base"), readbackE2B: e2b("workspace", "https://api.example.test", "https://sandbox.example.test", "base")},
+		{name: "old responses omit source with explicit values", action: "update", body: `{"backend":"e2b","e2b":{"template":"base"}}`, flags: []string{"--yes", "--e2b-api-key-env", "SANDBOX_E2B_KEY"}, gets: 2, puts: 1,
+			updateE2B: map[string]any{"api_url": "https://api.example.test", "sandbox_url": "https://sandbox.example.test", "template": "base", "api_key_configured": true}},
+		{name: "backend selection may retain deployment credentials", action: "update", body: `{"backend":"e2b"}`, flags: []string{"--yes"}, gets: 2, puts: 1,
+			initialE2B: e2b("deployment", "https://custom-api.test", "https://custom-box.test", "deployment-template")},
+		{name: "first template trimmed", action: "update", body: `{"backend":"e2b","e2b":{"template":"  selected  "}}`, flags: []string{"--yes"}, gets: 2, puts: 1,
+			initialE2B: e2b("deployment", "", "", ""), updateE2B: e2b("workspace", "https://resolved-api.test", "https://resolved-box.test", "selected")},
+		{name: "first defaults dry run", action: "update", body: `{"backend":"e2b","e2b":{"api_url":"","sandbox_url":"","template":""}}`, flags: []string{"--dry-run"}, gets: 1,
+			initialE2B: e2b("deployment", "", "", "")},
+		{name: "first defaults mismatch after PUT", action: "update", body: `{"backend":"e2b","e2b":{"api_url":"","sandbox_url":"","template":""}}`, flags: []string{"--yes"}, gets: 2, puts: 1, code: 10, defaultedFields: 3,
+			initialE2B: e2b("deployment", "", "", ""), updateE2B: e2b("workspace", "https://resolved-api.test", "https://resolved-box.test", "resolved-template"), readbackE2B: e2b("workspace", "https://different-api.test", "https://resolved-box.test", "resolved-template")},
+		{name: "first known defaults replaced", action: "update", body: `{"backend":"e2b","e2b":{"api_url":"","sandbox_url":"","template":""}}`, flags: []string{"--yes"}, gets: 2, puts: 1, code: 10, defaultedFields: 3,
+			initialE2B: e2b("deployment", "https://custom-api.test", "https://custom-box.test", "deployment-template"), updateE2B: e2b("workspace", "https://resolved-api.test", "https://resolved-box.test", "resolved-template")},
+		{name: "first unresolved defaults need PUT values", action: "update", body: `{"backend":"e2b","e2b":{"api_url":"","sandbox_url":"","template":""}}`, flags: []string{"--yes"}, gets: 2, puts: 1, code: 10, defaultedFields: 3,
+			initialE2B: e2b("deployment", "", "", ""), updateE2B: map[string]any{}, readbackE2B: e2b("workspace", "https://resolved-api.test", "https://resolved-box.test", "resolved-template")},
+		{name: "first explicit values permit old PUT receipt", action: "update", body: `{"backend":"e2b","e2b":{"template":"  selected  "}}`, flags: []string{"--yes"}, gets: 2, puts: 1,
+			initialE2B: e2b("deployment", "", "", ""), updateE2B: map[string]any{}, readbackE2B: e2b("workspace", "https://resolved-api.test", "https://resolved-box.test", "selected")},
+		{name: "workspace template spaces preserved", action: "update", body: `{"backend":"e2b","e2b":{"template":"  selected  "}}`, flags: []string{"--yes"}, gets: 2, puts: 1},
+		{name: "workspace empty template preserved", action: "update", body: `{"backend":"e2b","e2b":{"template":""}}`, flags: []string{"--yes"}, gets: 2, puts: 1},
 		{name: "save nsjail", action: "update", body: `{"backend":"nsjail"}`, flags: []string{"--yes"}, gets: 2, puts: 1},
 		{name: "save dry run", action: "update", body: `{"backend":"docker","limits":{"cpus":1}}`, flags: []string{"--dry-run"}, gets: 1},
 		{name: "save requires confirmation", action: "update", body: `{"backend":"docker"}`, code: 2},
@@ -295,12 +352,25 @@ func TestCompiledSandboxConfigHTTPContract(t *testing.T) {
 		{name: "check failure is not HTTP success", action: "check", mode: "check-failed", code: 6, checks: 1},
 		{name: "explicit temporary test", action: "test", flags: []string{"--yes"}, permissions: []string{"workspace.update"}, tests: 1},
 		{name: "test requires confirmation", action: "test", code: 2},
+		{name: "platform check only", action: "test", mode: "platform", flags: []string{"--yes"}, tests: 1, code: 6},
+		{name: "reject explicit platform test", action: "test", body: `{"e2b_source":"platform"}`, flags: []string{"--yes"}, code: 2},
+		{name: "workspace test needs a key", action: "test", body: `{"e2b_source":"workspace"}`, flags: []string{"--yes"}, code: 2},
+		{name: "workspace check cannot inherit a deployment key", action: "check", body: `{"e2b_source":"workspace","e2b":{}}`, code: 2},
+		{name: "workspace update cannot inherit a deployment key", action: "update", body: `{"backend":"e2b","e2b_source":"workspace","e2b":{"template":"base"}}`, flags: []string{"--yes"}, code: 2},
+		{name: "workspace test with explicit key", action: "test", body: `{"e2b_source":"workspace"}`, flags: []string{"--yes", "--e2b-api-key-env", "SANDBOX_E2B_KEY"}, tests: 1},
+		{name: "static deployment test", action: "test", initialE2B: e2b("deployment", "", "", ""), flags: []string{"--yes"}, tests: 1},
 		{name: "test dry run creates nothing", action: "test", flags: []string{"--dry-run"}},
 		{name: "cleanup failure", action: "test", mode: "cleanup-failed", flags: []string{"--yes"}, code: 10, tests: 1},
 		{name: "unsupported test", action: "test", mode: "unsupported-test", flags: []string{"--yes"}, code: 8, tests: 1},
 		{name: "old SDK test rejection", action: "test", mode: "old-sdk-test", flags: []string{"--yes"}, code: 8},
-		{name: "unsupported limit", action: "update", body: `{"backend":"e2b","limits":{"memory_mb":64}}`, flags: []string{"--yes"}, code: 6, gets: 1},
-		{name: "server cap exceeded", action: "update", body: `{"backend":"docker","limits":{"cpus":99}}`, flags: []string{"--yes"}, code: 2, gets: 1},
+		{name: "empty caps", action: "update", body: `{"backend":"docker","limits":{"memory_mb":512}}`, flags: []string{"--yes"}, caps: map[string]any{}, gets: 2, puts: 1},
+		{name: "partial caps", action: "update", body: `{"backend":"docker","limits":{"cpus":2,"memory_mb":512}}`, flags: []string{"--dry-run"}, caps: map[string]any{"cpus": 2}, gets: 1},
+		{name: "missing cap map", action: "update", body: `{"backend":"docker","limits":{"cpus":1}}`, flags: []string{"--yes"}, mode: "missing-caps", code: 8, gets: 1},
+		{name: "malformed cap map", action: "update", body: `{"backend":"docker","limits":{"cpus":1}}`, flags: []string{"--yes"}, caps: "invalid", code: 8, gets: 1},
+		{name: "null cap", action: "update", body: `{"backend":"docker","limits":{"cpus":1}}`, flags: []string{"--yes"}, caps: map[string]any{"cpus": nil}, code: 8, gets: 1},
+		{name: "malformed cap", action: "update", body: `{"backend":"docker","limits":{"cpus":1}}`, flags: []string{"--yes"}, caps: map[string]any{"cpus": "two"}, code: 8, gets: 1},
+		{name: "unsupported limit", action: "update", body: `{"backend":"e2b","limits":{"memory_mb":64}}`, flags: []string{"--yes"}, caps: map[string]any{}, code: 6, gets: 1},
+		{name: "server cap exceeded", action: "update", body: `{"backend":"docker","limits":{"cpus":99}}`, flags: []string{"--yes"}, caps: map[string]any{"cpus": 2}, code: 2, gets: 1},
 		{name: "boolean limit rejected", action: "update", body: `{"backend":"docker","limits":{"max_sessions":true}}`, flags: []string{"--yes"}, code: 2},
 		{name: "invalid backend", action: "update", body: `{"backend":"invalid"}`, flags: []string{"--yes"}, code: 2},
 		{name: "permission rejected", action: "check", permissions: []string{"workspace.view"}, code: 4},
@@ -316,6 +386,20 @@ func TestCompiledSandboxConfigHTTPContract(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newSandboxContract()
 			fixture.mode = test.mode
+			if test.mode == "platform" {
+				fixture.settings["platform_sandbox"] = map[string]any{"ready": true}
+				fixture.settings["e2b"].(map[string]any)["source"] = "deployment"
+			}
+			if test.initialE2B != nil {
+				fixture.settings["e2b"] = test.initialE2B
+			}
+			fixture.updateE2B, fixture.readbackE2B = test.updateE2B, test.readbackE2B
+			if test.caps != nil {
+				fixture.settings["limit_caps"] = test.caps
+			}
+			if test.mode == "missing-caps" {
+				delete(fixture.settings, "limit_caps")
+			}
 			if test.permissions != nil {
 				fixture.permissions = test.permissions
 			}
@@ -355,6 +439,14 @@ func TestCompiledSandboxConfigHTTPContract(t *testing.T) {
 			if got.code != test.code || fixture.gets != test.gets || fixture.puts != test.puts || fixture.resets != test.resets || fixture.checks != test.checks || fixture.tests != test.tests {
 				t.Fatalf("exit=%d requests=%v get/put/reset/check/test=%d/%d/%d/%d/%d result=%s", got.code, fixture.requests, fixture.gets, fixture.puts, fixture.resets, fixture.checks, fixture.tests, got.out)
 			}
+			if test.action == "update" && test.puts > 0 && test.mode != "save-unknown" {
+				data := got.data["data"].(map[string]any)
+				verification := data["verification"].(map[string]any)
+				defaulted, _ := verification["defaulted_fields"].([]any)
+				if len(defaulted) != test.defaultedFields {
+					t.Fatalf("default selection evidence=%v, want %d: %s", defaulted, test.defaultedFields, got.out)
+				}
+			}
 			if test.action == "reset" && test.resets > 0 {
 				data, _ := got.data["data"].(map[string]any)
 				if test.mode == "reset-unknown" || test.mode == "reset-bad-ack" {
@@ -375,6 +467,12 @@ func TestCompiledSandboxConfigHTTPContract(t *testing.T) {
 					t.Fatal("query lost credential availability or refresh selector")
 				}
 			}
+			if test.name == "switch to platform" || test.name == "resume workspace" || test.name == "check platform" {
+				sent, _ := json.Marshal(fixture.lastBody)
+				if string(sent) != test.body {
+					t.Fatalf("source selection changed or included credentials: %s", sent)
+				}
+			}
 			if test.name == "save E2B secret from env" && fixture.lastBody["e2b"].(map[string]any)["api_key"] != sandboxE2BKey {
 				t.Fatal("private environment key was not mapped into the request")
 			}
@@ -383,6 +481,9 @@ func TestCompiledSandboxConfigHTTPContract(t *testing.T) {
 			}
 			if test.name == "human check" && !strings.Contains(got.out, "未创建沙箱") {
 				t.Fatal("human check result omits its scope")
+			}
+			if test.name == "platform check only" && (got.data["data"].(map[string]any)["executed"] != false || !strings.Contains(got.out, "lbctl sandbox config check")) {
+				t.Fatalf("platform connectivity was reported as a temporary test: %s", got.out)
 			}
 			if test.name == "preserve E2B key" {
 				if _, exists := fixture.lastBody["e2b"].(map[string]any)["api_key"]; exists {

@@ -677,6 +677,10 @@ limits:
 
 `e2b.yaml` 的检查/测试请求形如 `{"e2b":{"api_url":"https://api.example.com","sandbox_url":"https://sandbox.example.com","template":"base"}}`；也可以省略文件，检查或测试服务端当前的 E2B 配置。`check` 不保存、不创建沙箱；显式 `test --yes` 会消耗 E2B 配额并可能计费，由 Core 创建临时沙箱、执行验证命令并清理。HTTP 200 不代表测试成功；创建、执行或清理未确认成功都会返回非零退出码并保留后端诊断。CLI 不自动重试这些操作。
 
+如果 Core 提供平台沙箱，可向 `check` 传入 `{"e2b_source":"platform"}` 检查连通性。向 `update` 传入 `{"backend":"e2b","e2b_source":"platform"}` 即可切换并保留工作区的自有密钥和资源限制。选择平台时请省略 `e2b` 和密钥。将 `platform` 换为 `workspace` 可复用已保存的自有连接。
+
+平台沙箱仅支持 `check`。`test` 需要确认实际执行和清理才会成功。显式选择 `workspace` 试跑或传入 `e2b` 草稿时，请用 `--e2b-api-key-env` 指定密钥，避免回退到部署密钥。省略来源时沿用 Core 的默认行为。
+
 `reset --yes` 清除工作区的后端、E2B 凭据和资源限额覆盖，让新任务继承部署默认值，并独立回读验证结果。`reset --dry-run` 检查执行前提。
 
 查询要求 `workspace.view`。保存、重置、检查和测试要求 `workspace.update`，并沿用已保存且绑定 Workspace 的 context。保存和重置还要求 `workspace.view` 和查询能力，以独立回读验证提交字段。隐藏密钥只确认是否已配置。保存仅影响新任务，既有任务和 MCP 连接保留原配置快照。

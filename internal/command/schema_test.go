@@ -78,6 +78,9 @@ func TestSandboxConfigurationSchemaIsOfflineAndSeparatesCheckFromTest(t *testing
 		t.Fatal("sandbox config group or children missing")
 	}
 	for _, command := range envelope.Data.Commands {
+		if (command.Name == "sandbox.config.check" || command.Name == "sandbox.config.update" || command.Name == "sandbox.config.test") && !strings.Contains(command.Examples, "e2b_source") {
+			t.Fatalf("missing E2B source example for %s", command.Name)
+		}
 		switch command.Name {
 		case "sandbox.config.check":
 			if command.Mutating || command.RequiresYes || !command.RequiresSavedContext || !command.RequiresWorkspaceBind || !strings.Contains(command.Examples, "--e2b-api-key-env") {

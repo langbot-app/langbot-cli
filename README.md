@@ -704,6 +704,10 @@ Updates accept `backend: docker/e2b/nsjail`, with optional `e2b` and `limits`. E
 
 A check/test draft such as `e2b.yaml` contains `{"e2b":{"api_url":"https://api.example.com","sandbox_url":"https://sandbox.example.com","template":"base"}}`. Omit the file to use Core's current E2B configuration. `check` neither saves nor creates a sandbox. Explicit `test --yes` consumes E2B capacity and may incur charges: Core creates a temporary sandbox, executes a validation command, and cleans it up. HTTP 200 alone is not success; unconfirmed creation, execution, or cleanup exits nonzero with backend diagnostics retained. The CLI does not retry these operations automatically.
 
+On Core instances with a managed sandbox, use `{"e2b_source":"platform"}` with `check` to check connectivity. Use `{"backend":"e2b","e2b_source":"platform"}` with `update` to switch without clearing saved Workspace credentials or limits. Omit the `e2b` draft and key. Change `platform` to `workspace` to reuse your own saved connection.
+
+Platform sandboxes only support `check`. A successful `test` requires actual execution and cleanup. When explicitly selecting `workspace` for a test or with an `e2b` draft, supply a key via `--e2b-api-key-env` to prevent fallback to a deployment key. Omit the selector to keep Core's default behavior.
+
 `reset --yes` clears the Workspace backend, E2B credentials, and resource-limit overrides so new tasks inherit deployment defaults. It reads the configuration back to verify the reset. `reset --dry-run` checks prerequisites.
 
 Queries require `workspace.view`. Updates, resets, checks, and tests require `workspace.update` and a saved, Workspace-bound context. Updates and resets also require `workspace.view` and the get capability for independent readback verification. Hidden key values remain unverified; only their configured status is visible. Saved settings apply to new tasks; existing tasks and MCP connections retain their configuration snapshots.

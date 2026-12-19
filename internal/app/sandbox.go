@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/langbot-app/langbot-cli/internal/i18n"
@@ -25,6 +26,9 @@ func (s *Service) SandboxConfig(ctx context.Context, action string, body map[str
 	if action != "update" && action != "reset" && action != "check" && action != "test" {
 		return Result{}, result.New("input", i18n.T("Unknown sandbox configuration operation"))
 	}
+	if err := validateSandboxBody(action, body); err != nil {
+		return Result{}, err
+	}
 	if !dryRun && !confirmed && action != "check" {
 		message := i18n.T("Saving workspace sandbox settings requires --yes; only new tasks are affected, existing tasks retain their snapshots")
 		if action == "test" {
@@ -35,22 +39,24 @@ func (s *Service) SandboxConfig(ctx context.Context, action string, body map[str
 		}
 		return Result{}, result.New("input", message)
 	}
-	if err := validateSandboxBody(action, body); err != nil {
-		return Result{}, err
-	}
 	preflight, err := s.writePreflight(ctx, operation, "workspace.update", options)
 	if err != nil {
 		return Result{Meta: preflight.Meta()}, err
 	}
 	client, target := s.writeClient(preflight)
+	var previous map[string]any
 	if action == "update" {
 		settings, getErr := client.WorkspaceSandbox(ctx, target, "get", true, body)
 		if getErr != nil {
 			return Result{Meta: preflight.Meta()}, getErr
 		}
+		if body["e2b_source"] == "platform" && !platformSandboxReady(settings) {
+			return Result{Data: map[string]any{"settings": settings}, Meta: preflight.Meta()}, result.New("precondition", i18n.T("Core has not confirmed an available platform sandbox"))
+		}
 		if err := validateSandboxLimits(body, settings); err != nil {
 			return Result{Data: map[string]any{"settings": settings}, Meta: preflight.Meta()}, err
 		}
+		previous = settings
 	}
 	if dryRun {
 		return writePlan(preflight, operation, ""), nil
@@ -80,16 +86,23 @@ func (s *Service) SandboxConfig(ctx context.Context, action string, body map[str
 			return Result{Data: data, Meta: preflight.Meta()}, readbackError(readErr)
 		}
 		data["settings"] = readback
-		expected, actual := sandboxVerification(body, readback)
+		expected, actual, defaulted := sandboxVerification(body, previous, settings, readback)
 		if action == "reset" {
 			e2b, _ := readback["e2b"].(map[string]any)
 			expected = map[string]any{"backend": nil, "limits": map[string]any{}, "e2b_source": "deployment"}
 			actual = map[string]any{"backend": readback["backend"], "limits": readback["limits"], "e2b_source": e2b["source"]}
 		}
-		return verifyResourceWrite(preflight, data, expected, actual)
+		value, verifyErr := verifyResourceWrite(preflight, data, expected, actual)
+		if len(defaulted) > 0 {
+			data["verification"].(map[string]any)["defaulted_fields"] = defaulted
+		}
+		return value, verifyErr
 	}
 	if action == "test" {
 		data["executed"] = "unknown"
+	}
+	if source, ok := body["e2b_source"].(string); ok && sandboxE2BSource(settings) != source {
+		return Result{Data: data, Meta: preflight.Meta()}, result.New("precondition", i18n.T("Core did not confirm the requested E2B source"))
 	}
 	for _, value := range settings["backends"].([]any) {
 		backend, ok := value.(map[string]any)
@@ -97,6 +110,11 @@ func (s *Service) SandboxConfig(ctx context.Context, action string, body map[str
 			continue
 		}
 		cleaned := backend["cleanup_reason"] == nil || backend["cleanup_reason"] == ""
+		if action == "test" && body["e2b"] == nil && sandboxE2BSource(settings) == "platform" &&
+			backend["available"] == true && backend["template_validated"] == false && cleaned {
+			data["executed"] = false
+			return Result{Data: data, Meta: preflight.Meta()}, result.New("precondition", i18n.T("Platform sandboxes support connectivity checks only. No temporary sandbox ran. Use lbctl sandbox config check"))
+		}
 		if backend["available"] == true && (action != "test" || backend["template_validated"] == true && backend["template_validation"] == "ready" && cleaned) {
 			if action == "test" {
 				data["executed"] = true
@@ -116,11 +134,29 @@ func (s *Service) SandboxConfig(ctx context.Context, action string, body map[str
 	return Result{Data: data, Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Server did not return E2B backend diagnostics; check Core, Box SDK and Runtime support"))
 }
 
+func platformSandboxReady(settings map[string]any) bool {
+	platform, _ := settings["platform_sandbox"].(map[string]any)
+	return platform["ready"] == true
+}
+
+// Core reports both static and managed credentials as deployment. Retained
+// workspace URLs and api_key_configured do not identify the active source.
+func sandboxE2BSource(settings map[string]any) string {
+	e2b, _ := settings["e2b"].(map[string]any)
+	if e2b["source"] == "workspace" {
+		return "workspace"
+	}
+	if e2b["source"] == "deployment" && platformSandboxReady(settings) {
+		return "platform"
+	}
+	return ""
+}
+
 func validateSandboxBody(action string, body map[string]any) error {
 	if action == "reset" {
 		return validateBodyFields(body)
 	}
-	fields := []string{"e2b"}
+	fields := []string{"e2b", "e2b_source"}
 	if action == "update" {
 		fields = append(fields, "backend", "limits")
 		backend, _ := body["backend"].(string)
@@ -130,6 +166,17 @@ func validateSandboxBody(action string, body map[string]any) error {
 	}
 	if err := validateBodyFields(body, fields...); err != nil {
 		return err
+	}
+	if source, supplied := body["e2b_source"]; supplied {
+		if source != "workspace" && source != "platform" || action == "update" && body["backend"] != "e2b" {
+			return result.New("input", i18n.T("e2b_source must be platform or workspace and requires the e2b backend"))
+		}
+		if source == "platform" && body["e2b"] != nil {
+			return result.New("input", i18n.T("Omit e2b and --e2b-api-key-env when selecting the platform sandbox"))
+		}
+		if source == "platform" && action == "test" {
+			return result.New("input", i18n.T("Platform sandboxes support connectivity checks only. No temporary sandbox ran. Use lbctl sandbox config check"))
+		}
 	}
 	if raw := body["e2b"]; raw != nil {
 		e2b, ok := raw.(map[string]any)
@@ -143,6 +190,15 @@ func validateSandboxBody(action string, body map[string]any) error {
 			if _, ok := value.(string); !ok {
 				return result.New("input", i18n.T("E2B configuration fields must be strings"))
 			}
+		}
+	}
+	// A draft without a key can inherit a static deployment key, even when
+	// Core labels its response workspace. A test could bill that account.
+	if body["e2b_source"] == "workspace" && (action == "test" || body["e2b"] != nil) {
+		draft, _ := body["e2b"].(map[string]any)
+		key, _ := draft["api_key"].(string)
+		if strings.TrimSpace(key) == "" {
+			return result.New("input", i18n.T("For an explicit workspace test or draft, provide a key with --e2b-api-key-env to prevent fallback to deployment credentials"))
 		}
 	}
 	if raw := body["limits"]; raw != nil {
@@ -195,11 +251,15 @@ func validateSandboxLimits(body, settings map[string]any) error {
 		if capabilities[name] != true {
 			return result.New("precondition", name+i18n.T(" is not supported by the selected backend or platform policy"))
 		}
-		n, _ := sandboxNumber(value)
-		cap, ok := sandboxNumber(caps[name])
+		rawCap, configured := caps[name]
+		if !configured {
+			continue
+		}
+		cap, ok := sandboxNumber(rawCap)
 		if !ok {
 			return result.New("incompatible", i18n.T("Server did not return ")+name+i18n.T(" effective limit"))
 		}
+		n, _ := sandboxNumber(value)
 		if n > cap {
 			return result.New("input", name+i18n.T(" exceeds the server limit"))
 		}
@@ -207,9 +267,10 @@ func validateSandboxLimits(body, settings map[string]any) error {
 	return nil
 }
 
-func sandboxVerification(body, readback map[string]any) (map[string]any, map[string]any) {
+func sandboxVerification(body, previous, saved, readback map[string]any) (map[string]any, map[string]any, []string) {
 	expected := map[string]any{"backend": body["backend"]}
 	actual := map[string]any{"backend": readback["backend"]}
+	var defaulted []string
 	if limits, ok := body["limits"].(map[string]any); ok {
 		values := map[string]any{}
 		for key, value := range limits {
@@ -219,9 +280,30 @@ func sandboxVerification(body, readback map[string]any) (map[string]any, map[str
 		}
 		expected["limits"], actual["limits"] = values, readback["limits"]
 	}
+	requested, explicit := body["e2b_source"].(string)
+	if explicit {
+		expected["e2b_source"], actual["e2b_source"] = requested, sandboxE2BSource(readback)
+		if source := sandboxE2BSource(saved); source != requested {
+			actual["e2b_source"] = source
+		}
+	}
 	if e2b, ok := body["e2b"].(map[string]any); ok {
 		want, got := map[string]any{}, map[string]any{}
+		before, _ := previous["e2b"].(map[string]any)
+		acknowledged, _ := saved["e2b"].(map[string]any)
 		public, _ := readback["e2b"].(map[string]any)
+		retained := previous["platform_sandbox"] != nil && before["api_key_configured"] == true
+		first := before["source"] == "deployment" && !retained
+		// An E2B draft writes a private override. Either response explicitly
+		// selecting deployment credentials contradicts that write, even when
+		// the public values match. Older responses may omit source entirely.
+		source := public["source"]
+		if acknowledged["source"] == "deployment" {
+			source = "deployment"
+		}
+		if !explicit && (source == "deployment" || source == "workspace") {
+			expected["e2b_source"], actual["e2b_source"] = "workspace", source
+		}
 		for key, value := range e2b {
 			if key == "api_key" {
 				if value == "" {
@@ -233,18 +315,43 @@ func sandboxVerification(body, readback map[string]any) (map[string]any, map[str
 				}
 				continue
 			}
+			text := value.(string)
+			if first {
+				if strings.TrimSpace(text) == "" {
+					defaulted = append(defaulted, "e2b."+key)
+					// Blank first-time fields inherit deployment values. When the
+					// public snapshot has no value, only the PUT's resolved value
+					// can establish an expectation for the independent GET.
+					var known bool
+					text, known = before[key].(string)
+					if !known {
+						want[key] = value
+						continue
+					}
+					if strings.TrimSpace(text) == "" || text == "***" {
+						text, _ = acknowledged[key].(string)
+						if acknowledged["source"] != "workspace" || strings.TrimSpace(text) == "" || text == "***" {
+							want[key] = value
+							continue
+						}
+					}
+				} else if key == "template" {
+					text = strings.TrimSpace(text)
+				}
+			}
 			if existing, exists := public[key]; exists {
 				got[key] = existing
 			}
-			want[key] = value
+			want[key] = text
 			if key == "api_url" || key == "sandbox_url" {
-				want[key] = strings.TrimRight(value.(string), "/")
+				want[key] = strings.TrimRight(strings.TrimSpace(text), "/")
 				if text, ok := got[key].(string); ok {
-					got[key] = strings.TrimRight(text, "/")
+					got[key] = strings.TrimRight(strings.TrimSpace(text), "/")
 				}
 			}
 		}
 		expected["e2b"], actual["e2b"] = want, got
 	}
-	return expected, actual
+	sort.Strings(defaulted)
+	return expected, actual, defaulted
 }
