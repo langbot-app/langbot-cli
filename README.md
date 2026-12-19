@@ -796,6 +796,35 @@ Confirmation grants all declared permissions unless individual IDs are supplied.
 
 The catalog is filtered by permission, principal, and exposure; it is not every friendly command. Catalog-hidden operations already known to the CLI can still be invoked using their fixed contracts; Core remains the authorization authority. Workspace members/invitations, provider Codex, Assistant, Chat migration, and knowledge-base migration automatically use a member session, including equivalent `op call/describe/stream` IDs. Other commands default to API keys even when a member token is configured; `--as-member` explicitly selects the member session. Knowledge migration `preview` uses `/api/v1/knowledge/migration/status`.
 
+### Capture a newly issued API key
+
+Core returns a new Workspace key once, during creation. To issue a read-only key, put `{"name":"ci-reader","scopes":["resource.view"]}` in `key.json` and run the following shell command with an identity that has `api_key.manage`.
+
+```sh
+LANGBOT_CI_KEY=$(lbctl api-key create --file key.json --key-stdout --yes) || exit 1
+```
+
+The command writes the new key and one newline to stdout. Scripts that previously read `.data.key` from JSON should switch to this form. Ordinary human, JSON and YAML output masks the key, including `op call api_key.create`. After an interrupted request, check `lbctl api-key list` before creating another key.
+
+### Workspace invitations
+
+Sign in with `lbctl auth login` as a member with `member.invite` in the selected workspace. In a file such as `invite.json`, set the recipient and role, for example `{"email":"teammate@example.invalid","role":"viewer"}`.
+
+```sh
+lbctl workspace invitation create --file invite.json --yes
+lbctl workspace invitation list
+```
+
+The receipt reports whether Core sent the email. If email is unconfigured or delivery fails, the CLI displays the one-time link when both stdin and stdout are terminals so you can give it to the recipient privately. JSON, YAML, pipes, redirected output and `op call workspace.invitation.create` mask the token and link.
+
+If a script needs the link, capture it **when creating the invitation**. Scripts previously reading `.data.link` can capture it directly in a variable.
+
+```sh
+INVITE_LINK=$(lbctl workspace invitation create --file invite.json --link-stdout --yes) || exit 1
+```
+
+The command writes one URL to stdout and sends errors to stderr. If the request is interrupted, check the invitation list before resending. A replacement invitation to the same address revokes the earlier pending link.
+
 ### Member sessions
 
 ```bash

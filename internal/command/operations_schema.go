@@ -40,6 +40,20 @@ func init() {
 		details := friendlyOperationDetails[spec.id]
 		meta.Operations = append(meta.Operations, preconditionID("operation.invoke"))
 		meta.InputConflicts = []schemaConflict{{Operands: []schemaOperand{{Flag: "file", Equals: "-"}, {Flag: "api-key-stdin", Equals: true}}, Reason: i18n.T("stdin can only have one reader")}}
+		var outputFlag, conflict string
+		switch spec.id {
+		case "api_key.create":
+			outputFlag, conflict = "key-stdout", i18n.Source("--key-stdout requires --yes and cannot be combined with --output")
+		case "workspace.invitation.create":
+			outputFlag, conflict = "link-stdout", i18n.Source("--link-stdout requires --yes and cannot be combined with --output")
+		}
+		if outputFlag != "" {
+			meta.ConditionalOutputs = []schemaConditionalOutput{{When: flagEquals(outputFlag, true), Format: "default", Encoding: "text-lines"}}
+			meta.InputConflicts = append(meta.InputConflicts, schemaConflict{
+				Operands: []schemaOperand{{Flag: outputFlag, Equals: true}, {Flag: "output", Present: true}},
+				Reason:   conflict,
+			})
+		}
 		if spec.id == "agent.debug.stream" {
 			meta.Operations = append(meta.Operations, conditionalID("artifact.create", &schemaCondition{Flag: "attach", NotEquals: []string{}}))
 			meta.RequiredOneOf = [][]string{{"message", "file"}}

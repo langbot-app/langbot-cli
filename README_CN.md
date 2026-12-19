@@ -760,6 +760,35 @@ lbctl plugin permissions confirm <author> <name> --capability storage.plugin --o
 
 操作目录按权限、principal 和 exposure 过滤，不等于全部友好命令。目录隐藏但 CLI 已登记的操作可使用固定契约调用，最终权限仍由 Core 校验。Workspace 成员/邀请、provider codex、Assistant、聊天 迁移、知识库迁移自动使用成员会话，等价的 `op call/describe/stream` ID 同样适用。其他命令即使已配置成员 token 也默认使用 API Key；显式传入 `--as-member` 才改用成员会话。知识库迁移 `preview` 对应 `/api/v1/knowledge/migration/status`。
 
+### 接收新创建的 API Key
+
+Core 只在创建时返回一次新密钥。如需签发只读密钥，可将 `{"name":"ci-reader","scopes":["resource.view"]}` 写入 `key.json`，使用拥有 `api_key.manage` 权限的身份执行以下 Shell 命令。
+
+```sh
+LANGBOT_CI_KEY=$(lbctl api-key create --file key.json --key-stdout --yes) || exit 1
+```
+
+命令向标准输出写入新密钥和一个换行。原先读取 JSON `.data.key` 的脚本应改用上述写法。普通终端、JSON 和 YAML 输出均会遮蔽密钥，`op call api_key.create` 同样适用。创建请求中断后，可先用 `lbctl api-key list` 核实是否已经创建。
+
+### Workspace 邀请
+
+使用 `lbctl auth login` 登录对当前 Workspace 具备 `member.invite` 权限的成员账户。在 `invite.json` 中填写受邀邮箱和角色，例如 `{"email":"teammate@example.invalid","role":"viewer"}`。
+
+```sh
+lbctl workspace invitation create --file invite.json --yes
+lbctl workspace invitation list
+```
+
+回执显示 Core 是否已发送邮件。未配置邮件服务或投递失败时，如果标准输入和输出均为终端，CLI 会显示一次链接，方便私下交给受邀人。JSON、YAML、管道、重定向输出和 `op call workspace.invitation.create` 都会遮蔽令牌和链接。
+
+脚本如需接收链接，请在创建邀请时捕获。原先读取 `.data.link` 的脚本可直接把标准输出存入变量。
+
+```sh
+INVITE_LINK=$(lbctl workspace invitation create --file invite.json --link-stdout --yes) || exit 1
+```
+
+标准输出只写一行 URL，错误写入标准错误。请求中断后，先查看邀请列表再决定是否重发。为同一邮箱再次发出邀请会撤销先前待接受的链接。
+
 ### 成员会话
 
 ```bash

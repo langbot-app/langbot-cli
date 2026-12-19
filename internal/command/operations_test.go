@@ -406,24 +406,220 @@ func operationCLIContext(t *testing.T, ctx context.Context, server *httptest.Ser
 
 func operationCLIFormatContext(t *testing.T, ctx context.Context, server *httptest.Server, input, format string, transport http.RoundTripper, arguments ...string) (int, string) {
 	t.Helper()
+	var output bytes.Buffer
+	code := operationCLIWithWriters(t, ctx, server.URL, input, format, transport, &output, &output, arguments...)
+	return code, output.String()
+}
+
+func operationCLIWithWriters(t *testing.T, ctx context.Context, endpoint, input, format string, transport http.RoundTripper, stdout, stderr io.Writer, arguments ...string) int {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	configuration := fmt.Sprintf("version: 1\ncurrent_context: test\ncontexts:\n  test:\n    endpoint: %s\n    expected_workspace_uuid: workspace\n    credential:\n      type: env\n      name: TEST_KEY\n", server.URL)
+	configuration := fmt.Sprintf("version: 1\ncurrent_context: test\ncontexts:\n  test:\n    endpoint: %s\n    expected_workspace_uuid: workspace\n    credential:\n      type: env\n      name: TEST_KEY\n", endpoint)
 	if err := os.WriteFile(path, []byte(configuration), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var output bytes.Buffer
 	prefix := []string{"--config", path}
 	if format != "" {
 		prefix = append(prefix, "-o", format)
 	}
-	code := executeChinese(ctx, append(prefix, arguments...), Dependencies{
-		In: strings.NewReader(input), Out: &output, Err: &output, Version: "test",
+	return executeChinese(ctx, append(prefix, arguments...), Dependencies{
+		In: strings.NewReader(input), Out: stdout, Err: stderr, Version: "test",
 		Transport: transport,
 		LookupEnv: func(name string) (string, bool) {
 			return "test-secret", name == "TEST_KEY" || name == "LANGBOT_USER_TOKEN"
 		},
 	})
-	return code, output.String()
+}
+
+func TestCreatedAPIKeyOutput(t *testing.T) {
+	const issued = "lbk_synthetic-once"
+	for _, tc := range []struct {
+		name, format, response string
+		flags                  []string
+		code, writes           int
+		raw                    bool
+		status                 int
+	}{
+		{name: "explicit", flags: []string{"--key-stdout", "--yes"}, writes: 1, raw: true},
+		{name: "member", flags: []string{"--as-member", "--key-stdout", "--yes"}, writes: 1, raw: true},
+		{name: "default redacts", flags: []string{"--yes"}, writes: 1},
+		{name: "JSON redacts", format: "json", flags: []string{"--yes"}, writes: 1},
+		{name: "YAML redacts", format: "yaml", flags: []string{"--yes"}, writes: 1},
+		{name: "generic call redacts", format: "json", flags: []string{"--yes"}, writes: 1},
+		{name: "confirmation required", flags: []string{"--key-stdout"}, code: 2},
+		{name: "format conflict", format: "json", flags: []string{"--key-stdout", "--yes"}, code: 2},
+		{name: "missing permission", flags: []string{"--key-stdout", "--yes"}, code: 4},
+		{name: "unavailable", flags: []string{"--key-stdout", "--yes"}, response: `{"key":"lbk_synthetic-once","secret_available":false}`, code: 8, writes: 1},
+		{name: "malformed", flags: []string{"--key-stdout", "--yes"}, response: `{"key":"lbk_synthetic-once\nsecond","secret_available":true}`, code: 8, writes: 1},
+		{name: "failed response", flags: []string{"--key-stdout", "--yes"}, status: 500, code: 10, writes: 1},
+		{name: "lost response", flags: []string{"--key-stdout", "--yes"}, code: 7, writes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.name == "missing permission" && r.URL.Path == "/api/v1/system/context" {
+					fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"key","permissions":["resource.view"]}}`)
+					return
+				}
+				if operationPreflight(w, r, true) {
+					return
+				}
+				if r.URL.Path == "/api/v1/operations/api_key.create" && r.Method == http.MethodGet {
+					fmt.Fprint(w, `{"id":"api_key.create","risk":"write","permission":"api_key.manage","side_effect":true}`)
+					return
+				}
+				if r.URL.Path != "/api/v1/operations/api_key.create" || r.Method != http.MethodPost {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				if tc.name == "member" && r.Header.Get("Authorization") != "Bearer test-secret" {
+					t.Error("member identity missing from create request")
+				}
+				writes.Add(1)
+				if tc.name == "lost response" {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, `{"code":"internal","data":{"key":"lbk_synthetic-once"},"msg":"lbk_synthetic-once"}`)
+					return
+				}
+				response := tc.response
+				if response == "" {
+					response = `{"key":"lbk_synthetic-once","secret_available":true,"id":42}`
+				}
+				fmt.Fprintf(w, `{"code":0,"data":%s}`, response)
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"api-key", "create", "--file", "-"}, tc.flags...)
+			if tc.name == "generic call redacts" {
+				args = []string{"op", "call", "api_key.create", "--file", "-", "--yes"}
+			}
+			code := operationCLIWithWriters(t, context.Background(), server.URL, `{"name":"fixture","scopes":["resource.view"]}`, tc.format, nil, &stdout, &stderr, args...)
+			if gotWrites := int(writes.Load()); code != tc.code || gotWrites != tc.writes {
+				t.Fatalf("exit=%d writes=%d diagnostics=%s", code, gotWrites, stderr.String())
+			}
+			if tc.raw {
+				if stdout.String() != issued+"\n" {
+					t.Error("expected only the newly created key and one newline")
+				}
+			} else if strings.Contains(stdout.String(), issued) || tc.code != 0 && stdout.Len() != 0 {
+				t.Error("unexpected stdout for redacted or failed output")
+			} else if tc.code == 0 && !strings.Contains(stdout.String(), "42") {
+				t.Error("redacted create omitted key metadata")
+			}
+			if strings.Contains(stderr.String(), issued) || strings.Contains(stdout.String()+stderr.String(), "test-secret") {
+				t.Error("credential appeared in diagnostics")
+			}
+		})
+	}
+}
+
+func TestInvitationCreateOutput(t *testing.T) {
+	const token = "lbi_synthetic"
+	const link = "https://private.example/langbot/invitations/accept#token=" + token
+	for _, tc := range []struct {
+		name, format                                  string
+		args                                          []string
+		generic, fail, lost, malformed, rejected, raw bool
+		writes                                        int
+	}{
+		{name: "human pipe", args: []string{"--yes"}, writes: 1},
+		{name: "json", format: "json", args: []string{"--yes"}, writes: 1},
+		{name: "yaml", format: "yaml", args: []string{"--yes"}, writes: 1},
+		{name: "generic", format: "json", args: []string{"--yes"}, generic: true, writes: 1},
+		{name: "raw", args: []string{"--link-stdout", "--yes"}, raw: true, writes: 1},
+		{name: "requires confirmation", args: []string{"--link-stdout"}, fail: true},
+		{name: "format conflict", format: "json", args: []string{"--link-stdout", "--yes"}, fail: true},
+		{name: "lost response", args: []string{"--link-stdout", "--yes"}, fail: true, lost: true, writes: 1},
+		{name: "malformed issued link", args: []string{"--link-stdout", "--yes"}, fail: true, malformed: true, writes: 1},
+		{name: "server rejected", args: []string{"--link-stdout", "--yes"}, fail: true, rejected: true, writes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes int
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if operationPreflight(w, r, true) {
+					return w.Result(), nil
+				}
+				if r.URL.Path != "/api/v1/operations/workspace.invitation.create" || r.Header.Get("Authorization") != "Bearer test-secret" {
+					t.Fatalf("unexpected operation request: %s %s", r.Method, r.URL.Path)
+				}
+				if r.Method == http.MethodGet {
+					fmt.Fprint(w, `{"id":"workspace.invitation.create","risk":"write","permission":"member.invite","side_effect":true}`)
+					return w.Result(), nil
+				}
+				if r.Method != http.MethodPost {
+					t.Fatalf("unexpected method: %s", r.Method)
+				}
+				writes++
+				if tc.lost {
+					return nil, io.ErrUnexpectedEOF
+				}
+				if tc.rejected {
+					w.WriteHeader(http.StatusForbidden)
+					fmt.Fprintf(w, `{"code":"forbidden","msg":%q,"data":{"link":%q}}`, token, link)
+					return w.Result(), nil
+				}
+				issued := link
+				if tc.malformed {
+					issued = "https://example.invalid/unrelated"
+				}
+				fmt.Fprintf(w, `{"code":0,"data":{"invitation":{"uuid":"fixture-invitation"},"delivery":{"status":"link_only"},"token":%q,"link":%q}}`, token, issued)
+				return w.Result(), nil
+			})
+			args := []string{"workspace", "invitation", "create"}
+			if tc.generic {
+				args = []string{"op", "call", "workspace.invitation.create"}
+			}
+			args = append(args, "--file", "-")
+			args = append(args, tc.args...)
+			var stdout, stderr bytes.Buffer
+			code := operationCLIWithWriters(t, t.Context(), "http://workspace.test", `{"email":"recipient@example.invalid","role":"viewer"}`, tc.format, transport, &stdout, &stderr, args...)
+			if (code != 0) != tc.fail || writes != tc.writes || strings.Contains(stderr.String(), token) {
+				t.Fatalf("exit=%d writes=%d", code, writes)
+			}
+			switch {
+			case tc.raw:
+				if stdout.String() != link+"\n" {
+					t.Fatal("private handoff did not write exactly one link")
+				}
+			case tc.fail:
+				if stdout.Len() != 0 || stderr.Len() == 0 {
+					t.Fatal("errors must use stderr alone")
+				}
+			default:
+				if strings.Contains(stdout.String(), token) || !strings.Contains(stdout.String(), "fixture-invitation") || !strings.Contains(stdout.String(), "link_only") {
+					t.Fatal("receipt leaked the token or omitted delivery metadata")
+				}
+			}
+		})
+	}
+}
+
+func TestInvitationManualDelivery(t *testing.T) {
+	const link = "https://example.test/base/invitations/accept#token=lbi_test"
+	for _, status := range []string{"sent", "link_only", "failed", "unknown"} {
+		for _, interactive := range []bool{false, true} {
+			receipt := map[string]any{"delivery": map[string]any{"status": status}, "link": link, "token": "lbi_test"}
+			secret, manual := prepareInvitationReceipt(receipt, false, interactive)
+			want := interactive && (status == "link_only" || status == "failed")
+			if manual != want || (secret == link) != want || receipt["link"] == link || receipt["token"] == "lbi_test" {
+				t.Fatalf("unexpected handoff for status %s, interactive %t", status, interactive)
+			}
+		}
+	}
+	for _, bad := range []string{"", "file:///invitations/accept#token=lbi_test", "https://example.test/other#token=lbi_test", "https://example.test/invitations/accept#token=other", link + "\nextra", link + "&token=duplicate"} {
+		if issuedInvitationLink(map[string]any{"link": bad, "token": "lbi_test"}) != "" {
+			t.Fatal("accepted invalid invitation response")
+		}
+	}
 }
 
 func TestTaskWaitReportsReusedIDWithoutReturningTheReplacementResult(t *testing.T) {
