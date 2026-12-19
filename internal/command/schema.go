@@ -282,30 +282,47 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"knowledge-base.delete":      writeMeta(operationIDs("knowledge_base.delete"), schemaWriteOptions{SupportsDryRun: true, Destructive: true, RequiresYes: true, Readbacks: []schemaOperation{readbackID("knowledge_base.get")}}),
 	"knowledge-base.retrieve":    readMetaWithFlags(operationIDs("knowledge_base.retrieve"), "file"),
 	"knowledge-base.evaluate":    readMetaWithFlags(operationIDs("knowledge_base.retrieve"), "cases"),
+	"knowledge-base.file.get":    readMeta(operationIDs("knowledge_base.file.list")...),
 	"knowledge-base.file.list":   readMeta(operationIDs("knowledge_base.file.list")...),
 	"knowledge-base.file.delete": writeMeta(operationIDs("knowledge_base.file.delete"), schemaWriteOptions{SupportsDryRun: true, Destructive: true, RequiresYes: true, Readbacks: []schemaOperation{readbackID("knowledge_base.file.list")}}),
 	"knowledge-base.ingest": func() schemaCommandMeta {
-		meta := writeMeta(operationIDs("knowledge_base.file.store", "file.document.upload", "knowledge_base.get", conditionalID("task.get", flagEquals("wait", true)), conditionalID("knowledge_base.file.list", &schemaCondition{Flag: "journal", NotEquals: ""})), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true})
-		meta.RequiredOneOf = [][]string{{"file", "dir"}}
+		local := &schemaCondition{Flag: "artifact", Absent: true}
+		meta := writeMeta(operationIDs(conditionalID("knowledge_base.file.store", local), conditionalID("file.document.upload", local), conditionalID("knowledge.file.store_artifact", &schemaCondition{Flag: "artifact", NotEquals: ""}), "knowledge_base.get", conditionalID("task.get", flagEquals("wait", true)), conditionalID("knowledge_base.file.list", &schemaCondition{Flag: "journal", NotEquals: ""})), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true})
+		meta.RequiredOneOf = [][]string{{"file", "dir", "artifact"}}
+		for _, flag := range ingestLocalFlags {
+			meta.InputConflicts = append(meta.InputConflicts, schemaConflict{
+				Operands: []schemaOperand{{Flag: "artifact", Present: true}, {Flag: flag, Present: true}}, Reason: i18n.Source(ingestArtifactConflict),
+			})
+		}
 		meta.FlagApplicability = map[string]schemaFlagApplicability{"resume": {
 			Status: "conditional", When: &schemaCondition{Flag: "journal", NotEquals: ""}, Reason: i18n.Source("Resume requires the same journal and input group"),
 		}}
 		return meta
 	}(),
 
-	"plugin.list":                readMeta(operationIDs("plugin.list")...),
-	"plugin.get":                 readMeta(operationIDs("plugin.get")...),
-	"plugin.config.get":          readMeta(operationIDs("plugin.config.get")...),
-	"plugin.config.update":       writeMeta(operationIDs("plugin.config.update"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}, Readbacks: []schemaOperation{readbackID("plugin.config.get")}}),
-	"plugin.logs":                readMeta(operationIDs("plugin.logs")...),
-	"plugin.delete":              writeMeta(operationIDs("plugin.delete", readbackID("plugin.get"), conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, Destructive: true, RequiresYes: true}),
-	"plugin.install.github":      writeMeta(operationIDs("plugin.install.github", conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, RequiredFlags: []string{"file"}}),
+	"plugin.list":          readMeta(operationIDs("plugin.list")...),
+	"plugin.get":           readMeta(operationIDs("plugin.get")...),
+	"plugin.config.get":    readMeta(operationIDs("plugin.config.get")...),
+	"plugin.config.update": writeMeta(operationIDs("plugin.config.update"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}, Readbacks: []schemaOperation{readbackID("plugin.config.get")}}),
+	"plugin.logs":          readMeta(operationIDs("plugin.logs")...),
+	"plugin.delete":        writeMeta(operationIDs("plugin.delete", readbackID("plugin.get"), conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, Destructive: true, RequiresYes: true}),
+	"plugin.install.github": func() schemaCommandMeta {
+		meta := writeMeta(operationIDs("plugin.install.github", conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true})
+		meta.RequiredOneOf = [][]string{{"file", "branch"}}
+		meta.InputConflicts = []schemaConflict{{Operands: []schemaOperand{{Flag: "file", Present: true}, {Flag: "branch", Present: true}}, Reason: i18n.Source("Provide OWNER/REPO with --branch (optionally --subdir), or use --file alone")}}
+		meta.FlagApplicability = map[string]schemaFlagApplicability{"subdir": {
+			Status: "conditional", When: &schemaCondition{Flag: "branch", NotEquals: ""}, Reason: i18n.Source("Plugin directory within the branch (defaults to the repository root)"),
+		}}
+		return meta
+	}(),
 	"plugin.install.marketplace": writeMeta(operationIDs("plugin.install.marketplace", conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, RequiredFlags: []string{"file"}}),
 	"plugin.install.local":       writeMeta(operationIDs("plugin.install.local", conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, RequiredFlags: []string{"file"}}),
 	"plugin.upgrade":             writeMeta(operationIDs("plugin.upgrade", conditionalID("task.get", flagEquals("wait", true)), conditionalID("task.get", flagEquals("confirm-permissions", true)), conditionalID("plugin.permissions.update", flagEquals("confirm-permissions", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, Preconditions: []schemaOperation{preconditionID("plugin.get")}, Readbacks: []schemaOperation{readbackID("plugin.get"), readbackID("plugin.permissions.get")}}),
+	"plugin.restore":             writeMeta(operationIDs("plugin.restore", conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, RequiresYes: true, Preconditions: []schemaOperation{preconditionID("plugin.get")}, Readbacks: []schemaOperation{readbackID("plugin.get")}}),
 
 	"skill.list":           readMeta(operationIDs("skill.list")...),
 	"skill.get":            readMeta(operationIDs("skill.get")...),
+	"skill.revisions":      readMeta(operationIDs("skill.revision.list", preconditionID("operation.invoke"))...),
 	"skill.create":         writeMeta(operationIDs("skill.create"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}, Readbacks: []schemaOperation{readbackID("skill.get")}}),
 	"skill.update":         writeMeta(operationIDs("skill.update"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}, Readbacks: []schemaOperation{readbackID("skill.get")}}),
 	"skill.delete":         writeMeta(operationIDs("skill.delete"), schemaWriteOptions{SupportsDryRun: true, Destructive: true, RequiresYes: true, Readbacks: []schemaOperation{readbackID("skill.get")}}),
@@ -315,6 +332,12 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"skill.preview":        readMeta(operationIDs("skill.preview")...),
 	"skill.push":           writeMeta(operationIDs(conditionalID("skill.package.preview", flagEquals("dry-run", true)), conditionalID("skill.package.publish", flagEquals("dry-run", false)), conditionalID("skill.get", flagEquals("dry-run", false))), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"dir", "base-revision"}}),
 	"skill.install.github": writeMeta(operationIDs("skill.install.github"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}}),
+	"skill.restore": writeMeta(operationIDs(
+		"skill.revision.preview", conditionalID("skill.revision.restore", flagEquals("dry-run", false)),
+		schemaOperation{ID: "skill.package.get", Role: "fallback"}, schemaOperation{ID: "skill.package.preview", Role: "fallback"},
+		schemaOperation{ID: "skill.package.publish", Role: "fallback", When: flagEquals("dry-run", false)},
+		conditionalID("skill.get", flagEquals("dry-run", false)),
+	), schemaWriteOptions{SupportsDryRun: true, RequiresYes: true, Destructive: true, RequiredFlags: []string{"revision", "base-revision"}}),
 	"skill.install.upload": func() schemaCommandMeta {
 		meta := writeMeta(operationIDs("skill.install.upload"), schemaWriteOptions{SupportsDryRun: true})
 		meta.RequiredOneOf = [][]string{{"file", "dir"}}

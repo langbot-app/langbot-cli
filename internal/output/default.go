@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -195,6 +196,38 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 		return renderValue(w, value, "")
 	}
 	switch command {
+	case "plugin.github.refs":
+		if err := renderFields(w, data, []string{"default_branch", "requested_ref", "source_subdir"}); err != nil {
+			return err
+		}
+		if source, ok := data["source"].(map[string]any); ok {
+			if err := renderValue(w, source["host"], i18n.T("Download host")); err != nil {
+				return err
+			}
+		}
+		if data["truncated"] == true {
+			if _, err := fmt.Fprintln(w, i18n.T("Core returned a partial list of branches and tags.")); err != nil {
+				return err
+			}
+		}
+		for _, key := range []string{"branches", "tags"} {
+			if items, ok := data[key].([]any); ok {
+				if _, err := fmt.Fprintf(w, "%s (%d)\n", fieldLabel(key), len(items)); err != nil {
+					return err
+				}
+				for _, item := range items {
+					ref, _ := item.(map[string]any)
+					sha := displayCell(ref["commit_sha"])
+					if len(sha) == 40 {
+						sha = sha[:12]
+					}
+					if _, err := fmt.Fprintf(w, "  %s  %s\n", sha, displayCell(ref["name"])); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
 	case "monitoring.watch":
 		_, err := fmt.Fprintf(w, i18n.T("Retained %s executions and emitted %s changes across %s rounds")+"\n", formatCell(data["executions_retained"]), formatCell(data["changes_emitted"]), formatCell(data["round"]))
 		return err
@@ -303,6 +336,13 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			return renderValue(w, item, i18n.T("Error "))
 		}
 		return nil
+	case "plugin.get":
+		if plugin, ok := data["plugin"].(map[string]any); ok && plugin["status"] == "tombstoned" {
+			view := maps.Clone(plugin)
+			view["status"] = unloadedPluginStatus(plugin, true)
+			delete(view, "tombstone")
+			return renderValue(w, view, fieldLabel("plugin"))
+		}
 	case "doctor":
 		if environment, ok := data["environment"].(map[string]any); ok {
 			if err := renderActiveEnvironment(w, environment); err != nil {
@@ -317,6 +357,8 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			return err
 		}
 		return renderValue(w, data, "")
+	case "skill.revisions":
+		return renderSkillRevisions(w, data)
 	case "knowledge-base.ingest":
 		if data["batch"] == true {
 			return renderIngestBatch(w, data)
@@ -336,6 +378,10 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 				}
 			}
 			return nil
+		}
+	case "knowledge-base.references":
+		if rows, ok := data["rows"].([]any); ok && data["scope"] == "saved_static_configuration" {
+			return renderKnowledgeReferences(w, data, rows)
 		}
 	case "install", "adopt", "start", "stop", "restart", "upgrade", "uninstall":
 		return renderLocalAction(w, data)
@@ -391,6 +437,16 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			return renderResourceList(w, "operations", rows)
 		}
 		return nil
+	case "knowledge-base.file.get":
+		file, _ := data["file"].(map[string]any)
+		visible := map[string]any{"status": i18n.T("Unknown")}
+		fields := []string{"uuid", "name", "display_name", "file_name", "status"}
+		for _, key := range fields {
+			if value, exists := file[key]; exists {
+				visible[key] = value
+			}
+		}
+		return renderFields(w, visible, fields)
 	}
 	// 多步操作保留实际步骤和部分结果，不从退出码推断服务端状态。
 	if isAction(data) {
@@ -426,6 +482,34 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 	}
 	// 文件正文、日志、检索和未专门编排的响应使用完整的安全详情。
 	return renderValue(w, data, "")
+}
+
+func renderSkillRevisions(w io.Writer, data map[string]any) error {
+	if _, err := fmt.Fprintf(w, i18n.T("Skill: %s\nCurrent revision: %s\n"), displayCell(data["skill_name"]), displayCell(data["current_revision"])); err != nil {
+		return err
+	}
+	items, _ := data["revisions"].([]any)
+	if len(items) == 0 {
+		_, err := fmt.Fprintln(w, i18n.T("No records"))
+		return err
+	}
+	rows := [][]string{{i18n.T("Current"), i18n.T("Revision"), i18n.T("First recorded (UTC)")}}
+	for _, item := range items {
+		row, _ := item.(map[string]any)
+		marker := ""
+		if row["revision"] == data["current_revision"] {
+			marker = "*"
+		}
+		rows = append(rows, []string{marker, displayCell(row["revision"]), displayCell(row["first_recorded_at"])})
+	}
+	if err := renderCells(w, rows); err != nil {
+		return err
+	}
+	if next, _ := data["next_after_revision"].(string); next != "" {
+		_, err := fmt.Fprintf(w, i18n.T("Next page: use --after-revision %s")+"\n", displayCell(next))
+		return err
+	}
+	return nil
 }
 
 func renderIngestBatch(w io.Writer, data map[string]any) error {
@@ -474,6 +558,11 @@ func renderIngestBatch(w io.Writer, data map[string]any) error {
 				return err
 			}
 		}
+		if id, ok := row["artifact_id"]; ok {
+			if _, err := fmt.Fprintf(w, i18n.T("  Artifact ID %s"), displayCell(id)); err != nil {
+				return err
+			}
+		}
 		if detail, ok := row["error"].(map[string]any); ok {
 			if _, err := fmt.Fprintf(w, "  %s", displayCell(detail["message"])); err != nil {
 				return err
@@ -484,6 +573,81 @@ func renderIngestBatch(w io.Writer, data map[string]any) error {
 		}
 	}
 	return nil
+}
+
+func renderKnowledgeReferences(w io.Writer, data map[string]any, rows []any) error {
+	if _, err := fmt.Fprintf(w, i18n.T("Saved configuration for knowledge base %s — %d rows on this page, %s total\n"), displayCell(data["kb_uuid"]), len(rows), displayCell(data["total"])); err != nil {
+		return err
+	}
+	kindLabel := func(value any) string {
+		switch value {
+		case "pipeline":
+			return i18n.T("Chat")
+		case "workflow":
+			return i18n.T("Workflow")
+		case "bot":
+			return "Bot"
+		case "agent":
+			return "Agent"
+		}
+		return displayCell(value)
+	}
+	for _, item := range rows {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return renderValue(w, item, "")
+		}
+		var details []string
+		switch row["relation"] {
+		case "direct":
+			details = append(details, i18n.T("Direct reference"))
+		case "bot_route":
+			details = append(details, fmt.Sprintf(i18n.T("Via route %s to %s %s"), displayCell(row["route_id"]), kindLabel(row["target_kind"]), displayCell(row["target_uuid"])))
+		case "uncertain":
+			reason := displayCell(row["reason"])
+			switch reason {
+			case "runner_unavailable":
+				reason = i18n.T("Runner unavailable")
+			case "invalid_configuration":
+				reason = i18n.T("Invalid configuration")
+			case "dynamic_target":
+				reason = i18n.T("Dynamic target")
+			}
+			details = append(details, fmt.Sprintf(i18n.T("Unresolved (%s)"), reason))
+		default:
+			details = append(details, displayCell(row["relation"]))
+		}
+		if node := row["node_id"]; node != nil {
+			details = append(details, fmt.Sprintf(i18n.T("Node %s"), displayCell(node)))
+		}
+		if runner := row["runner_id"]; runner != nil {
+			details = append(details, fmt.Sprintf(i18n.T("Runner %s"), displayCell(runner)))
+		}
+		if enabled, ok := row["enabled"].(bool); ok {
+			label := i18n.T("Disabled")
+			if enabled {
+				label = i18n.T("Enabled")
+			}
+			details = append(details, label)
+		}
+		if enabled, ok := row["route_enabled"].(bool); ok {
+			label := i18n.T("Route disabled")
+			if enabled {
+				label = i18n.T("Route enabled")
+			}
+			details = append(details, label)
+		}
+		if _, err := fmt.Fprintf(w, "%s %s [%s] — %s\n", kindLabel(row["kind"]), displayCell(row["name"]), displayCell(row["uuid"]), strings.Join(details, " · ")); err != nil {
+			return err
+		}
+	}
+	if next := data["next_offset"]; next != nil {
+		if _, err := fmt.Fprintf(w, i18n.T("Next page: --offset %s\n"), displayCell(next)); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintln(w, i18n.T("This report covers saved configuration. Runtime selections may differ."))
+	return err
 }
 
 func renderLocalAction(w io.Writer, data map[string]any) error {
@@ -907,7 +1071,7 @@ func renderAction(w io.Writer, data map[string]any) error {
 			return err
 		}
 	}
-	keys := []string{"operation", "action", "changed", "version", "profile", "endpoint", "dir", "image", "uuid", "model_uuid", "provider_uuid", "skill_name", "name", "author", "plugin_name", "server_name", "path", "file_id", "task_id", "model_type", "dry_run", "executed", "step", "submitted", "submission_result", "server_write", "verified", "server_cancelled", "delete_data", "business_validation"}
+	keys := []string{"operation", "action", "changed", "version", "profile", "endpoint", "dir", "image", "uuid", "model_uuid", "provider_uuid", "skill_name", "name", "author", "plugin_name", "server_name", "path", "file_id", "artifact_id", "task_id", "model_type", "dry_run", "executed", "step", "submitted", "submission_result", "server_write", "verified", "server_cancelled", "delete_data", "business_validation"}
 	if err := renderFields(w, data, keys); err != nil {
 		return err
 	}
@@ -1126,6 +1290,9 @@ func renderResourceList(w io.Writer, key string, items []any) error {
 			if key == "instances" && field == "status" {
 				line[i] = localStatusLabel(line[i])
 			}
+			if key == "plugins" && field == "status" && row[field] == "tombstoned" {
+				line[i] = unloadedPluginStatus(row, false)
+			}
 			if field == "credential_state" {
 				line[i] = credentialLabel(line[i])
 			}
@@ -1142,6 +1309,21 @@ func renderResourceList(w io.Writer, key string, items []any) error {
 		cells = append(cells, line)
 	}
 	return renderCells(w, cells)
+}
+
+func unloadedPluginStatus(plugin map[string]any, detail bool) string {
+	tombstone, _ := plugin["tombstone"].(map[string]any)
+	status := i18n.T("Unloaded")
+	if tombstone["reason"] == "workspace_idle" {
+		status = i18n.T("Unloaded (Workspace idle)")
+		if days := tombstone["idle_days"]; detail && days != nil {
+			status = fmt.Sprintf(i18n.T("Unloaded after %s days of Workspace inactivity"), displayCell(days))
+		}
+	}
+	if stamp, ok := tombstone["tombstoned_at"].(string); detail && ok {
+		status += " · " + displayCell(stamp)
+	}
+	return status
 }
 
 func presentResourceFields(fields []string, items []any) []string {
@@ -1399,6 +1581,9 @@ func actionSummary(data map[string]any) string {
 		return i18n.T("Operation not fully confirmed; inspect execution state and readback results below.")
 	}
 	if data["dry_run"] == true {
+		if data["operation"] == "skill.package.preview" || data["operation"] == "skill.restore" {
+			return i18n.T("Core previewed the Skill package changes without publishing them.")
+		}
 		if data["business_validation"] == "server_preview" {
 			return i18n.T("Server preview completed; installation not performed.")
 		}

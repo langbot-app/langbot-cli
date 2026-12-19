@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/langbot-app/langbot-cli/internal/i18n"
 	"github.com/langbot-app/langbot-cli/internal/result"
@@ -113,6 +114,9 @@ func (r contextReader) Read(buffer []byte) (int, error) {
 }
 
 func parseJSON(data []byte) (map[string]any, error) {
+	if !utf8.Valid(data) {
+		return nil, result.New("input", i18n.T("JSON request body must be valid UTF-8"))
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	value, err := decodeJSONValue(decoder)

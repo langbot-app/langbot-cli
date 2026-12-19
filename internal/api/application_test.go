@@ -1,12 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -129,6 +133,150 @@ func TestOperationCallPreservesJSONTypes(t *testing.T) {
 			encoded, _ := json.Marshal(value)
 			if err != nil || string(encoded) != payload {
 				t.Fatalf("value=%s err=%v", encoded, err)
+			}
+		})
+	}
+}
+
+func TestSkillPackageExportBoundaries(t *testing.T) {
+	archive := bytes.Repeat([]byte{0, 1, 255}, 420_000)
+	encoded := base64.StdEncoding.EncodeToString(archive)
+	// This credential actually occurs in both the base64 stream and the metadata.
+	secret := encoded[:4]
+	meta := map[string]any{"content": encoded, "sha256": fmt.Sprintf("%x", sha256.Sum256(archive)), "size": len(archive), "manifest": map[string]any{"source": "redact " + secret}}
+	body, err := json.Marshal(map[string]any{"code": 0, "data": meta})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(payload []byte, maxArchive, maxMeta int) (*SkillPackageFile, error) {
+		res := &http.Response{Body: io.NopCloser(bytes.NewReader(payload)), StatusCode: 200, ContentLength: -1}
+		return readSkillPackageExport(t.Context(), res, Target{APIKey: secret}, maxArchive, maxMeta, skillTestOutput(t))
+	}
+	pkg, err := read(body, len(archive), maxResponseBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if n, err := pkg.WriteTo(&output); err != nil || n != int64(len(archive)) || !bytes.Equal(output.Bytes(), archive) {
+		t.Fatalf("archive length %d: %v", n, err)
+	}
+	if _, exists := pkg.Metadata["content"]; exists || strings.Contains(fmt.Sprint(pkg.Metadata), secret) {
+		t.Fatal("export leaked content or left metadata unredacted")
+	}
+	for _, tc := range []struct {
+		payload       string
+		archive, meta int
+		want          string
+	}{
+		{string(body), len(archive) - 3, maxResponseBytes, "incompatible"},
+		{string(body), len(archive), 8, "incompatible"},
+		{`{"data":null,"code":"resource_not_found"}`, 16, 256, "server"},
+		{`{"data":{"content":"YQ=="}}`, 16, 256, "incompatible"},
+		{`{"data":{"content":"YQ=="},"code":0}{}`, 16, 256, "incompatible"},
+		{`{"data":{"content":123},"code":0}`, 16, 256, "input"},
+	} {
+		_, err := read([]byte(tc.payload), tc.archive, tc.meta)
+		if err == nil || result.AsError(err).Kind != tc.want {
+			t.Errorf("limit %d/%d: %v", tc.archive, tc.meta, err)
+		}
+	}
+	for _, field := range []string{"sha256", "size"} {
+		bad := map[string]any{"code": 0, "data": map[string]any{"content": "YQ==", field: "unexpected"}}
+		payload, _ := json.Marshal(bad)
+		pkg, err := read(payload, 16, 256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = pkg.WriteTo(io.Discard); err == nil || result.AsError(err).Kind != "incompatible" {
+			t.Errorf("accepted invalid %s: %v", field, err)
+		}
+	}
+}
+
+func skillTestOutput(t *testing.T) func() (*os.File, error) {
+	return func() (*os.File, error) {
+		f, err := os.CreateTemp(t.TempDir(), "skill")
+		if err == nil {
+			t.Cleanup(func() { f.Close() })
+		}
+		return f, err
+	}
+}
+
+func TestSkillPackageExportReportsServerErrorBeforeOutputError(t *testing.T) {
+	// A short/unknown-length response can start like a success and still end
+	// with a business error. An unavailable destination must not obscure it.
+	for _, tc := range []struct{ wire, kind string }{
+		{`{"code":0,"data":{"content":"YQ=="},"code":"resource_not_found"}`, "server"},
+		{`{"code":0,"data":{"content":"YQ=="},"data":"denied","code":"permission_denied"}`, "server"},
+		{`{"code":0,"data":{"content":"YQ=="}}`, "input"},
+	} {
+		res := &http.Response{Body: io.NopCloser(strings.NewReader(tc.wire)), StatusCode: 200, ContentLength: -1}
+		_, err := readSkillPackageExport(t.Context(), res, Target{}, 16, 256, func() (*os.File, error) {
+			return nil, result.New("input", "cannot stage output")
+		})
+		if err == nil || result.AsError(err).Kind != tc.kind {
+			t.Errorf("%s: got %v, want %s", tc.wire, err, tc.kind)
+		}
+	}
+}
+
+func TestSkillPackageExportWireLayouts(t *testing.T) {
+	const prefix = `{"code":0,"data":{"content":"`
+	input := strings.Repeat("QUJD", (1<<20)/4+20)
+	for _, tc := range []struct {
+		name, body, want string
+		length           int64
+		kind             string
+	}{
+		{"normal content length", prefix + input + `","tag":9007199254740993}}`, "large", 1, ""},
+		{"chunked", prefix + input + `","tag":9007199254740993}}`, "large", -1, ""},
+		{"fields reordered", `{"data":{"tag":9007199254740993,"content":"YQ=="},"code":0}`, "a", -1, ""},
+		{"escaped base64", prefix + `Y\u0051==","tag":9007199254740993}}`, "a", -1, ""},
+		{"escaped after full chunks", prefix + input + `\u0059Q==","tag":9007199254740993}}`, "large+a", -1, ""},
+		{"duplicate content", prefix + `YQ==","content":"Yg==","tag":9007199254740993}}`, "b", -1, ""},
+		{"duplicate escaped key", prefix + `YQ==","cont\u0065nt":"","tag":9007199254740993}}`, "", -1, ""},
+		{"wrong final content type", prefix + `YQ==","content":false}}`, "", -1, "input"},
+		{"bad tail", prefix + `YQ==","tag":} }`, "", -1, "incompatible"},
+		{"trailing JSON", prefix + `YQ=="}} true`, "", -1, "incompatible"},
+		{"raw newline", prefix + "YQ==\n" + `"}}`, "", -1, "incompatible"},
+		{"declared too short", prefix + input + `"}}`, "", 2, "incompatible"},
+		{"declared too long", prefix + input + `"}}`, "", 3, "incompatible"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			length := tc.length
+			switch length {
+			case 1:
+				length = int64(len(tc.body))
+			case 2:
+				length = int64(len(tc.body) - 1)
+			case 3:
+				length = int64(len(tc.body) + 1)
+			}
+			res := &http.Response{Body: io.NopCloser(strings.NewReader(tc.body)), StatusCode: 200, ContentLength: length}
+			pkg, err := readSkillPackageExport(t.Context(), res, Target{}, 2<<20, 2<<20, skillTestOutput(t))
+			if tc.kind != "" {
+				if err == nil || result.AsError(err).Kind != tc.kind {
+					t.Fatalf("want %s; got %v", tc.kind, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pkg.Metadata["tag"] != json.Number("9007199254740993") {
+				t.Fatalf("metadata changed: %v", pkg.Metadata)
+			}
+			want := tc.want
+			if strings.HasPrefix(want, "large") {
+				want = strings.Repeat("ABC", len(input)/4)
+				if tc.want == "large+a" {
+					want += "a"
+				}
+			}
+			var saved bytes.Buffer
+			if _, err := pkg.WriteTo(&saved); err != nil || saved.String() != want {
+				t.Fatalf("invalid export: %v, length %d", err, saved.Len())
 			}
 		})
 	}

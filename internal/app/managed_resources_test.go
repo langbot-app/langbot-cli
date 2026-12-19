@@ -218,6 +218,9 @@ func TestKnowledgeBaseWritesUsePreflightConfirmationAndReadback(t *testing.T) {
 				return
 			}
 		case "/api/v1/knowledge/bases/kb-a/files":
+			if r.Method != http.MethodGet || r.URL.RawQuery != "document_uuid=file-a" {
+				t.Errorf("unexpected deletion readback: %s %s", r.Method, r.URL.RequestURI())
+			}
 			items := make([]map[string]any, 0, len(files))
 			for _, id := range files {
 				items = append(items, map[string]any{"uuid": id, "file_name": "doc.txt"})

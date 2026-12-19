@@ -46,6 +46,7 @@ var friendlyOperations = []operationCommand{
 	{"workflow versions list", "workflow.version.list", "workflow_uuid", false},
 	{"workflow versions get", "workflow.version.get", "workflow_uuid version", false},
 	{"workflow versions restore", "workflow.version.restore", "workflow_uuid version", false},
+	{"knowledge-base references", "knowledge.base.references", "kb_uuid", false},
 	{"workflow table list", "workflow.table.list", "", false},
 	{"workflow table get", "workflow.table.get", "table_uuid", false},
 	{"workflow table create", "workflow.table.create", "", false},
@@ -83,6 +84,7 @@ var friendlyOperations = []operationCommand{
 	{"plugin debug-info", "plugin.debug_info", "", false},
 	{"plugin config-file delete", "plugin.config_file.delete", "file_key", false},
 	{"plugin github releases", "plugin.github.releases", "repo_url", false},
+	{"plugin github refs", "plugin.github.refs", "repo_url", false},
 	{"plugin github assets", "plugin.github.assets", "owner repo", false},
 	{"plugin page-action", "plugin.page_action", "author plugin_name page_id endpoint", false},
 	{"bot routes preview", "bot.routes.preview", "bot_uuid", false},
@@ -211,6 +213,61 @@ func commandGroup(root *cobra.Command, path []string) *cobra.Command {
 		root = next
 	}
 	return root
+}
+
+type operationOutput struct {
+	destination string
+	file        *os.File
+}
+
+func (out *operationOutput) open() (*os.File, error) {
+	if out.file == nil {
+		file, err := os.CreateTemp(filepath.Dir(out.destination), ".lbctl-output-*")
+		if err != nil {
+			return nil, result.New("input", i18n.T("Unable to save decoded file"))
+		}
+		out.file = file
+	}
+	return out.file, nil
+}
+
+func (out *operationOutput) cleanup() {
+	if out.file != nil {
+		out.file.Close()
+		os.Remove(out.file.Name())
+	}
+}
+
+func (out *operationOutput) save(ctx context.Context, write func(*os.File) (int64, error), metadata map[string]any) (map[string]any, error) {
+	saveError := func() error { return result.New("input", i18n.T("Unable to save decoded file")) }
+	file, err := out.open()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.Seek(0, 0); err != nil {
+		return nil, saveError()
+	}
+	n, err := write(file)
+	if err != nil {
+		if typed, ok := err.(*result.Error); ok {
+			return nil, typed
+		}
+		return nil, saveError()
+	}
+	if file.Truncate(n) != nil || file.Sync() != nil || file.Close() != nil {
+		return nil, saveError()
+	}
+	if err := ctx.Err(); err != nil {
+		if err == context.DeadlineExceeded {
+			return nil, result.New("network", i18n.T("Request timed out"))
+		}
+		return nil, result.New("network", i18n.T("Request cancelled"))
+	}
+	if os.Rename(file.Name(), out.destination) != nil {
+		return nil, saveError()
+	}
+	metadata["file"], metadata["bytes"] = out.destination, n
+	return metadata, nil
 }
 
 func newArtifactCollectCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
@@ -485,6 +542,21 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 					return app.Result{}, err
 				}
 			}
+			if spec.id == "knowledge.base.references" {
+				for _, field := range []string{"limit", "offset"} {
+					if !cmd.Flags().Changed(field) {
+						continue
+					}
+					if _, exists := body[field]; exists {
+						return app.Result{}, result.New("input", fmt.Sprintf(i18n.T("Specify %s either as a flag or in --file"), field))
+					}
+					value, _ := cmd.Flags().GetInt64(field)
+					if value < 0 || field == "limit" && (value < 1 || value > 200) {
+						return app.Result{}, result.New("input", i18n.T("Reference limit must be 1..200 and offset must be non-negative"))
+					}
+					body[field] = value
+				}
+			}
 			if len(workflows) > 0 {
 				if _, exists := body["pipeline_ids"]; exists {
 					return app.Result{}, result.New("input", i18n.T("Choose --workflow or pipeline_ids in --file"))
@@ -556,6 +628,16 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 						return session.Result(beforeDebug), err
 					}
 				}
+			}
+			if spec.id == "skill.package.get" && destination != "" {
+				out := operationOutput{destination: destination}
+				defer out.cleanup()
+				pkg, err := session.Client.SkillPackageExport(cmd.Context(), session.Target, body, out.open)
+				if err != nil {
+					return session.Result(nil), err
+				}
+				saved, err := out.save(cmd.Context(), func(f *os.File) (int64, error) { return pkg.WriteTo(f) }, pkg.Metadata)
+				return session.Result(saved), err
 			}
 			if app.OperationWrites(description) {
 				if err := confirmOperation(deps, yes, file == "-" || flags.apiKeyStdin); err != nil {
@@ -634,38 +716,12 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 				if decodeErr != nil {
 					return session.Result(nil), result.New("incompatible", i18n.T("Output field is not valid base64"))
 				}
-				outputFile, saveErr := os.CreateTemp(filepath.Dir(destination), ".lbctl-output-*")
-				if saveErr != nil {
-					return session.Result(nil), result.New("input", i18n.T("Unable to save decoded file"))
-				}
-				defer os.Remove(outputFile.Name())
-				defer outputFile.Close()
-				_, writeErr := outputFile.Write(decoded)
-				if writeErr == nil {
-					writeErr = outputFile.Sync()
-				}
-				closeErr := outputFile.Close()
-				if writeErr != nil || closeErr != nil {
-					return session.Result(nil), result.New("input", i18n.T("Unable to save decoded file"))
-				}
-				if cancelErr := cmd.Context().Err(); cancelErr != nil {
-					message := "Request cancelled"
-					if cancelErr == context.DeadlineExceeded {
-						message = "Request timed out"
-					}
-					return session.Result(nil), result.New("network", i18n.T(message))
-				}
-				if os.Rename(outputFile.Name(), destination) != nil {
-					return session.Result(nil), result.New("input", i18n.T("Unable to save decoded file"))
-				}
-				saved := map[string]any{}
-				if spec.id == "skill.package.get" {
-					saved = object
-					delete(saved, outputField)
-				}
-				saved["file"] = destination
-				saved["bytes"] = len(decoded)
-				value = saved
+				out := operationOutput{destination: destination}
+				defer out.cleanup()
+				value, err = out.save(cmd.Context(), func(f *os.File) (int64, error) {
+					n, err := f.Write(decoded)
+					return int64(n), err
+				}, map[string]any{})
 			}
 			return session.Result(value), err
 		}
@@ -710,6 +766,14 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 			return emitCommand(diagnostics, flags, app.Result{Meta: value.Meta}, err)
 		}
 		return nil
+	}
+	if spec.id == "knowledge.base.references" {
+		_ = cmd.Flags().MarkHidden("yes")
+		cmd.Short = i18n.T("Find saved references to a knowledge base")
+		cmd.Long += "\n" + i18n.T("Covers saved Chat and Agent settings, Workflow knowledge and Agent nodes, and Bot event routes to those resources. Runtime and plugin-selected targets may differ. Use next_offset for the next page.")
+		cmd.Example = "  lbctl knowledge-base references <kb_uuid> --limit 25 -o json"
+		cmd.Flags().Int64("limit", 50, i18n.T("Maximum references per page (1..200)"))
+		cmd.Flags().Int64("offset", 0, i18n.T("Number of reference rows to skip"))
 	}
 	parent.AddCommand(cmd)
 }

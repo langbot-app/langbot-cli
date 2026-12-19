@@ -453,9 +453,9 @@ func TestTaskAndKnowledgeBaseClientMethods(t *testing.T) {
 	if err != nil || taskID != "18" {
 		t.Fatalf("KnowledgeBaseStoreFile() = %q, error = %v", taskID, err)
 	}
-	fileID, err := client.UploadDocument(context.Background(), target, "sample.txt", []byte("hello"))
-	if err != nil || fileID != "file-a" {
-		t.Fatalf("UploadDocument() = %q, error = %v", fileID, err)
+	receipt, err := client.UploadDocument(context.Background(), target, "sample.txt", []byte("hello"))
+	if err != nil || receipt.FileID != "file-a" || receipt.ArtifactID != "" {
+		t.Fatalf("UploadDocument() = %+v, error = %v", receipt, err)
 	}
 	want := []string{
 		"/api/v1/system/tasks/17",
@@ -586,6 +586,35 @@ func TestConfirmedWriteRejectionIsNotClassifiedAsUnknown(t *testing.T) {
 	_, err := client.PluginInstallMarketplace(context.Background(), Target{Endpoint: "http://example.test"}, map[string]any{})
 	if failure := result.AsError(err); failure.Type == "result_unknown" || failure.HTTPStatus != http.StatusTooManyRequests {
 		t.Fatalf("error = %+v", failure)
+	}
+}
+
+func TestProjectPluginUnloadedStatus(t *testing.T) {
+	const timestamp = "2026-12-01T01:02:03.456Z"
+	for _, tc := range []struct {
+		name, status string
+		enabled      bool
+		tombstone    map[string]any
+		want         map[string]any
+	}{
+		{"idle but enabled", "tombstoned", true, map[string]any{"reason": "workspace_idle", "idle_days": json.Number("30"), "tombstoned_at": timestamp, "private": "secret"}, map[string]any{"reason": "workspace_idle", "idle_days": int64(30), "tombstoned_at": timestamp}},
+		{"idle and disabled", "tombstoned", false, map[string]any{"reason": "workspace_idle"}, map[string]any{"reason": "workspace_idle"}},
+		{"unknown reason", "tombstoned", true, map[string]any{"reason": "sensitive free text", "idle_days": json.Number("-1"), "tombstoned_at": "not a timestamp"}, nil},
+		{"secret in otherwise valid timestamp", "tombstoned", true, map[string]any{"tombstoned_at": timestamp, "idle_days": json.Number("1.5")}, nil},
+		{"loaded", "initialized", true, map[string]any{"reason": "workspace_idle"}, nil},
+		{"awaiting approval", "pending_confirmation", false, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := "secret"
+			if tc.name == "secret in otherwise valid timestamp" {
+				secret = "01:02:03"
+			}
+			row := projectPlugin(map[string]any{"status": tc.status, "enabled": tc.enabled, "tombstone": tc.tombstone}, "Example", "Plugin", secret)
+			got, present := row["tombstone"].(map[string]any)
+			if present != (tc.want != nil) || !reflect.DeepEqual(got, tc.want) || row["status"] != tc.status || row["enabled"] != tc.enabled {
+				t.Fatalf("projected plugin = %#v", row)
+			}
+		})
 	}
 }
 

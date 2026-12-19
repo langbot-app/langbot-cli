@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/langbot-app/langbot-cli/internal/api"
 	"github.com/langbot-app/langbot-cli/internal/config"
@@ -735,7 +736,7 @@ func (s *Service) ingestKnowledgeBaseFile(ctx context.Context, identifier, filen
 	if err != nil {
 		return Result{Data: map[string]any{"step": "validated", "knowledge_base": base}, Meta: preflight.Meta()}, err
 	}
-	fileID, err := client.UploadDocument(ctx, target, filepath.Base(filename), content)
+	receipt, err := client.UploadDocument(ctx, target, filepath.Base(filename), content)
 	if err != nil {
 		data := map[string]any{"step": "validated", "knowledge_base": base}
 		if result.AsError(err).Type == "result_unknown" {
@@ -746,12 +747,15 @@ func (s *Service) ingestKnowledgeBaseFile(ctx context.Context, identifier, filen
 	data := map[string]any{
 		"step":                "uploaded",
 		"knowledge_base":      base,
-		"file_id":             fileID,
+		"file_id":             receipt.FileID,
 		"server_write":        true,
 		"submitted":           false,
 		"preflight_confirmed": true,
 	}
-	taskID, err := client.KnowledgeBaseStoreFile(ctx, target, identifier, fileID, parserPluginID)
+	if receipt.ArtifactID != "" {
+		data["artifact_id"] = receipt.ArtifactID
+	}
+	taskID, err := client.KnowledgeBaseStoreFile(ctx, target, identifier, receipt.FileID, parserPluginID)
 	if err != nil {
 		failure := result.AsError(err)
 		if failure.Type == "result_unknown" {
@@ -770,12 +774,17 @@ func (s *Service) ingestKnowledgeBaseFile(ctx context.Context, identifier, filen
 		data["submission_result"] = "unknown"
 		return Result{Data: data, Meta: preflight.Meta()}, err
 	}
+	return s.knowledgeIngestSubmitted(ctx, preflight, data, taskID, wait)
+}
+
+func (s *Service) knowledgeIngestSubmitted(ctx context.Context, preflight WritePreflight, data map[string]any, taskID string, wait WaitOptions) (Result, error) {
 	data["step"] = "submitted"
 	data["submitted"] = true
 	data["task_id"] = taskID
 	if !wait.Wait {
 		return Result{Data: data, Meta: preflight.Meta()}, nil
 	}
+	client, target := s.writeClient(preflight)
 	task, waitErr := waitForTask(ctx, client, target, taskID, wait)
 	data["task"] = task
 	if waitErr != nil {
@@ -927,6 +936,51 @@ func (s *Service) KnowledgeBaseFileList(ctx context.Context, identifier string, 
 	return Result{Data: map[string]any{"files": files}, Meta: preflight.Meta()}, nil
 }
 
+func (s *Service) KnowledgeBaseFileGet(ctx context.Context, identifier, documentID string, options CheckOptions) (Result, error) {
+	if err := api.ValidateResourceID(identifier); err != nil {
+		return Result{}, err
+	}
+	if err := api.ValidateResourceID(documentID); err != nil {
+		return Result{}, err
+	}
+	preflight, err := s.readPreflight(ctx, "knowledge_base.file.list", "resource.view", options)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	files, err := (api.Client{Transport: s.deps.Transport}).KnowledgeBaseFilesMatching(ctx, readTarget(preflight), identifier, "", documentID)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	var document map[string]any
+	for _, item := range files {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Server returned an invalid knowledge-base document identity"))
+		}
+		uuid, ok := row["uuid"].(string)
+		if !ok || strings.TrimSpace(uuid) != uuid || strings.Contains(uuid, "***") || api.ValidateResourceID(uuid) != nil {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Server returned an invalid knowledge-base document identity"))
+		}
+		if uuid != documentID {
+			continue
+		}
+		if kb, present := row["kb_id"]; present && kb != identifier {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Server did not confirm the document's knowledge-base or Workspace scope"))
+		}
+		if workspace, present := row["workspace_uuid"]; present && preflight.Identity.WorkspaceUUID != "" && workspace != preflight.Identity.WorkspaceUUID {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Server did not confirm the document's knowledge-base or Workspace scope"))
+		}
+		if document != nil {
+			return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Several knowledge-base documents have the requested UUID"))
+		}
+		document = row
+	}
+	if document == nil {
+		return Result{Meta: preflight.Meta()}, result.New("not_found", i18n.T("Knowledge-base document not found"))
+	}
+	return Result{Data: map[string]any{"file": document}, Meta: preflight.Meta()}, nil
+}
+
 func (s *Service) KnowledgeBaseFileDelete(ctx context.Context, identifier, fileID string, confirmed, dryRun bool, options CheckOptions) (Result, error) {
 	if err := api.ValidateResourceID(identifier); err != nil {
 		return Result{}, err
@@ -948,7 +1002,7 @@ func (s *Service) KnowledgeBaseFileDelete(ctx context.Context, identifier, fileI
 	if err := client.KnowledgeBaseFileDelete(ctx, target, identifier, fileID); err != nil {
 		return Result{Meta: preflight.Meta()}, err
 	}
-	files, err := client.KnowledgeBaseFiles(ctx, target, identifier)
+	files, err := client.KnowledgeBaseFilesMatching(ctx, target, identifier, "", fileID)
 	data := writeResultData("knowledge_base.file.delete", fileID)
 	if err != nil {
 		return Result{Data: data, Meta: preflight.Meta()}, readbackError(err)
@@ -1467,6 +1521,87 @@ func (s *Service) PluginDelete(ctx context.Context, author, name string, deleteD
 	return finished, verificationError(i18n.T("Plugin is still readable after the deletion task completed"))
 }
 
+// PluginRestore reuses the saved installation. Restoration never grants permissions.
+func (s *Service) PluginRestore(ctx context.Context, author, name string, confirmed, dryRun bool, wait WaitOptions, options CheckOptions) (Result, error) {
+	if !dryRun && !confirmed {
+		return Result{}, result.New("input", i18n.T("Restoring a Plugin requires --yes"))
+	}
+	if dryRun && wait.Wait {
+		return Result{}, result.New("input", i18n.T("dry-run cannot wait for asynchronous tasks"))
+	}
+	for _, id := range []string{author, name} {
+		if err := api.ValidateResourceID(id); err != nil {
+			return Result{}, err
+		}
+	}
+	preflight, err := s.WritePreflight(ctx, "plugin.get", options)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	client, target := s.writeClient(preflight)
+	// Restore is a native HTTP route outside the member operation catalog.
+	if _, listed := preflight.Capabilities.Operations["plugin.restore"]; !listed && target.UserToken != "" {
+		err = client.CheckPluginRestore(ctx, target, author, name)
+	} else {
+		err = requireCapability(preflight, "plugin.restore")
+	}
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	if wait.Wait {
+		if err := requireCapability(preflight, "task.get"); err != nil {
+			return Result{Meta: preflight.Meta()}, err
+		}
+	}
+	plugin, err := client.PluginGet(ctx, target, author, name)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	data := map[string]any{
+		"operation": "plugin.restore", "author": author, "name": name, "plugin": plugin,
+		"dry_run": dryRun, "server_write": false, "verified": false,
+	}
+	value := Result{Data: data, Meta: preflight.Meta()}
+	enabled, known := plugin["enabled"].(bool)
+	if plugin["status"] != "tombstoned" || !known {
+		return value, result.New("precondition", i18n.T("Core did not confirm an idle-unloaded Plugin with a saved enable setting"))
+	}
+	data["preconditions_confirmed"] = true
+	if dryRun {
+		return value, nil
+	}
+	id, err := client.PluginRestore(ctx, target, author, name)
+	if err != nil {
+		markAsyncSubmissionFailure(data, err)
+		if data["submitted"] == "unknown" {
+			data["server_write"] = "unknown"
+		}
+		return value, err
+	}
+	finished, err := s.finishTask(ctx, client, target, id, wait.Wait, wait, data, value.Meta)
+	if err != nil || !wait.Wait {
+		return finished, err
+	}
+	restored, err := client.PluginGet(ctx, target, author, name)
+	if err != nil {
+		return finished, readbackError(err)
+	}
+	data["plugin"] = restored
+	status, _ := restored["status"].(string)
+	if restored["enabled"] != enabled || enabled && status != "initialized" ||
+		!enabled && status != "pending_confirmation" && status != "disabled" {
+		return finished, verificationError(i18n.T("Core did not confirm the restored Plugin and its original enable setting"))
+	}
+	// Core may report pending_confirmation as the status of a disabled
+	// installation even when its permissions were already approved.
+	data["enabled"] = enabled
+	if pending, ok := restored["pending_confirmation"].(bool); ok {
+		data["pending_confirmation"] = pending
+	}
+	data["verified"] = true
+	return finished, nil
+}
+
 func (s *Service) SkillList(ctx context.Context, options CheckOptions) (Result, error) {
 	preflight, err := s.readPreflight(ctx, "skill.list", "resource.view", options)
 	if err != nil {
@@ -1694,6 +1829,9 @@ func (s *Service) SkillDelete(ctx context.Context, name string, confirmed, dryRu
 }
 
 func (s *Service) SkillFileWrite(ctx context.Context, name, path, content string, dryRun bool, options CheckOptions, baseRevision ...string) (Result, error) {
+	if !utf8.ValidString(content) {
+		return Result{}, result.New("input", i18n.T("Skill file content must be valid UTF-8. Save text as UTF-8 or use skill push --dir for binary resources"))
+	}
 	if len(baseRevision) > 1 {
 		return Result{}, result.New("input", i18n.T("Skill file write accepts at most one base_revision"))
 	}
@@ -1743,6 +1881,9 @@ func (s *Service) SkillFileWrite(ctx context.Context, name, path, content string
 }
 
 func (s *Service) PluginInstallGitHub(ctx context.Context, body map[string]any, dryRun, wait bool, waitOptions WaitOptions, options CheckOptions) (Result, error) {
+	if body["source_type"] == "branch" && waitOptions.ConfirmPermissions {
+		return Result{}, result.New("input", i18n.T("For a branch install, use --wait and then run lbctl plugin permissions get <author> <name> to review the installed plugin"))
+	}
 	return s.pluginInstall(ctx, "plugin.install.github", body, "", dryRun, wait, waitOptions, options)
 }
 
@@ -2498,7 +2639,12 @@ func writeResultData(operation, uuid string) map[string]any {
 	return map[string]any{"operation": operation, "uuid": uuid, "verified": false}
 }
 
-func requireCapability(preflight WritePreflight, operation string) error {
+func requireCapability(preflight WritePreflight, operation string, alternatives ...string) error {
+	for _, id := range alternatives {
+		if preflight.Capabilities.Operations[id] {
+			return nil
+		}
+	}
 	supported, known := preflight.Capabilities.Operations[operation]
 	if !known {
 		return result.New("precondition", i18n.T("Server has not explicitly confirmed support for this operation"))
@@ -2598,7 +2744,7 @@ func (s *Service) resourceConnection(ctx context.Context, options CheckOptions) 
 }
 
 // readPreflight 校验读取操作声明的权限和服务端能力，并保留解析后的连接快照。
-func (s *Service) readPreflight(ctx context.Context, operation, permission string, options CheckOptions) (WritePreflight, error) {
+func (s *Service) readPreflight(ctx context.Context, operation, permission string, options CheckOptions, alternatives ...string) (WritePreflight, error) {
 	conn, identity, err := s.connectionWithIdentity(ctx, options)
 	preflight := WritePreflight{Connection: conn, Identity: identity}
 	if err != nil {
@@ -2615,7 +2761,7 @@ func (s *Service) readPreflight(ctx context.Context, operation, permission strin
 	if err := s.probeAudioModel(ctx, &preflight, operation); err != nil {
 		return preflight, err
 	}
-	if err := requireCapability(preflight, operation); err != nil {
+	if err := requireCapability(preflight, operation, alternatives...); err != nil {
 		return preflight, err
 	}
 	return preflight, nil

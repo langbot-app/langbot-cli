@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -18,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/langbot-app/langbot-cli/internal/clientidentity"
 	"github.com/langbot-app/langbot-cli/internal/endpoint"
@@ -181,6 +184,7 @@ var capabilityOperationIDs = []string{
 	"plugin.install.marketplace",
 	"plugin.install.local",
 	"plugin.upgrade",
+	"plugin.restore",
 	"plugin.get",
 	"plugin.list",
 	"plugin.config.get",
@@ -222,6 +226,8 @@ var capabilityOperationIDs = []string{
 	"skill.preview",
 	"skill.package.preview",
 	"skill.package.publish",
+	SkillRevisionPreview,
+	SkillRevisionRestore,
 	"skill.install.github",
 	"skill.install.upload",
 	"mcp_server.list",
@@ -444,11 +450,28 @@ func (c Client) KnowledgeBaseDelete(ctx context.Context, target Target, identifi
 
 // KnowledgeBaseFiles 返回知识库文件列表。文件字段由服务端定义，连接凭据只做值替换。
 func (c Client) KnowledgeBaseFiles(ctx context.Context, target Target, identifier string) ([]any, error) {
+	return c.KnowledgeBaseFilesMatching(ctx, target, identifier, "", "")
+}
+
+// KnowledgeBaseFilesMatching asks for a recorded upload or document. Older Core
+// versions can return the full list, so callers must still check row identities.
+func (c Client) KnowledgeBaseFilesMatching(ctx context.Context, target Target, identifier, uploadID, documentUUID string) ([]any, error) {
 	path, err := resourcePath(knowledgeBasesPath, identifier)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.fetch(ctx, target, http.MethodGet, path+"/files")
+	path += "/files"
+	query := url.Values{}
+	if uploadID != "" {
+		query.Set("upload_id", uploadID)
+	}
+	if documentUUID != "" {
+		query.Set("document_uuid", documentUUID)
+	}
+	if len(query) != 0 {
+		path += "?" + query.Encode()
+	}
+	resp, err := c.fetch(ctx, target, http.MethodGet, path)
 	if err != nil {
 		return nil, err
 	}
@@ -553,14 +576,31 @@ func ValidateDocumentUpload(filename string, size int64) error {
 	return err
 }
 
-// UploadDocument uploads one immutable document snapshot and returns its server file ID.
-func (c Client) UploadDocument(ctx context.Context, target Target, filename string, content []byte) (string, error) {
+// DocumentUploadReceipt contains confirmed identifiers from one document upload.
+type DocumentUploadReceipt struct {
+	FileID     string
+	ArtifactID string
+}
+
+// SafeArtifactID returns an optional, displayable Artifact reference or an empty string.
+func (target Target) SafeArtifactID(value any) string {
+	id, ok := value.(string)
+	if !ok || strings.TrimSpace(id) != id || utf8.RuneCountInString(id) > 64 ||
+		strings.Contains(id, "***") || strings.IndexFunc(id, unicode.IsControl) >= 0 ||
+		containsSecret(id, target.secret()) || ValidateResourceID(id) != nil {
+		return ""
+	}
+	return id
+}
+
+// UploadDocument retains confirmed upload identifiers without another request.
+func (c Client) UploadDocument(ctx context.Context, target Target, filename string, content []byte) (DocumentUploadReceipt, error) {
 	if content == nil {
-		return "", result.New("input", i18n.T("Upload file must not be empty"))
+		return DocumentUploadReceipt{}, result.New("input", i18n.T("Upload file must not be empty"))
 	}
 	form, err := prepareDocumentUpload(filename, int64(len(content)))
 	if err != nil {
-		return "", err
+		return DocumentUploadReceipt{}, err
 	}
 	newReader := func() io.Reader {
 		return io.MultiReader(bytes.NewReader(form.header), bytes.NewReader(content), bytes.NewReader(form.trailer))
@@ -568,13 +608,13 @@ func (c Client) UploadDocument(ctx context.Context, target Target, filename stri
 	body := replayableBody{Reader: newReader(), length: form.length, newReader: newReader}
 	resp, err := c.writeMultipart(ctx, target, documentUploadPath, body, form.contentType)
 	if err != nil {
-		return "", err
+		return DocumentUploadReceipt{}, err
 	}
 	fileID, ok := stringValue(resp.Data["file_id"])
 	if !ok || strings.TrimSpace(fileID) == "" || containsSecret(fileID, target.secret()) {
-		return "", writeUnknown(&result.Error{HTTPStatus: resp.StatusCode, RequestID: responseRequestID(resp.Header, resp.Body, target.secret())})
+		return DocumentUploadReceipt{}, writeUnknown(&result.Error{HTTPStatus: resp.StatusCode, RequestID: responseRequestID(resp.Header, resp.Body, target.secret())})
 	}
-	return fileID, nil
+	return DocumentUploadReceipt{FileID: fileID, ArtifactID: target.SafeArtifactID(resp.Data["artifact_id"])}, nil
 }
 
 // KnowledgeBaseStoreFile 提交已上传文件到知识库，返回异步任务 ID。
@@ -583,11 +623,51 @@ func (c Client) KnowledgeBaseStoreFile(ctx context.Context, target Target, ident
 	if err != nil {
 		return "", err
 	}
-	body := map[string]any{"file_id": fileID}
+	return c.submitKnowledgeFile(ctx, target, path+"/files", map[string]any{"file_id": fileID}, parserPluginID)
+}
+
+// KnowledgeBaseStoreArtifact submits an existing Artifact without transferring its bytes.
+func (c Client) KnowledgeBaseStoreArtifact(ctx context.Context, target Target, identifier, artifactID, parserPluginID string) (string, error) {
+	path, err := resourcePath(knowledgeBasesPath, identifier)
+	if err != nil {
+		return "", err
+	}
+	return c.submitKnowledgeFile(ctx, target, path+"/files/artifact", map[string]any{"artifact_id": artifactID}, parserPluginID)
+}
+
+// CheckKnowledgeArtifact verifies the native POST route and reads only the source metadata.
+func (c Client) CheckKnowledgeArtifact(ctx context.Context, target Target, identifier, artifactID string) (string, error) {
+	kbPath, err := resourcePath(knowledgeBasesPath, identifier)
+	if err != nil {
+		return "", err
+	}
+	if err := c.checkPostRoute(ctx, target, kbPath+"/files/artifact"); err != nil {
+		return "", err
+	}
+	path, err := resourcePath("/api/v1/artifacts", artifactID)
+	if err != nil {
+		return "", err
+	}
+	value, err := c.applicationJSON(ctx, target, http.MethodGet, path, nil, false)
+	if err != nil {
+		return "", err
+	}
+	metadata, _ := value.(map[string]any)
+	name, _ := metadata["name"].(string)
+	if metadata["id"] != artifactID || strings.TrimSpace(name) == "" {
+		return "", result.New("incompatible", i18n.T("Invalid Artifact metadata identity or name"))
+	}
+	if metadata["source"] != "upload" {
+		return "", result.New("precondition", i18n.T("Knowledge ingestion requires a plain upload owned by the current account or API key"))
+	}
+	return name, nil
+}
+
+func (c Client) submitKnowledgeFile(ctx context.Context, target Target, path string, body map[string]any, parserPluginID string) (string, error) {
 	if parserPluginID != "" {
 		body["parser_plugin_id"] = parserPluginID
 	}
-	resp, err := c.write(ctx, target, http.MethodPost, path+"/files", body)
+	resp, err := c.write(ctx, target, http.MethodPost, path, body)
 	if err != nil {
 		return "", err
 	}
@@ -632,6 +712,22 @@ func (c Client) PluginUpgrade(ctx context.Context, target Target, author, name s
 		return "", err
 	}
 	return c.taskWrite(ctx, target, http.MethodPost, path+"/upgrade", nil)
+}
+
+func (c Client) CheckPluginRestore(ctx context.Context, target Target, author, name string) error {
+	path, err := pluginResourcePath(author, name, "/restore")
+	if err != nil {
+		return err
+	}
+	return c.checkPostRoute(ctx, target, path)
+}
+
+func (c Client) PluginRestore(ctx context.Context, target Target, author, name string) (string, error) {
+	path, err := pluginResourcePath(author, name, "/restore")
+	if err != nil {
+		return "", err
+	}
+	return c.taskWrite(ctx, target, http.MethodPost, path, nil)
 }
 
 // PluginGet 返回插件的安全存在性信息。
@@ -1675,7 +1771,10 @@ func knownWritePath(method, path string) bool {
 	if method == http.MethodPost && nestedPath(path, pipelinesPath, 1, "run") {
 		return true
 	}
-	if method == http.MethodPost && path == documentUploadPath {
+	if method == http.MethodPost && (path == documentUploadPath || path == operationsPath+"/"+SkillRevisionRestore) {
+		return true
+	}
+	if method == http.MethodPost && nestedPathParts(path, knowledgeBasesPath, 1, []string{"files", "artifact"}) {
 		return true
 	}
 	if method == http.MethodPost && (path == providersPath || path == llmModelsPath || path == embeddingModelsPath || path == rerankModelsPath || path == asrModelsPath || path == ttsModelsPath) {
@@ -1764,8 +1863,10 @@ func knownWritePath(method, path string) bool {
 				return true
 			}
 		}
-		if strings.HasPrefix(path, pluginsPath+"/") && strings.HasSuffix(path, "/upgrade") {
-			return safeNestedPath(path, pluginsPath, "/upgrade", 2)
+		for _, suffix := range []string{"/upgrade", "/restore"} {
+			if strings.HasPrefix(path, pluginsPath+"/") && strings.HasSuffix(path, suffix) {
+				return safeNestedPath(path, pluginsPath, suffix, 2)
+			}
 		}
 		if strings.HasPrefix(path, skillsPath+"/install/") {
 			return path == skillsPath+"/install/github" || path == skillsPath+"/install/upload"
@@ -1793,7 +1894,7 @@ func splitWritePath(path string) (string, url.Values, bool) {
 }
 
 func knownPreviewPath(path string) bool {
-	return path == skillsPath+"/install/github/preview" || path == skillsPath+"/install/upload/preview" || nestedPathParts(path, skillsPath, 1, []string{"package", "preview"})
+	return path == operationsPath+"/"+SkillRevisionPreview || path == skillsPath+"/install/github/preview" || path == skillsPath+"/install/upload/preview" || nestedPathParts(path, skillsPath, 1, []string{"package", "preview"})
 }
 
 func safeNestedPath(path, base, suffix string, segments int) bool {
@@ -1844,6 +1945,14 @@ func knownGetPath(path string) bool {
 		query, err := url.ParseQuery(path[queryIndex+1:])
 		if err != nil {
 			return false
+		}
+		if nestedPath(base, knowledgeBasesPath, 1, "files") {
+			for key, values := range query {
+				if (key != "upload_id" && key != "document_uuid") || len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+					return false
+				}
+			}
+			return len(query) > 0
 		}
 		if base == providersPath || identifierPath(base, providersPath) {
 			return validSecretProjectionQuery(query)
@@ -2222,6 +2331,25 @@ func projectKnowledgeBase(value map[string]any, secret string) map[string]any {
 
 func projectPlugin(value map[string]any, author, name, secret string) map[string]any {
 	projected := projectScalarFields(value, []string{"author", "name", "version", "description", "debug", "enabled", "status", "created_at", "updated_at"}, secret)
+	if tombstone, ok := value["tombstone"].(map[string]any); ok && projected["status"] == "tombstoned" {
+		detail := map[string]any{}
+		if tombstone["reason"] == "workspace_idle" && !containsSecret("workspace_idle", secret) {
+			detail["reason"] = "workspace_idle"
+		}
+		if stamp, ok := tombstone["tombstoned_at"].(string); ok && !containsSecret(stamp, secret) {
+			if _, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
+				detail["tombstoned_at"] = stamp
+			}
+		}
+		if value, ok := tombstone["idle_days"].(json.Number); ok {
+			if days, err := value.Int64(); err == nil && days > 0 {
+				detail["idle_days"] = days
+			}
+		}
+		if len(detail) > 0 {
+			projected["tombstone"] = detail
+		}
+	}
 	if installation, ok := value["install_info"].(map[string]any); ok {
 		if version, ok := installation["plugin_version"].(string); ok && version != "" && !containsSecret(version, secret) {
 			projected["installed_version"] = version
@@ -2243,18 +2371,18 @@ func projectPlugin(value map[string]any, author, name, secret string) map[string
 			}
 		}
 	}
-	if _, ok := projected["author"]; !ok && author != "" {
-		projected["author"] = author
-	} else if _, ok := projected["author"]; !ok {
-		if candidate, ok := metadata["author"].(string); ok && !containsSecret(candidate, secret) {
-			projected["author"] = candidate
+	for key, requested := range map[string]string{"author": author, "name": name} {
+		// A request path can fill a missing identity, never a contradictory one.
+		if actual, present := metadata[key]; present && requested != "" && actual != requested {
+			return nil
 		}
-	}
-	if _, ok := projected["name"]; !ok && name != "" {
-		projected["name"] = name
-	} else if _, ok := projected["name"]; !ok {
-		if candidate, ok := metadata["name"].(string); ok && !containsSecret(candidate, secret) {
-			projected["name"] = candidate
+		if _, exists := projected[key]; exists {
+			continue
+		}
+		if candidate, ok := metadata[key].(string); ok && !containsSecret(candidate, secret) {
+			projected[key] = candidate
+		} else if requested != "" {
+			projected[key] = requested
 		}
 	}
 	for _, key := range []string{"version", "description"} {
@@ -2604,6 +2732,38 @@ func httpStatusMessage(status int) string {
 	return fmt.Sprintf(i18n.T("Service returned HTTP %d"), status)
 }
 
+// SkillRevisionPackage reads the archive Core retained for one exact revision.
+func (c Client) SkillRevisionPackage(ctx context.Context, target Target, name, revision string) ([]byte, error) {
+	path, err := skillResourcePath(name, "/package")
+	if err != nil {
+		return nil, err
+	}
+	response, cancel, err := c.applicationRequest(ctx, target, http.MethodGet, path+"?revision="+url.QueryEscape(revision), nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		_, err := applicationResponse(response, target, false)
+		return nil, err
+	}
+	if response.Header.Get("X-LangBot-Skill-Revision") != revision {
+		return nil, result.New("incompatible", i18n.T("Core returned a different Skill revision"))
+	}
+	archive, err := io.ReadAll(io.LimitReader(response.Body, maxUploadBytes+1))
+	if err != nil {
+		return nil, result.New("network", i18n.T("Failed to read Skill package"))
+	}
+	if len(archive) > maxUploadBytes {
+		return nil, result.New("input", i18n.T("The retained Skill ZIP exceeds Core's 10 MiB publication limit"))
+	}
+	if response.Header.Get("ETag") != fmt.Sprintf(`"%x"`, sha256.Sum256(archive)) {
+		return nil, result.New("incompatible", i18n.T("Skill package SHA-256 differs from Core's ETag"))
+	}
+	return archive, nil
+}
+
 // SkillPackageUpdate uses the revision-aware complete-package transport.
 func (c Client) SkillPackageUpdate(ctx context.Context, target Target, name, revision, filename string, file io.Reader, preview bool) (map[string]any, error) {
 	if strings.TrimSpace(revision) == "" {
@@ -2626,9 +2786,50 @@ func (c Client) SkillPackageUpdate(ctx context.Context, target Target, name, rev
 	if err != nil {
 		return nil, skillRevisionError(err)
 	}
+	return skillPublicationPlan(resp, target, name, revision, "", preview)
+}
+
+const (
+	SkillRevisionPreview = "skill.revision.preview"
+	SkillRevisionRestore = "skill.revision.restore"
+)
+
+// SkillRestoreRevision previews or activates content that Core already retains.
+func (c Client) SkillRestoreRevision(ctx context.Context, target Target, name, revision, baseRevision string, preview bool) (map[string]any, error) {
+	if !ValidSkillRevision(revision) || !ValidSkillRevision(baseRevision) {
+		return nil, result.New("input", i18n.T("--revision and --base-revision require full sha256: revision IDs"))
+	}
+	body := map[string]any{"skill_name": name, "revision": revision, "base_revision": baseRevision}
+	var resp response
+	var err error
+	if preview {
+		resp, err = c.previewJSON(ctx, target, operationsPath+"/"+SkillRevisionPreview, body)
+	} else {
+		resp, err = c.write(ctx, target, http.MethodPost, operationsPath+"/"+SkillRevisionRestore, body)
+	}
+	if err != nil {
+		return nil, skillRevisionError(err)
+	}
+	return skillPublicationPlan(resp, target, name, baseRevision, revision, preview)
+}
+
+func ValidSkillRevision(value string) bool {
+	digest, ok := strings.CutPrefix(value, "sha256:")
+	return ok && len(digest) == 64 && strings.TrimLeft(digest, "0123456789abcdef") == ""
+}
+
+func skillPublicationPlan(resp response, target Target, name, baseRevision, expectedRevision string, preview bool) (map[string]any, error) {
 	proposed, _ := resp.Data["proposed_revision"].(string)
-	_, hasChanges := resp.Data["changes"].(map[string]any)
-	if resp.Data["skill_name"] != name || resp.Data["base_revision"] != revision || proposed == "" || !hasChanges || resp.Data["dry_run"] != preview {
+	changes, hasChanges := resp.Data["changes"].(map[string]any)
+	valid := resp.Data["skill_name"] == name && resp.Data["base_revision"] == baseRevision && proposed != "" && hasChanges && resp.Data["dry_run"] == preview
+	if expectedRevision != "" {
+		valid = valid && proposed == expectedRevision
+		for _, key := range []string{"added", "modified", "deleted"} {
+			_, ok := changes[key].([]any)
+			valid = valid && ok
+		}
+	}
+	if !valid {
 		err := protocolError(i18n.T("Invalid Skill package update response"), resp.StatusCode, responseRequestID(resp.Header, resp.Body, target.secret()))
 		if !preview {
 			return nil, writeUnknown(result.AsError(err))

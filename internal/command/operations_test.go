@@ -1641,6 +1641,67 @@ func TestAgentDebugAttachmentsAcceptExactSizeAndCombinedCountBoundaries(t *testi
 	assertAgentDebugAttachments(t, agentDebugAttachmentSummary(t, output, "json"), files, "uploaded")
 }
 
+func TestKnowledgeReferencesReadsOnePage(t *testing.T) {
+	const endpoint = "/api/v1/operations/knowledge.base.references"
+	server := &httptest.Server{URL: "https://reference-test.invalid"}
+	var requests, reads int
+	missing := false
+	transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		w := httptest.NewRecorder()
+		if operationPreflight(w, r, true) {
+			return w.Result(), nil
+		}
+		if r.Method != http.MethodPost || r.URL.Path != endpoint {
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		reads++
+		if missing {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"code":"unknown_operation","msg":"Unknown operation"}`)
+			return w.Result(), nil
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"kb_uuid": "kb-test", "limit": float64(2), "offset": float64(3)}
+		if !reflect.DeepEqual(body, want) {
+			t.Fatalf("body = %v, want %v", body, want)
+		}
+		fmt.Fprint(w, `{"code":0,"data":{"kb_uuid":"kb-test","scope":"saved_static_configuration","rows":[],"limit":2,"offset":3,"total":10,"next_offset":5}}`)
+		return w.Result(), nil
+	})
+	args := []string{"knowledge-base", "references", "kb-test"}
+	for _, tc := range []struct {
+		input string
+		flags []string
+	}{
+		{"", []string{"--limit", "2", "--offset", "3"}},
+		{"offset: 3", []string{"--file", "-", "--limit", "2"}},
+	} {
+		before := reads
+		code, output := operationCLITransport(t, server, tc.input, transport, append(args, tc.flags...)...)
+		var page struct{ Data map[string]any }
+		if code != 0 || reads != before+1 || json.Unmarshal([]byte(output), &page) != nil || page.Data["next_offset"] != float64(5) || page.Data["scope"] != "saved_static_configuration" {
+			t.Fatalf("exit %d, read delta %d: %s", code, reads-before, output)
+		}
+	}
+	for _, flags := range [][]string{{"--limit", "0"}, {"--limit", "201"}, {"--offset", "-1"}, {"--file", "-", "--limit", "2"}} {
+		before := requests
+		code, output := operationCLITransport(t, server, "limit: 2", transport, append(args, flags...)...)
+		if code != 2 || requests != before {
+			t.Fatalf("%v: exit %d, requests %d: %s", flags, code, requests-before, output)
+		}
+	}
+	missing = true
+	before := reads
+	code, output := operationCLITransport(t, server, "", transport, args...)
+	if code == 0 || reads != before+1 || !strings.Contains(output, "unknown_operation") {
+		t.Fatalf("older Core: exit %d, read delta %d: %s", code, reads-before, output)
+	}
+}
+
 func TestAgentDebugAttachmentsRequirePermissionsAndConfirmationBeforeUpload(t *testing.T) {
 	file := agentDebugAttachmentFiles(t)[0]
 	for _, permission := range []string{"resource.view", "resource.manage", "runtime.operate", "confirmation"} {
@@ -1813,6 +1874,317 @@ func TestAgentDebugCancellationAndTimeoutDoNotRetry(t *testing.T) {
 	}
 }
 
+func TestSkillRestoreRetainedAtomic(t *testing.T) {
+	head, retained := "sha256:"+strings.Repeat("e", 64), "sha256:"+strings.Repeat("1", 64)
+	for _, tc := range []struct {
+		mode, flag, calls, evidence string
+		code                        int
+	}{
+		{"preview", "--dry-run", "preview", "added.txt", 0},
+		{"member", "--yes", "restore get", "verified", 0},
+		{"already", "--yes", "preview", "already_current", 0},
+		{"already-stale", "--yes", "preview", "skill_revision_conflict", 6},
+		{"apply", "--yes", "restore get", "verified", 0},
+		{"stale", "--yes", "restore", "skill_revision_conflict", 6},
+		{"disconnect", "--yes", "restore", "result_unknown", 7},
+		{"wrong-receipt", "--yes", "restore", "result_unknown", 7},
+		{"readback", "--yes", "restore get", "verification_failed", 10},
+		{"bad-plan", "--dry-run", "preview", "incompatible", 8},
+		{"missing", "--yes", "restore", "resource_not_found", 5},
+		{"read-only", "--yes", "", "permission", 4},
+		{"malformed", "--yes", "", "input", 2},
+		{"unconfirmed", "", "", "--yes", 2},
+		{"legacy-mismatch", "--yes", "download zip-preview", "Nothing was published", 10},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			base := head
+			target := retained
+			if strings.HasPrefix(tc.mode, "already") {
+				base = retained
+			}
+			if tc.mode == "malformed" {
+				target = "sha256:123"
+			}
+			var calls []string
+			catalogReads := 0
+			viewOnly := tc.mode == "preview" || tc.mode == "read-only"
+			permissions := []string{"resource.view"}
+			if !viewOnly {
+				permissions = append(permissions, "resource.manage")
+			}
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				var data any
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/system/context":
+					data = map[string]any{"instance_uuid": "instance", "workspace_uuid": "workspace", "api_key_id": "key", "permissions": permissions}
+				case "GET /api/v1/system/capabilities", "GET /api/v1/operations":
+					catalogReads++
+					ids := []string{"skill.get", "skill.revision.preview"}
+					if !viewOnly {
+						ids = append(ids, "skill.revision.restore")
+					}
+					if tc.mode == "legacy-mismatch" {
+						ids = []string{"skill.get", "skill.package.preview", "skill.package.publish"}
+					}
+					operations := map[string]any{}
+					var catalog []any
+					for _, id := range ids {
+						operations[id] = map[string]any{"supported": true}
+						catalog = append(catalog, map[string]any{"id": id})
+					}
+					if r.URL.Path == "/api/v1/operations" {
+						json.NewEncoder(w).Encode(map[string]any{"operations": catalog})
+						return w.Result(), nil
+					}
+					data = map[string]any{"schema_version": 1, "operations": operations}
+				case "GET /api/v1/skills/demo/package":
+					calls = append(calls, "download")
+					archive := "retained package bytes"
+					w.Header().Set("X-LangBot-Skill-Revision", target)
+					w.Header().Set("Content-Type", "application/zip")
+					w.Header().Set("ETag", fmt.Sprintf("\"%x\"", sha256.Sum256([]byte(archive))))
+					io.WriteString(w, archive)
+					return w.Result(), nil
+				case "POST /api/v1/skills/demo/package/preview":
+					calls = append(calls, "zip-preview")
+					data = map[string]any{"skill_name": "demo", "base_revision": base, "proposed_revision": head, "dry_run": true, "changes": map[string]any{}}
+				case "POST /api/v1/operations/skill.revision.preview", "POST /api/v1/operations/skill.revision.restore":
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, map[string]any{"skill_name": "demo", "base_revision": base, "revision": target}) {
+						t.Fatalf("invalid retained-revision request %v: %v", body, err)
+					}
+					op := strings.TrimPrefix(r.URL.Path, "/api/v1/operations/skill.revision.")
+					calls = append(calls, op)
+					if tc.mode == "disconnect" {
+						return nil, io.ErrUnexpectedEOF
+					}
+					if tc.mode == "stale" || tc.mode == "already-stale" || tc.mode == "missing" {
+						status, code := http.StatusConflict, "skill_revision_conflict"
+						if tc.mode == "missing" {
+							status, code = http.StatusNotFound, "resource_not_found"
+						}
+						w.WriteHeader(status)
+						json.NewEncoder(w).Encode(map[string]any{"code": code})
+						return w.Result(), nil
+					}
+					revision := target
+					if tc.mode == "wrong-receipt" || tc.mode == "bad-plan" {
+						revision = head
+					}
+					data = map[string]any{"skill_name": "demo", "base_revision": base, "proposed_revision": revision, "dry_run": op == "preview", "can_publish": !viewOnly, "changes": map[string]any{"added": []string{"added.txt"}, "modified": []string{}, "deleted": []string{}}, "skill": map[string]any{"name": "demo", "revision": revision}}
+				case "GET /api/v1/skills/demo":
+					calls = append(calls, "get")
+					revision := target
+					if tc.mode == "readback" {
+						revision = head
+					}
+					data = map[string]any{"skill": map[string]any{"name": "demo", "revision": revision}}
+				default:
+					if !operationPreflight(w, r, true) {
+						t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+					}
+					return w.Result(), nil
+				}
+				json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+				return w.Result(), nil
+			})
+			args := []string{"skill", "restore", "demo", "--revision", target, "--base-revision", base}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			if tc.mode == "member" {
+				args = append(args, "--as-member")
+			}
+			code, output := operationCLIFormatContext(t, t.Context(), &httptest.Server{URL: "https://test.invalid"}, "", "json", transport, args...)
+			if strings.Join(calls, " ") != tc.calls || catalogReads > 1 || code != tc.code || !strings.Contains(output, tc.evidence) {
+				t.Fatalf("exit %d calls %v catalog reads %d: %s", code, calls, catalogReads, output)
+			}
+		})
+	}
+}
+
+func TestSkillRevisionsOnePage(t *testing.T) {
+	first, head := "sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("e", 64)
+	const recorded = "2026-01-05T10:04:30Z"
+	for _, tc := range []struct {
+		format, lang, after string
+		limit               int
+	}{{"json", "en", "", 25}, {"yaml", "zh-Hans", first, 1}, {"", "en", "", 25}, {"", "zh-Hans", first, 1}, {"", "zh-Hans", head, 1}} {
+		t.Run(tc.format+"/"+tc.lang+"/"+tc.after, func(t *testing.T) {
+			calls := 0
+			revision := first
+			var next any = first
+			if tc.after != "" {
+				revision, next = head, nil
+			}
+			rows := []any{map[string]any{"revision": revision, "first_recorded_at": recorded}}
+			if tc.after == head {
+				rows = []any{}
+			}
+			page := map[string]any{"skill_name": "demo", "current_revision": head, "revisions": rows, "next_after_revision": next}
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if !operationPreflight(w, r, true) {
+					if r.Method != "POST" || r.URL.Path != "/api/v1/operations/skill.revision.list" {
+						t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+					}
+					calls++
+					want := map[string]any{"skill_name": "demo", "limit": float64(tc.limit)}
+					if tc.after != "" {
+						want["after_revision"] = tc.after
+					}
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, want) {
+						t.Fatalf("request = %v, want %v", body, want)
+					}
+					json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": page})
+				}
+				return w.Result(), nil
+			})
+			args := []string{"--lang", tc.lang, "skill", "revisions", "demo"}
+			if tc.after != "" {
+				args = append(args, "--after-revision", tc.after, "--limit", strconv.Itoa(tc.limit))
+			}
+			code, output := operationCLIFormatContext(t, t.Context(), &httptest.Server{URL: "https://test.invalid"}, "", tc.format, transport, args...)
+			if code != 0 || calls != 1 {
+				t.Fatalf("exit %d, %d calls: %s", code, calls, output)
+			}
+			if tc.format != "" {
+				if !reflect.DeepEqual(decodeOperationStream(t, output, tc.format)[0]["data"], page) {
+					t.Fatalf("changed page in %s output: %s", tc.format, output)
+				}
+				return
+			}
+			if !strings.Contains(output, "demo") || !strings.Contains(output, head) || (len(rows) > 0 && !strings.Contains(output, revision)) || (next != nil) != strings.Contains(output, "--after-revision") {
+				t.Fatalf("missing or misleading revision information: %s", output)
+			}
+			if tc.after == head && !strings.Contains(output, "无记录") || tc.after == first && !strings.Contains(output, "*") || tc.lang == "en" && !strings.Contains(output, "First recorded (UTC)") {
+				t.Fatalf("missing current marker, empty state or localized label: %s", output)
+			}
+		})
+	}
+}
+
+func TestSkillRevisionsInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{{}, {"demo", "other"}, {"demo", "--limit", "0"}, {"demo", "--limit", "101"}, {"demo", "--after-revision="}, {"demo", "--after-revision", "sha256:abc"}, {"demo", "--after-revision", "sha256:" + strings.Repeat("F", 64)}} {
+		code, output := operationCLIFormatContext(t, t.Context(), &httptest.Server{URL: "https://test.invalid"}, "", "json", panicRoundTripper{}, append([]string{"skill", "revisions"}, args...)...)
+		if code != 2 {
+			t.Errorf("%v exit %d: %s", args, code, output)
+		}
+	}
+}
+
+func TestSkillRevisionsDistinguishesErrors(t *testing.T) {
+	for _, tc := range []struct {
+		serverCode   string
+		status, exit int
+		message      string
+	}{{"unknown_operation", 404, 8, "This Core version"}, {"skill_revision_listing_unavailable", 501, 8, "storage backend"}, {"resource_not_found", 404, 5, "not_found"}} {
+		transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			if !operationPreflight(w, r, true) {
+				w.Header().Set("X-Request-ID", "revision-request")
+				w.WriteHeader(tc.status)
+				json.NewEncoder(w).Encode(map[string]any{"code": tc.serverCode})
+			}
+			return w.Result(), nil
+		})
+		code, output := operationCLIFormatContext(t, t.Context(), &httptest.Server{URL: "https://test.invalid"}, "", "json", transport, "skill", "revisions", "demo")
+		if code != tc.exit || !strings.Contains(output, tc.message) || !strings.Contains(output, tc.serverCode) || !strings.Contains(output, "revision-request") {
+			t.Errorf("%s exit %d: %s", tc.serverCode, code, output)
+		}
+	}
+}
+
+func TestSkillRevisionsRejectsInconsistentPages(t *testing.T) {
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	row := func(id string) any {
+		return map[string]any{"revision": id, "first_recorded_at": "2026-01-01T00:00:00Z"}
+	}
+	for _, tc := range []struct {
+		name, after string
+		rows        []any
+		next        any
+	}{{"other", "", []any{row(a)}, nil}, {"demo", "", []any{row("truncated")}, nil},
+		{"demo", "", []any{row(b), row(a)}, nil}, {"demo", a, []any{row(a)}, a},
+		{"demo", "", []any{row(a)}, b}, {"demo", "", []any{}, a},
+	} {
+		page := map[string]any{"skill_name": tc.name, "current_revision": b, "revisions": tc.rows, "next_after_revision": tc.next}
+		if validSkillRevisionPage(page, "demo", tc.after, 25) {
+			t.Errorf("accepted invalid page after %q: %v", tc.after, page)
+		}
+	}
+}
+
+func TestSkillFileWritePreservesUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		name, content      string
+		file, dry, invalid bool
+	}{
+		{name: "GBK file", content: "\xd6\xd0", file: true, invalid: true},
+		{name: "PNG stdin", content: "\x89PNG", invalid: true},
+		{name: "invalid preview", content: "\xff", dry: true, invalid: true},
+		{name: "valid unicode with literal replacement character", content: "中文🙂\uFFFD\r\n", file: true},
+		{name: "empty stdin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := memberConfig(t, "https://core.example", "")
+			source := "-"
+			if tc.file {
+				source = filepath.Join(t.TempDir(), "content")
+				if err := os.WriteFile(source, []byte(tc.content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			requests, writes := 0, 0
+			published := "previous revision"
+			deps := Dependencies{In: strings.NewReader(tc.content), Out: &out, Err: &out, Version: "test",
+				LookupEnv: func(name string) (string, bool) { return "fixture-key", name == "TEST_KEY" },
+				Transport: operationTransport(func(r *http.Request) (*http.Response, error) {
+					requests++
+					body := ""
+					switch r.URL.Path {
+					case "/api/v1/system/context":
+						body = `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"fixture","permissions":["resource.manage","resource.view"]}}`
+					case "/api/v1/system/capabilities":
+						body = `{"code":0,"data":{"schema_version":1,"operations":{"skill.files.write":{"supported":true},"skill.files.read":{"supported":true},"skill.get":{"supported":true}}}}`
+					case "/api/v1/skills/demo":
+						body = `{"code":0,"data":{"skill":{"name":"demo","revision":"r1"}}}`
+					case "/api/v1/skills/demo/files/notes.md":
+						if r.Method == http.MethodPut {
+							var change struct{ Content string }
+							if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
+								t.Fatal(err)
+							}
+							writes++
+							published = change.Content
+						}
+						encoded, _ := json.Marshal(published)
+						body = fmt.Sprintf(`{"code":0,"data":{"content":%s}}`, encoded)
+					default:
+						t.Fatalf("unexpected request: %s", r.URL.Path)
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				}),
+			}
+			args := []string{"--config", path, "--context", "test", "-o", "json", "skill", "file", "write", "demo", "notes.md", "--file", source}
+			if tc.dry {
+				args = append(args, "--dry-run")
+			}
+			code := executeChinese(t.Context(), args, deps)
+			if tc.invalid {
+				if code != 2 || requests != 0 || published != "previous revision" || !strings.Contains(out.String(), "UTF-8") {
+					t.Fatalf("invalid input: code=%d requests=%d writes=%d stored=%q output=%s", code, requests, writes, published, out.String())
+				}
+			} else if code != 0 || writes != 1 || published != tc.content {
+				t.Fatalf("valid input: code=%d writes=%d stored=%q output=%s", code, writes, published, out.String())
+			}
+		})
+	}
+}
+
 func TestSkillPackageDownloadWritesArchiveAndRetainsPublicationMetadata(t *testing.T) {
 	var archive bytes.Buffer
 	zipWriter := zip.NewWriter(&archive)
@@ -1974,23 +2346,33 @@ func (body cancelOnResponseClose) Close() error {
 }
 
 func TestSkillPackageDownloadCancellationPreservesDestination(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if operationPreflight(writer, request, true) {
-			return
-		}
-		fmt.Fprint(writer, `{"code":0,"data":{"content":"YWJj","revision":"sha256:r1"}}`)
-	}))
-	defer server.Close()
+	server := &httptest.Server{URL: "https://skill.invalid"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	transport := operationTransport(func(request *http.Request) (*http.Response, error) {
-		response, err := http.DefaultTransport.RoundTrip(request)
-		if err == nil && request.URL.Path == "/api/v1/operations/skill.package.get" {
-			response.Body = cancelOnResponseClose{ReadCloser: response.Body, cancel: cancel}
-		}
-		return response, err
-	})
 	directory := t.TempDir()
+	encoded := strings.Repeat("YWJj", (1<<20)/4+1)
+	transport := operationTransport(func(request *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if operationPreflight(w, request, true) {
+			return w.Result(), nil
+		}
+		if request.URL.Path != "/api/v1/operations/skill.package.get" || request.Method != http.MethodPost {
+			t.Fatalf("unexpected request %s %s", request.Method, request.URL.Path)
+		}
+		fmt.Fprintf(w, `{"code":0,"data":{"content":%q,"revision":"sha256:r1"}}`, encoded)
+		response := w.Result()
+		response.Body = cancelOnResponseClose{ReadCloser: response.Body, cancel: func() {
+			matches, err := filepath.Glob(filepath.Join(directory, ".lbctl-output-*"))
+			if err != nil || len(matches) != 1 {
+				t.Fatalf("expected one staged output before cancellation: %v %v", matches, err)
+			}
+			if stat, err := os.Stat(matches[0]); err != nil || stat.Size() != int64(len(encoded)) {
+				t.Fatalf("encoded archive was not staged: %v %v", stat, err)
+			}
+			cancel()
+		}}
+		return response, nil
+	})
 	destination := filepath.Join(directory, "demo.zip")
 	if err := os.WriteFile(destination, []byte("previous package"), 0o600); err != nil {
 		t.Fatal(err)
@@ -2304,6 +2686,51 @@ func TestBotBindPreviewsOneRouteAndVerifiesTheWrite(t *testing.T) {
 	}
 }
 
+func TestMemberKnowledgeFileDeleteRequiresPermissionAndCatalogEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name, permission, operation string
+		wantCode, deletes           int
+	}{
+		{"owner", "resource.manage", "knowledge.file.delete", 0, 1},
+		{"read only", "resource.view", "knowledge.file.delete", 4, 0},
+		{"not advertised", "resource.manage", "knowledge.file.store", 6, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deletes := 0
+			transport := operationTransport(func(req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if req.Header.Get("Authorization") != "Bearer test-secret" || req.Header.Get("X-API-Key") != "" {
+					t.Fatal("expected member authentication")
+				}
+				switch req.URL.Path {
+				case "/api/v1/workspaces/current":
+					fmt.Fprintf(w, `{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":["resource.view","%s"]}}`, tc.permission)
+				case "/api/v1/operations":
+					fmt.Fprintf(w, `{"operations":[{"id":"knowledge.file.list"},{"id":"%s"}]}`, tc.operation)
+				case "/api/v1/knowledge/bases/kb/files/doc":
+					if req.Method != http.MethodDelete {
+						t.Fatal(req.Method)
+					}
+					deletes++
+					fmt.Fprint(w, `{"code":0,"data":null}`)
+				case "/api/v1/knowledge/bases/kb/files":
+					if req.Method != http.MethodGet || req.URL.RawQuery != "document_uuid=doc" {
+						t.Fatal(req.URL.RequestURI())
+					}
+					fmt.Fprint(w, `{"code":0,"data":{"files":[]}}`)
+				default:
+					t.Fatal(req.URL.Path)
+				}
+				return w.Result(), nil
+			})
+			code, out := operationCLITransport(t, &httptest.Server{URL: "https://core.invalid"}, "", transport, "--as-member", "knowledge-base", "file", "delete", "kb", "doc", "--yes")
+			if code != tc.wantCode || deletes != tc.deletes {
+				t.Fatalf("exit=%d deletes=%d: %s", code, deletes, out)
+			}
+		})
+	}
+}
+
 func TestGenericStreamUsesKnownContractWhenCatalogHidesIt(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -2387,6 +2814,89 @@ func TestGenericOperationsModesAndConfirmation(t *testing.T) {
 			code, output := operationCLI(t, server, test.input, test.args...)
 			if code != test.code || calls != test.calls {
 				t.Fatalf("code=%d calls=%d output=%s", code, calls, output)
+			}
+		})
+	}
+}
+
+func TestPluginRestore(t *testing.T) {
+	const plugin = "/api/v1/plugins/author/demo"
+	for _, tc := range []struct {
+		name               string
+		flags              string
+		exit, gets, writes int
+	}{
+		{"confirmation", "", 2, 0, 0},
+		{"preview", "--dry-run", 0, 1, 0},
+		{"unlisted", "--yes", 6, 0, 0},
+		{"member without post", "--as-member --yes", 6, 0, 0},
+		{"active", "--yes", 6, 1, 0},
+		{"wrong manifest", "--yes", 8, 1, 0},
+		{"submitted", "--yes", 0, 1, 1},
+		{"enabled", "--yes --wait", 0, 2, 1},
+		{"disabled", "--as-member --yes --wait", 0, 2, 1},
+		{"pending", "--yes --wait", 0, 2, 1},
+		{"still unloaded", "--yes --wait", 10, 2, 1},
+		{"unknown", "--yes", 7, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gets, writes := 0, 0
+			transport := operationTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/system/context":
+					fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"a","workspace_uuid":"workspace","api_key_id":"key","permissions":["resource.view","resource.manage"]}}`)
+				case "GET /api/v1/system/capabilities":
+					ops := `"plugin.get":{"supported":true},"task.get":{"supported":true}`
+					if tc.name != "unlisted" {
+						ops += `,"plugin.restore":{"supported":true}`
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"schema_version":1,"operations":{%s}}}`, ops)
+				case "GET /api/v1/workspaces/current":
+					fmt.Fprint(w, `{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":["resource.manage","resource.view"]}}`)
+				case "GET /api/v1/operations":
+					fmt.Fprint(w, `{"operations":[{"id":"plugin.get"},{"id":"task.get"}]}`)
+				case "OPTIONS " + plugin + "/restore":
+					w.Header().Set("Allow", "GET, HEAD, OPTIONS")
+					if tc.name != "member without post" {
+						w.Header().Add("Allow", "POST")
+					}
+				case "GET " + plugin:
+					gets++
+					name, status := "demo", "tombstoned"
+					enabled := tc.name != "disabled" && tc.name != "pending"
+					if tc.name == "wrong manifest" {
+						name = "other"
+					}
+					if tc.name == "active" || writes > 0 && tc.name != "still unloaded" {
+						status = "initialized"
+						if !enabled {
+							status = "pending_confirmation"
+						}
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"plugin":{"manifest":{"manifest":{"metadata":{"author":"author","name":%q}}},"status":%q,"enabled":%t,"permission_status":{"pending_confirmation":%t}}}}`, name, status, enabled, tc.name == "pending")
+				case "POST " + plugin + "/restore":
+					writes++
+					if tc.name == "unknown" {
+						return nil, io.ErrUnexpectedEOF
+					}
+					fmt.Fprint(w, `{"code":0,"data":{"task_id":17}}`)
+				case "GET /api/v1/system/tasks/17":
+					fmt.Fprint(w, `{"code":0,"data":{"id":17,"task_type":"user","kind":"plugin-operation","status":"succeeded","created_at":1.0}}`)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(404)
+				}
+				return w.Result(), nil
+			})
+			args := append([]string{"plugin", "restore", "author", "demo"}, strings.Fields(tc.flags)...)
+			code, out := operationCLITransport(t, &httptest.Server{URL: "https://core.invalid"}, "", transport, args...)
+			if code != tc.exit || gets != tc.gets || writes != tc.writes || (tc.exit == 0 && gets == 2 && !strings.Contains(out, `"verified": true`)) {
+				t.Fatalf("exit=%d gets=%d writes=%d: %s", code, gets, writes, out)
+			}
+			if strings.Contains(out, `"permissions"`) != (tc.name == "pending") {
+				t.Fatalf("wrong approval hint: %s", out)
 			}
 		})
 	}
@@ -2593,7 +3103,7 @@ func TestUploadOperations(t *testing.T) {
 				if operationPreflight(writer, request, true) {
 					return
 				}
-				want := map[string]string{"plugin.config_file.upload": "/api/v1/plugins/config-files", "file.image.upload": "/api/v1/files/images", "skill.zip.preview": "/api/v1/skills/install/upload/preview"}[identifier]
+				want := map[string]string{"artifact.create": "/api/v1/artifacts", "plugin.config_file.upload": "/api/v1/plugins/config-files", "file.image.upload": "/api/v1/files/images", "skill.zip.preview": "/api/v1/skills/install/upload/preview"}[identifier]
 				if request.URL.Path != want || request.Method != "POST" {
 					t.Errorf("unexpected %s %s", request.Method, request.URL.Path)
 					writer.WriteHeader(404)
@@ -2610,11 +3120,15 @@ func TestUploadOperations(t *testing.T) {
 					}
 				}
 				calls++
-				fmt.Fprint(writer, `{"code":0,"data":{}}`)
+				if identifier == "artifact.create" {
+					fmt.Fprint(writer, `{"code":0,"data":{"id":"art_example","expires_at":"2026-12-03T00:00:00Z"}}`)
+				} else {
+					fmt.Fprint(writer, `{"code":0,"data":{}}`)
+				}
 			}))
 			defer server.Close()
 			code, output := operationCLI(t, server, "", append(strings.Fields(path), "--file", filename, "--yes")...)
-			if code != 0 || calls != 1 {
+			if code != 0 || calls != 1 || identifier == "artifact.create" && !strings.Contains(output, "art_example") {
 				t.Fatalf("code=%d calls=%d %s", code, calls, output)
 			}
 		})
@@ -2768,6 +3282,33 @@ func TestAudioModelRoutesAreProbed(t *testing.T) {
 	}
 }
 
+func TestArtifactUploadRequiresConfirmationAndReportsUnknownWrite(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "guide.md")
+	if err := os.WriteFile(filename, []byte("guide"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if operationPreflight(w, r, true) {
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/artifacts" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		calls.Add(1)
+		fmt.Fprint(w, `{"code":0,"data":{}}`)
+	}))
+	defer server.Close()
+	args := []string{"artifact", "upload", "--file", filename}
+	if code, output := operationCLI(t, server, "", args...); code == 0 || calls.Load() != 0 {
+		t.Fatalf("uploaded without confirmation: %d %s", code, output)
+	}
+	code, output := operationCLI(t, server, "", append(args, "--yes")...)
+	if code == 0 || calls.Load() != 1 || !strings.Contains(output, "result_unknown") {
+		t.Fatalf("unconfirmed upload response: calls=%d code=%d %s", calls.Load(), code, output)
+	}
+}
+
 func TestMarketplacePositionalInstall(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -2879,6 +3420,146 @@ func TestRemoteInstallConfirmationAndFailure(t *testing.T) {
 					t.Fatal("archive identity not inspected")
 				}
 			})
+		}
+	}
+}
+
+func TestKnowledgeBaseFileGetCLIUsesExistingReadCapabilityAndKeepsFailures(t *testing.T) {
+	for _, member := range []bool{false, true} {
+		for _, mode := range []string{"success", "permission", "capability", "forbidden", "missing", "network", "server", "bad format"} {
+			t.Run(fmt.Sprintf("member=%t/%s", member, mode), func(t *testing.T) {
+				reads := 0
+				transport := operationTransport(func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodGet {
+						t.Fatalf("unexpected write %s %s", req.Method, req.URL)
+					}
+					w := httptest.NewRecorder()
+					permissions := `["resource.view"]`
+					if mode == "permission" {
+						permissions = `[]`
+					}
+					switch req.URL.Path {
+					case "/api/v1/system/context":
+						fmt.Fprintf(w, `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"key","permissions":%s}}`, permissions)
+					case "/api/v1/system/capabilities":
+						operations := `{"knowledge_base.file.list":{"supported":true}}`
+						if mode == "capability" {
+							operations = `{}`
+						}
+						fmt.Fprintf(w, `{"code":0,"data":{"schema_version":1,"operations":%s}}`, operations)
+					case "/api/v1/workspaces/current":
+						fmt.Fprintf(w, `{"code":0,"data":{"workspace":{"uuid":"workspace"},"permissions":%s}}`, permissions)
+					case "/api/v1/operations":
+						operations := `[{"id":"knowledge.file.list"}]`
+						if mode == "capability" {
+							operations = `[]`
+						}
+						fmt.Fprintf(w, `{"operations":%s}`, operations)
+					case "/api/v1/knowledge/bases/kb/files":
+						reads++
+						if req.URL.RawQuery != "document_uuid=doc" {
+							t.Fatalf("unscoped request: %s", req.URL)
+						}
+						if member && (req.Header.Get("Authorization") != "Bearer test-secret" || req.Header.Get("X-API-Key") != "") || !member && (req.Header.Get("X-API-Key") != "test-secret" || req.Header.Get("Authorization") != "") {
+							t.Fatal("caller changed")
+						}
+						w.Header().Set("X-Request-ID", "document-request")
+						switch mode {
+						case "forbidden":
+							w.WriteHeader(403)
+							fmt.Fprint(w, `{"code":"permission_denied","data":null}`)
+						case "missing":
+							w.WriteHeader(404)
+							fmt.Fprint(w, `{"code":"not_found","data":null}`)
+						case "network":
+							return nil, fmt.Errorf("connection closed")
+						case "server":
+							w.WriteHeader(503)
+							fmt.Fprint(w, `{"code":"unavailable","data":null}`)
+						case "bad format":
+							fmt.Fprint(w, `{"code":0,"data":{"files":{}}}`)
+						default:
+							fmt.Fprint(w, `{"code":0,"data":{"files":[{"uuid":"doc","kb_id":"kb","workspace_uuid":"workspace","file_name":"visible.md","status":"failed","api_key":"unrelated-private-key","value":"test-secret","extra":{"preserved":true}}]}}`)
+						}
+					default:
+						t.Fatalf("unexpected route %s", req.URL)
+					}
+					return w.Result(), nil
+				})
+				args := []string{"knowledge-base", "file", "get", "kb", "doc"}
+				if member {
+					args = append([]string{"--as-member"}, args...)
+				}
+				code, out := operationCLITransport(t, &httptest.Server{URL: "https://core.invalid"}, "", transport, args...)
+				var envelope map[string]any
+				if json.Unmarshal([]byte(out), &envelope) != nil {
+					t.Fatal(out)
+				}
+				wantReads := 1
+				if mode == "permission" || mode == "capability" {
+					wantReads = 0
+				}
+				if reads != wantReads || strings.Contains(out, "unrelated-private-key") || strings.Contains(out, "test-secret") {
+					t.Fatalf("reads=%d exit=%d %s", reads, code, out)
+				}
+				if mode == "success" {
+					row := envelope["data"].(map[string]any)["file"].(map[string]any)
+					if code != 0 || row["uuid"] != "doc" || row["status"] != "failed" || row["api_key"] != "[REDACTED]" || row["extra"].(map[string]any)["preserved"] != true {
+						t.Fatal(out)
+					}
+				} else {
+					if code == 0 {
+						t.Fatal("failed query reported success: " + out)
+					}
+					failure := envelope["error"].(map[string]any)
+					if mode == "forbidden" && (failure["http_status"] != float64(403) || failure["request_id"] != "document-request") {
+						t.Fatal(out)
+					}
+					if mode == "missing" && code != 5 || mode == "network" && code != 7 || mode == "bad format" && code != 8 {
+						t.Fatalf("failure changed: exit=%d %s", code, out)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestKnowledgeBaseFileGetHumanAndStructuredOutput(t *testing.T) {
+	for _, lang := range []string{"en", "zh-Hans"} {
+		for _, format := range []string{"", "json", "yaml"} {
+			calls := 0
+			transport := operationTransport(func(req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				switch req.URL.Path {
+				case "/api/v1/system/context":
+					fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"instance","workspace_uuid":"workspace","api_key_id":"key","permissions":["resource.view"]}}`)
+					return w.Result(), nil
+				case "/api/v1/system/capabilities":
+					fmt.Fprint(w, `{"code":0,"data":{"schema_version":1,"operations":{"knowledge_base.file.list":{"supported":true}}}}`)
+					return w.Result(), nil
+				}
+				calls++
+				if req.Method != "GET" || req.URL.Path != "/api/v1/knowledge/bases/kb/files" || req.URL.RawQuery != "document_uuid=doc" {
+					t.Fatal(req.URL)
+				}
+				fmt.Fprint(w, `{"code":0,"data":{"files":[{"uuid":"neighbor","name":"private-neighbor","status":"completed"},{"uuid":"doc","file_name":"visible.md","extra":"structured-only"}]}}`)
+				return w.Result(), nil
+			})
+			code, out := operationCLIFormatContext(t, context.Background(), &httptest.Server{URL: "https://core.invalid"}, "", format, transport, "--lang", lang, "knowledge-base", "file", "get", "kb", "doc")
+			if code != 0 || calls != 1 || !strings.Contains(out, "visible.md") || !strings.Contains(out, "doc") || strings.Contains(out, "private-neighbor") {
+				t.Fatalf("exit=%d calls=%d %s", code, calls, out)
+			}
+			if format == "" {
+				label := "Unknown"
+				if lang == "zh-Hans" {
+					label = "未知"
+				}
+				if !strings.Contains(out, label) || strings.Contains(out, "structured-only") {
+					t.Fatal(out)
+				}
+			} else if !strings.Contains(out, "structured-only") {
+				t.Fatal("structured fields were projected away: " + out)
+			}
 		}
 	}
 }

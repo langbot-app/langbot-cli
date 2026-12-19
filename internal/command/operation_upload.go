@@ -11,7 +11,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var uploadOperations = map[string]string{"plugin config-file upload": "plugin.config_file.upload", "file image upload": "file.image.upload", "skill zip preview": "skill.zip.preview"}
+var uploadOperations = map[string]string{
+	"artifact upload":           "artifact.create",
+	"plugin config-file upload": "plugin.config_file.upload",
+	"file image upload":         "file.image.upload",
+	"skill zip preview":         "skill.zip.preview",
+}
 
 func addOperationUploads(root *cobra.Command, service *app.Service, deps Dependencies, flags *globalFlags) {
 	for path, identifier := range uploadOperations {

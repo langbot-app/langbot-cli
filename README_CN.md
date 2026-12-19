@@ -295,16 +295,22 @@ lbctl pipeline delete <uuid> --yes
 
 ### Knowledge Base
 
+可用 `knowledge-base file get <kb-id> <document-id>` 查看单个文档；这里的 ID 是文档 `uuid`（或进度记录中的 `document_uuid`），与上传 `file_id`、`artifact_id` 不同。JSON/YAML 在 `data.file` 保留文档字段，人工输出显示可见名称、UUID 和状态。失败、中断、缺失或未来新增的状态仍是文档数据，不会将读取成功改判为失败。命令只发一次带 UUID 过滤的文档查询，拒绝重复身份及响应中明确矛盾的归属。旧 Core 若忽略过滤，仅接受现有限长响应中的唯一匹配行；响应超限或无法确认时返回错误，不再请求全量列表。命令不读取本地进度文件，也不改变入库状态；成员可用 `--as-member`，沿用现有读取权限。
+
 ```sh
 lbctl knowledge-base list
 lbctl knowledge-base get <uuid>
+lbctl knowledge-base references <uuid> --limit 25 -o json
 lbctl knowledge-base create --file knowledge-base.yaml
 lbctl knowledge-base update <uuid> --file knowledge-base.yaml
 lbctl knowledge-base retrieve <uuid> --file query.yaml
 lbctl knowledge-base file list <uuid>
+lbctl knowledge-base file get <kb-id> <document-id>
 lbctl knowledge-base file delete <uuid> <file-id> --yes
 lbctl knowledge-base delete <uuid> --yes
 ```
+
+`knowledge-base references` 列出已保存的 Chat 和 Agent 配置、工作流的知识库节点和 Agent 节点，以及指向这些资源的 Bot 事件路由。无法判断的目标会单独标明。把返回的 `next_offset` 传入 `--offset` 即可读取下一页。实际运行可能选择其他资源。
 
 对支持版本管理的 LangRAG 知识库，先从 `kb file list` 获取文件 ID，再读取当前版本。小范围修改优先使用 `edit`，原文必须恰好匹配一处，其他内容会保留。
 
@@ -327,6 +333,14 @@ lbctl kb document restore <kb-id> <file-id> 1 --expected-version 2 --yes
 lbctl knowledge-base ingest <uuid> --file ./document.pdf --wait
 ```
 
+如果上传文档时 Core 已返回 `artifact_id`，可以用它将已有内容入库并获取任务 ID。Core 接受同一 Workspace 中由当前账户或 API Key 持有的普通上传文档。ZIP 请先解压，再用 `--dir` 导入。
+
+普通文件入库会保留 Core 确认上传回执中可选的原件 `artifact_id`，它与上传 `file_id`、文档 UUID 和入库 `task_id` 不同。人工输出及 JSON/YAML 均会显示（单文件为 `data.artifact_id`，批量和进度记录为 `data.files[].artifact_id`），后续入库失败时也会保留。旧版 Core 或非持久化上传可能不返回此 ID。保留回执不增加请求，也不会自动将 Artifact 再次入库；需要时显式使用 `--artifact`。
+
+```sh
+lbctl knowledge-base ingest <uuid> --artifact <artifact-id> --wait
+```
+
 可重复指定 `--file`，或用 `--dir` 递归导入整个目录；二者也可合用，重复路径只提交一次：
 
 ```sh
@@ -337,7 +351,7 @@ lbctl knowledge-base ingest <uuid> --dir ./documents --wait
 
 目录扫描跳过点开头的文件、目录和符号链接；每个文件受现有 10 MiB 上传限制约束（含请求元数据）。CLI 先检查全部本地路径，再按顺序上传和提交；`--wait` 逐个等待任务，`--wait-timeout` 对每个文件分别计时。JSON/YAML 的批量结果在 `files` 保留各文件的状态、文件 ID、任务 ID 和错误，并在 `summary` 汇总；人工输出显示同样的逐文件结论。不加 `--wait` 只表示任务已提交。
 
-已确认的单文件失败会继续处理其他文件。提交结果未知、等待未完成、鉴权或权限等目标级错误会停止后续提交，保留已完成和未开始项，并返回非零退出码。默认调用重复执行会重新上传。ZIP 仍可按单文件方式提交，但 Core 只返回其中一个子任务 ID。批量 `--wait` 遇到 ZIP 会在上传前拒绝，请先解压后使用 `--dir`。
+已确认的单文件失败会继续处理其他文件。提交结果未知、等待未完成、鉴权或权限等目标级错误会停止后续提交，保留已完成和未开始项，并返回非零退出码。默认调用重复执行会重新上传。可以用 `--file archive.zip` 提交压缩包，Core 会返回其中一个文档的任务 ID。要确认所有文档都已完成入库，请先解压，再执行 `lbctl knowledge-base ingest <uuid> --dir ./documents --wait`。
 
 通过持久化进度记录，可在 CLI 重启后继续同一组入库文件。
 
@@ -348,7 +362,9 @@ lbctl knowledge-base ingest <uuid> --dir ./documents --journal ./ingest.json --r
 
 记录包含实例、Workspace、知识库、解析器、相对文件路径、大小、SHA-256、上传文件 ID、稳定文档 UUID、任务 ID 和确认阶段，仅保存进度。每次上传和提交均先持久化意图，成功后保存证据，通过原子替换和跨进程锁保护。已有记录需使用 `--resume`，恢复时要求完整文件组、内容、解析器和目标一致。
 
-恢复时保留已完成文档，复用已确认上传。已提交和结果未知的提交通过知识库文档的 `file_name` 核对原上传 ID，绑定稳定文档 UUID 后优先核对该 UUID。记录模式下的等待轮询真实文档记录，Core 重启后任务 ID 可能复用。缺少确认上传 ID、对应文档缺失或提交存在歧义时，会保留记录并以未确定结果退出。此模式需要 `knowledge_base.file.list`，输入采用独立文档，ZIP 请先解压。进度文件与锁文件放在 `--dir` 内时会自动排除。`--dry-run` 校验计划，不创建进度记录。
+新版 CLI 可恢复 v1 和 v2 进度记录。只有确认上传回执包含可用 `artifact_id`、需要保留该 ID 时，记录才从 v1 升级为 v2；未收到可用 ID 时仍写 v1。旧 CLI 可读取 v1，含原件回执的 v2 记录需要新版 CLI。恢复旧 v1 记录会复用已确认上传，不会为了获取 Artifact ID 而重新上传。
+
+恢复时保留已完成文档，复用已确认上传。已提交和结果未知的提交通过知识库文档的 `file_name` 核对原上传 ID，绑定稳定文档 UUID 后优先核对该 UUID。记录模式按上传 ID 轮询匹配的文档记录，Core 重启后任务 ID 可能复用。旧版 Core 可能返回全部文档。若响应超过 CLI 的 1 MiB 上限，请保留进度文件，更新 Core 后用 `--resume` 继续。缺少确认上传 ID、对应文档缺失或提交存在歧义时，会保留记录并以未确定结果退出。此模式需要 `knowledge_base.file.list`，输入采用独立文档，ZIP 请先解压。进度文件与锁文件放在 `--dir` 内时会自动排除。`--dry-run` 校验计划，不创建进度记录。
 
 #### 检索效果回归
 
@@ -421,9 +437,13 @@ lbctl plugin get <author> <name>
 lbctl plugin config get <author> <name>
 lbctl plugin config update <author> <name> --file config.yaml
 lbctl plugin install github --file plugin.yaml --wait
+lbctl plugin github refs https://github.com/acme/plugins
+lbctl plugin install github acme/plugins --branch staging --subdir plugins/search --wait
 lbctl plugin install marketplace --file plugin.yaml --wait
 lbctl plugin install local --file plugin.zip --wait
 lbctl plugin upgrade <author> <name> --wait
+lbctl plugin restore <author> <name> --dry-run
+lbctl plugin restore <author> <name> --yes --wait
 lbctl plugin logs <author> <name>
 lbctl plugin webhooks <author> <name>
 lbctl plugin delete <author> <name> --yes --wait
@@ -445,17 +465,32 @@ lbctl skill push <name> --dir ./my-skill --base-revision <revision>
 lbctl skill delete <name> --yes
 ```
 
+恢复 Skill 时，复制目标版本的完整 SHA，将 `current_revision` 作为 `--base-revision`。默认每页最多显示 25 个版本，按 SHA 排序。时间列表示 Core 首次存储该内容的时间，包含导入记录。若 `next_after_revision` 有值，传给 `--after-revision` 可继续翻页。如果实例无法列出历史版本，可使用此前从 `skill get` 或 `skill push` 保存的版本号。
+
+先用 `--dry-run` 核对文件变更。支持 `skill.revision.restore` 的 Core 会直接切换到保留的版本，lbctl 再回读当前 SHA。对旧版 Core，lbctl 先预演重新导入保留的 ZIP（最大 10 MiB），只有预演所得 SHA 与目标完全一致时才发布。如果当前版本已被他人更新，恢复会停止。
+
+```sh
+lbctl skill revisions demo
+lbctl skill revisions demo --after-revision <next_after_revision> -o json
+lbctl skill restore demo --revision <旧版本> --base-revision <当前版本> --dry-run
+lbctl skill restore demo --revision <旧版本> --base-revision <当前版本> --yes
+```
+
 升级应用市场插件时，`upgrade --wait` 会回读运行版本、初始化状态和组件数量。需要新权限时，命令以非零状态退出并给出权限查看命令。加上 `--confirm-permissions` 会授予该插件声明的全部权限并等待初始化。版本相同时会在结果中标明。
 
 Skill 安装的 `--dry-run` 调用服务端预览，不产生安装。Plugin 安装、升级和删除可用 `--wait` 跟踪异步任务。
+
+当 `plugin get` 显示插件因闲置卸载（`tombstoned`）时，`plugin restore` 可单独恢复该插件，沿用原有配置、权限和启用设置。预演只检查目标，不启动任务。使用 `--wait` 可回读验证。原先关闭的插件会保持关闭。使用 API Key 时，Core 需声明 `plugin.restore` 能力。
 
 `skill install upload --dir` 将本地目录打包，保留相对路径和普通隐藏文件，跳过 `.git`，拒绝符号链接，并按现有 10 MB ZIP 上传上限检查。`--file` 和 `--dir` 选择其中一项。
 
 `skill push` 用本地完整目录更新已有 Skill，包含二进制资源和可执行权限。目录中缺少的文件会从新发布版本删除。编辑前读取当前修订，并显式传入 `--base-revision`，`SKILL.md` 中的 `name` 必须与命令参数一致。`--dry-run` 校验包，列出新增、修改、删除的路径、预计修订及发布权限。发布需要 `resource.manage` 和 `resource.view`，随后读取并验证发布修订。发生修订冲突时，请查看并合并最新包后重试。Core 需要声明 `skill.package.preview` 与 `skill.package.publish` 能力。
 
-Core 提供修订号时，Skill 查询会返回 `revision`。基于先前读取内容编辑时，文件写入可传 `--base-revision`，更新请求可带 `base_revision`。发生冲突返回 `skill_revision_conflict`，请读取最新内容、合并修改，再携最新修订号重试。省略修订号时，CLI 在写入前读取当前修订。`skill package get -O` 保存 ZIP 并覆盖已有目标文件。
+Core 提供修订号时，Skill 查询会返回 `revision`。基于先前读取内容编辑时，文件写入可传 `--base-revision`，更新请求可带 `base_revision`。发生冲突返回 `skill_revision_conflict`，请读取最新内容、合并修改，再携最新修订号重试。省略修订号时，CLI 在写入前读取当前修订。导出大包时使用 `skill package get <name> -O skill.zip`。若 Core 提供 ZIP 校验和或大小，lbctl 会先核对再替换目标文件，并在输出中保留发布信息和实际保存的字节数。
 
-GitHub 插件安装请求包含 `owner`、`repo`、`release_tag`，以及 `release_id`/`asset_id` 或 `asset_url`。链接输入会由 CLI 查询 GitHub release 并转换成与 WebUI 一致的 ID 请求；GitHub 查询与 Workspace 鉴权分离，dry-run 执行前置检查。示例：
+从分支安装时，使用 `OWNER/REPO --branch REF`。Core 会通过实例配置的 GitHub 下载源获取分支。插件位于仓库根目录时可省略 `--subdir`。`--wait` 完成后，可用 `lbctl plugin permissions get <author> <name>` 审阅已安装插件的权限。
+
+从 GitHub Release 安装时，使用 `--file` 提供 `owner`、`repo`、`release_tag`，以及 `release_id`/`asset_id` 或 `asset_url`。链接输入会由 CLI 查询 GitHub release 并转换成与 WebUI 一致的 ID 请求；GitHub 查询与 Workspace 鉴权分离，dry-run 执行前置检查。示例：
 
 ```yaml
 owner: langbot-app
@@ -847,6 +882,14 @@ lbctl --context team --as-member whoami
 登录要求已保存的 context。密码、TOTP/恢复码均隐藏输入；`--totp` 完成 Core 返回的 challenge，密码来自 stdin 时仍需可用的控制终端输入验证码。成员 token 保存到当前 context 配置文件的可选 `user_token` 字段，凭据配置原子写入且权限为 `0600`；API Key 仍只保存环境变量引用。`LANGBOT_USER_TOKEN` 优先于保存的 token。输出会打码；不要将密码或 token 放入命令行参数。
 
 Cloud 禁用密码登录，返回 `password_login_disabled`。先登录目标 Workspace 的 WebUI，在浏览器开发者工具 → Application/Storage → 对应域名的 Local Storage 中复制 `token`，粘贴到 `lbctl auth set-token --stdin` 并以 EOF 结束，或通过受保护的 stdin 管道传入。token 等同密码，不要放进日志或截图。CLI 不自动续期：过期或成员请求被 Core 返回 401/403 时统一报 `requires_member_session`（退出码 3），需重新登录或导入新的 WebUI token；缺少 token 时发请求之前即报错。`auth logout` 清除保存的 token；若使用环境变量还需 `unset LANGBOT_USER_TOKEN`，它不会撤销其他浏览器会话。成员操作通过 `/api/v1/workspaces/current` 核验权限和 Workspace 绑定，不使用仅允许 API Key 的 system 身份探测接口。
+
+### 上传 Artifact
+
+上传一份本地文件（最大 10 MiB），可以在多个 Agent 调试会话或知识库中复用。结果包含 Artifact 的 `id` 和 Core 返回的到期时间。将该 ID 传给其他命令时，请使用相同的 Workspace 和身份。
+
+```sh
+lbctl artifact upload --file ./guide.pdf --yes
+```
 
 ### 按显式清单交付 Artifact
 

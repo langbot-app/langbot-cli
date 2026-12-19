@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -220,7 +221,7 @@ func TestSchemaIsOfflineStableAndDescribesCommands(t *testing.T) {
 		t.Fatalf("unexpected bot.delete metadata: %#v", deleteCommand)
 	}
 	ingest := commands["knowledge-base.ingest"]
-	if !reflect.DeepEqual(ingest.RequiredOneOf, [][]string{{"file", "dir"}}) || !hasFlag(ingest.Flags, "file", "local", false) || !hasFlag(ingest.Flags, "dir", "local", false) || !strings.Contains(ingest.Examples, "--dir") {
+	if !reflect.DeepEqual(ingest.RequiredOneOf, [][]string{{"file", "dir", "artifact"}}) || !hasFlag(ingest.Flags, "file", "local", false) || !hasFlag(ingest.Flags, "dir", "local", false) || !hasFlag(ingest.Flags, "artifact", "local", false) || !strings.Contains(ingest.Examples, "--artifact") {
 		t.Fatalf("ingest input alternatives are missing: %#v", ingest)
 	}
 	if !ingest.Mutating || !ingest.SupportsDryRun || !ingest.SupportsWait || len(ingest.Operations) < 3 {
@@ -239,10 +240,24 @@ func TestSchemaIsOfflineStableAndDescribesCommands(t *testing.T) {
 	if !foundJournalReadback {
 		t.Fatalf("journal document verification operation is missing: %#v", ingest.Operations)
 	}
-	if len(ingest.InputConflicts) != 1 || !hasConflictOperand(ingest.InputConflicts[0].Operands, "dry-run", true) || !hasConflictOperand(ingest.InputConflicts[0].Operands, "wait", true) {
-		t.Fatalf("dry-run and wait conflict is missing: %#v", ingest.InputConflicts)
+	for _, pair := range [][2]schemaOperand{
+		{{Flag: "dry-run", Equals: true}, {Flag: "wait", Equals: true}},
+		{{Flag: "artifact", Present: true}, {Flag: "file", Present: true}},
+		{{Flag: "artifact", Present: true}, {Flag: "dir", Present: true}},
+		{{Flag: "artifact", Present: true}, {Flag: "journal", Present: true}},
+		{{Flag: "artifact", Present: true}, {Flag: "resume", Present: true}},
+	} {
+		if !slices.ContainsFunc(ingest.InputConflicts, func(conflict schemaConflict) bool {
+			return len(conflict.Operands) == 2 && slices.Contains(conflict.Operands, pair[0]) && slices.Contains(conflict.Operands, pair[1])
+		}) {
+			t.Fatalf("ingest conflict missing for %s and %s: %#v", pair[0].Flag, pair[1].Flag, ingest.InputConflicts)
+		}
 	}
 	upload := commands["skill.install.upload"]
+	github := commands["plugin.install.github"]
+	if !reflect.DeepEqual(github.RequiredOneOf, [][]string{{"file", "branch"}}) || !hasFlag(github.Flags, "file", "local", false) || !strings.Contains(github.Examples, "--branch") {
+		t.Fatalf("GitHub install alternatives are missing: %#v", github)
+	}
 	if !reflect.DeepEqual(upload.RequiredOneOf, [][]string{{"file", "dir"}}) || !hasFlag(upload.Flags, "file", "local", false) || !hasFlag(upload.Flags, "dir", "local", false) || !strings.Contains(upload.Examples, "--dir") {
 		t.Fatalf("Skill upload input alternatives are missing: %#v", upload)
 	}
@@ -570,3 +585,22 @@ func hasOperationID(operations []schemaOperation, expected string) bool {
 }
 
 var _ io.Reader = (*panicReader)(nil)
+
+func TestKnowledgeBaseFileGetSchemaReusesReadOnlyListCapability(t *testing.T) {
+	got := executeSchemaForTest(t, "schema", "--command", "knowledge-base.file.get")
+	var envelope schemaEnvelope
+	if json.Unmarshal([]byte(got.output), &envelope) != nil || len(envelope.Data.Commands) != 1 {
+		t.Fatal(got.output)
+	}
+	item := envelope.Data.Commands[0]
+	if item.Mutating || item.RequiresYes || !item.RequiresConnection || item.RequiresSavedContext || len(item.Operations) != 1 || item.Operations[0].ID != "knowledge_base.file.list" || !strings.Contains(item.Examples, "--as-member") {
+		t.Fatal(got.output)
+	}
+	for _, lang := range []string{"en", "zh-Hans"} {
+		var out bytes.Buffer
+		code := Execute(context.Background(), []string{"knowledge-base", "file", "get", "--help", "--lang", lang}, Dependencies{Out: &out, Err: io.Discard})
+		if code != 0 || !strings.Contains(out.String(), "<kb-id>") || !strings.Contains(out.String(), "<document-id>") {
+			t.Fatalf("exit=%d %s", code, &out)
+		}
+	}
+}

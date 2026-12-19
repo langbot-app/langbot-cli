@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -740,6 +742,11 @@ func newKnowledgeBaseCommand(service *app.Service, deps Dependencies, flags *glo
 			return service.KnowledgeBaseFileList(cmd.Context(), args[0], connectionOptions(flags))
 		})
 	}})
+	files.AddCommand(&cobra.Command{Use: "get <kb-id> <document-id>", Short: i18n.T("Get one knowledge-base document by its UUID"), Example: "  lbctl knowledge-base file get <kb-id> <document-id>\n  lbctl --as-member knowledge-base file get <kb-id> <document-id> -o json", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		return emitCall(deps, flags, func() (app.Result, error) {
+			return service.KnowledgeBaseFileGet(cmd.Context(), args[0], args[1], connectionOptions(flags))
+		})
+	}})
 	var fileYes, fileDryRun bool
 	fileDelete := &cobra.Command{Use: "delete <id> <file-id>", Short: i18n.T("Delete a knowledge-base file"), Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		return emitCall(deps, flags, func() (app.Result, error) {
@@ -752,6 +759,7 @@ func newKnowledgeBaseCommand(service *app.Service, deps Dependencies, flags *glo
 	command.AddCommand(files)
 	var filenames []string
 	var directory string
+	var artifactID string
 	var parserPluginID string
 	var journalPath string
 	var resume bool
@@ -760,8 +768,8 @@ func newKnowledgeBaseCommand(service *app.Service, deps Dependencies, flags *glo
 	var pollInterval time.Duration
 	var waitTimeout time.Duration
 	ingest := &cobra.Command{
-		Use: "ingest <knowledge-base-id>", Short: i18n.T("Upload one or more files or a directory for knowledge-base ingestion"), Args: cobra.ExactArgs(1),
-		Example: "  lbctl knowledge-base ingest <id> --file guide.pdf --file faq.md --wait\n  lbctl knowledge-base ingest <id> --dir ./documents --dry-run\n  lbctl knowledge-base ingest <id> --dir ./documents --wait",
+		Use: "ingest <knowledge-base-id>", Short: i18n.T("Ingest local documents or an existing Artifact into a knowledge base"), Args: cobra.ExactArgs(1),
+		Example: "  lbctl knowledge-base ingest <id> --file guide.pdf --file faq.md --wait\n  lbctl knowledge-base ingest <id> --dir ./documents --dry-run\n  lbctl knowledge-base ingest <id> --artifact <artifact-id> --wait",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if dryRun && wait {
 				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("--dry-run cannot be combined with --wait")))
@@ -770,29 +778,40 @@ func newKnowledgeBaseCommand(service *app.Service, deps Dependencies, flags *glo
 				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("Polling interval and wait timeout must be positive")))
 			}
 			return emitCall(deps, flags, func() (app.Result, error) {
-				if journalPath != "" || resume {
-					return service.KnowledgeBaseIngestJournal(cmd.Context(), args[0], filenames, directory, parserPluginID, journalPath, resume, dryRun, app.WaitOptions{
-						Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout,
-					}, connectionOptions(flags))
+				waitOptions := app.WaitOptions{Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout}
+				options := connectionOptions(flags)
+				if cmd.Flags().Changed("artifact") {
+					for _, local := range ingestLocalFlags {
+						if cmd.Flags().Changed(local) {
+							return app.Result{}, result.New("input", i18n.T(ingestArtifactConflict))
+						}
+					}
+					return service.KnowledgeBaseIngestArtifact(cmd.Context(), args[0], artifactID, parserPluginID, dryRun, waitOptions, options)
 				}
-				return service.KnowledgeBaseIngestFiles(cmd.Context(), args[0], filenames, directory, parserPluginID, dryRun, app.WaitOptions{
-					Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout,
-				}, connectionOptions(flags))
+				if journalPath != "" || resume {
+					return service.KnowledgeBaseIngestJournal(cmd.Context(), args[0], filenames, directory, parserPluginID, journalPath, resume, dryRun, waitOptions, options)
+				}
+				return service.KnowledgeBaseIngestFiles(cmd.Context(), args[0], filenames, directory, parserPluginID, dryRun, waitOptions, options)
 			})
 		},
 	}
-	ingest.Flags().StringArrayVar(&filenames, "file", nil, i18n.T("Local file; repeatable; provide this or --dir; stdin not supported"))
+	ingest.Flags().StringArrayVar(&filenames, "file", nil, i18n.T("Local document path (repeatable)"))
+	ingest.Flags().StringVar(&artifactID, "artifact", "", i18n.T("Ingest an owned Artifact by ID without re-uploading it"))
 	ingest.Flags().StringVar(&directory, "dir", "", i18n.T("Recursively import a directory, skipping dotfiles and symbolic links; can combine with --file"))
 	ingest.Flags().StringVar(&parserPluginID, "parser-plugin-id", "", i18n.T("Optional parser plugin ID"))
 	ingest.Flags().StringVar(&journalPath, "journal", "", i18n.T("Durable local ingestion progress journal"))
 	ingest.Flags().BoolVar(&resume, "resume", false, i18n.T("Resume the same input group with --journal"))
 	ingest.Flags().BoolVar(&dryRun, "dry-run", false, i18n.T("Check prerequisites without uploading or submitting"))
-	ingest.Flags().BoolVar(&wait, "wait", false, i18n.T("Wait for each input file ingestion task; batch wait does not support ZIP, extract first"))
+	ingest.Flags().BoolVar(&wait, "wait", false, i18n.T("Wait for each document to finish indexing. For ZIP archives, extract first and use --dir"))
 	ingest.Flags().DurationVar(&pollInterval, "poll-interval", time.Second, i18n.T("Task polling interval"))
 	ingest.Flags().DurationVar(&waitTimeout, "wait-timeout", 5*time.Minute, i18n.T("Local wait timeout for each file"))
 	command.AddCommand(ingest)
 	return command
 }
+
+var ingestLocalFlags = [...]string{"file", "dir", "journal", "resume"}
+
+const ingestArtifactConflict = "--artifact cannot be combined with --file, --dir, --journal or --resume"
 
 func newPluginCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
 	command := &cobra.Command{Use: "plugin", Short: i18n.T("Manage Plugins"), Args: cobra.NoArgs}
@@ -859,16 +878,24 @@ func newPluginCommand(service *app.Service, deps Dependencies, flags *globalFlag
 		cmd.Flags().DurationVar(pollInterval, "poll-interval", time.Second, i18n.T("Task polling interval"))
 		cmd.Flags().DurationVar(waitTimeout, "wait-timeout", 5*time.Minute, i18n.T("Local wait timeout"))
 	}
-	var githubFile string
+	var githubFile, githubBranch, githubSubdir string
 	var githubDryRun, githubWait, githubConfirm bool
 	var githubPollInterval, githubWaitTimeout time.Duration
-	github := &cobra.Command{Use: "github", Short: i18n.T("Install a Plugin from GitHub"), Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			body, err := loadRequestBody(cmd.Context(), githubFile, flags.apiKeyStdin, deps.In)
-			if err != nil {
+	github := &cobra.Command{Use: "github [OWNER/REPO]", Short: i18n.T("Install a Plugin from GitHub"), Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateWaitFlags(githubDryRun, githubWait, githubPollInterval, githubWaitTimeout); err != nil {
 				return emitCommand(deps, flags, app.Result{}, err)
 			}
-			if err := validateWaitFlags(githubDryRun, githubWait, githubPollInterval, githubWaitTimeout); err != nil {
+			var body map[string]any
+			var err error
+			if len(args) == 0 && githubFile != "" && !cmd.Flags().Changed("branch") && !cmd.Flags().Changed("subdir") {
+				body, err = loadRequestBody(cmd.Context(), githubFile, flags.apiKeyStdin, deps.In)
+			} else if len(args) == 1 && !cmd.Flags().Changed("file") && strings.TrimSpace(githubBranch) != "" {
+				body, err = githubBranchBody(args[0], githubBranch, githubSubdir)
+			} else {
+				err = result.New("input", i18n.T("Provide OWNER/REPO with --branch (optionally --subdir), or use --file alone"))
+			}
+			if err != nil {
 				return emitCommand(deps, flags, app.Result{}, err)
 			}
 			return emitCall(deps, flags, func() (app.Result, error) {
@@ -876,7 +903,10 @@ func newPluginCommand(service *app.Service, deps Dependencies, flags *globalFlag
 			})
 		},
 	}
+	github.Example = "  lbctl plugin install github acme/plugins --branch staging --subdir plugins/search --wait\n  lbctl plugin install github --file plugin.yaml --wait"
 	github.Flags().StringVar(&githubFile, "file", "", i18n.T("JSON/YAML request body file; use - to read stdin"))
+	github.Flags().StringVar(&githubBranch, "branch", "", i18n.T("Install the named branch of OWNER/REPO"))
+	github.Flags().StringVar(&githubSubdir, "subdir", "", i18n.T("Plugin directory within the branch (defaults to the repository root)"))
 	github.Flags().BoolVar(&githubConfirm, "confirm-permissions", false, i18n.T("Wait for installation, confirm all declared permissions and enable"))
 	newTaskFlags(github, &githubDryRun, &githubWait, &githubPollInterval, &githubWaitTimeout)
 	install.AddCommand(github)
@@ -955,12 +985,34 @@ func newPluginCommand(service *app.Service, deps Dependencies, flags *globalFlag
 	newTaskFlags(upgrade, &upgradeDryRun, &upgradeWait, &upgradePollInterval, &upgradeWaitTimeout)
 	upgrade.Flags().BoolVar(&upgradeConfirm, "confirm-permissions", false, i18n.T("Wait for upgrade and confirm all declared plugin permissions"))
 	command.AddCommand(upgrade)
+	var restoreDryRun, restoreYes bool
+	var restoreWait app.WaitOptions
+	restore := &cobra.Command{
+		Use: "restore <author> <name>", Short: i18n.T("Restore a Plugin unloaded for inactivity"),
+		Long:    i18n.T("Restore the saved installation and keep its configuration, permissions and enable setting. Use --wait to verify the result. No new permissions are granted."),
+		Example: "  lbctl plugin restore example demo --dry-run\n  lbctl plugin restore example demo --yes --wait",
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateWaitFlags(restoreDryRun, restoreWait.Wait, restoreWait.PollInterval, restoreWait.WaitTimeout); err != nil {
+				return emitCommand(deps, flags, app.Result{}, err)
+			}
+			return emitCall(deps, flags, func() (app.Result, error) {
+				return service.PluginRestore(cmd.Context(), args[0], args[1], restoreYes, restoreDryRun, restoreWait, connectionOptions(flags))
+			})
+		},
+	}
+	newTaskFlags(restore, &restoreDryRun, &restoreWait.Wait, &restoreWait.PollInterval, &restoreWait.WaitTimeout)
+	restore.Flags().Lookup("dry-run").Usage = i18n.T("Check prerequisites without writing")
+	restore.Flags().BoolVar(&restoreYes, "yes", false, i18n.T("Confirm restoring the saved Plugin installation"))
+	command.AddCommand(restore)
 	return command
 }
 
 func newSkillCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
 	command := &cobra.Command{Use: "skill", Short: i18n.T("Manage Skills"), Args: cobra.NoArgs}
 	command.AddCommand(newSkillPushCommand(service, deps, flags))
+	command.AddCommand(newSkillRevisionsCommand(service, deps, flags))
+	command.AddCommand(newSkillRestoreCommand(service, deps, flags))
 	command.AddCommand(&cobra.Command{Use: "list", Short: i18n.T("List Skills"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return emitCall(deps, flags, func() (app.Result, error) { return service.SkillList(cmd.Context(), connectionOptions(flags)) })
 	}})
@@ -1039,7 +1091,7 @@ func newSkillCommand(service *app.Service, deps Dependencies, flags *globalFlags
 		})
 	}}
 	fileWrite.Example = "  lbctl skill file read demo SKILL.md -o json\n  lbctl skill file write demo SKILL.md --file content.md --base-revision <revision>"
-	fileWrite.Flags().StringVar(&contentFile, "file", "", i18n.T("Content file; use - to read stdin"))
+	fileWrite.Flags().StringVar(&contentFile, "file", "", i18n.T("UTF-8 text file or - for stdin. Use skill push --dir for binary resources"))
 	fileWrite.Flags().StringVar(&baseRevision, "base-revision", "", i18n.T("Base revision from skill get or skill file read; omitted uses the current revision"))
 	fileWrite.Flags().BoolVar(&fileDryRun, "dry-run", false, i18n.T("Check prerequisites without writing"))
 	fileCommand.AddCommand(fileWrite)
@@ -1214,6 +1266,23 @@ func validateWaitFlags(dryRun, wait bool, pollInterval, waitTimeout time.Duratio
 		return result.New("input", i18n.T("Polling interval and wait timeout must be positive"))
 	}
 	return nil
+}
+
+var githubRepositorySlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
+
+func githubBranchBody(repository, branch, subdir string) (map[string]any, error) {
+	owner, repo, _ := strings.Cut(repository, "/")
+	if !githubRepositorySlug.MatchString(repository) || repo == "." || repo == ".." {
+		return nil, result.New("input", i18n.T("Use a GitHub repository in OWNER/REPO form"))
+	}
+	body := map[string]any{"source_type": "branch", "owner": owner, "repo": repo, "ref": branch}
+	if subdir != "" {
+		if !fs.ValidPath(subdir) || subdir == "." || strings.ContainsAny(subdir, "\\:\x00") {
+			return nil, result.New("input", i18n.T("--subdir must be a relative path inside the repository; omit it for the root"))
+		}
+		body["source_subdir"] = subdir
+	}
+	return body, nil
 }
 
 func loadRequestBody(ctx context.Context, file string, apiKeyStdin bool, stdin io.Reader) (map[string]any, error) {
@@ -2197,6 +2266,23 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 			add(i18n.T("Review plugin permissions"), connect, "plugin", "permissions", "get", author, name)
 		}
 	}
+	if (flags.commandPath == "plugin.get" || flags.commandPath == "plugin.restore") && err == nil && flags.endpoint == "" {
+		plugin, _ := data["plugin"].(map[string]any)
+		author, _ := plugin["author"].(string)
+		name, _ := plugin["name"].(string)
+		if api.ValidateResourceID(author) == nil && api.ValidateResourceID(name) == nil {
+			ids := []string{author, name}
+			if strings.HasPrefix(author, "-") || strings.HasPrefix(name, "-") {
+				ids = append([]string{"--"}, ids...)
+			}
+			if flags.commandPath == "plugin.get" && plugin["status"] == "tombstoned" {
+				steps = nil
+				add(i18n.T("Preview restoring this Plugin"), connect, append([]string{"plugin", "restore", "--dry-run"}, ids...)...)
+			} else if flags.commandPath == "plugin.restore" && data["pending_confirmation"] == true {
+				add(i18n.T("Review plugin permissions"), connect, append([]string{"plugin", "permissions", "get"}, ids...)...)
+			}
+		}
+	}
 	if len(steps) > 0 {
 		meta["next_steps"] = steps
 	}
@@ -2227,6 +2313,108 @@ func newSkillPushCommand(service *app.Service, deps Dependencies, flags *globalF
 	command.Flags().StringVar(&revision, "base-revision", "", i18n.T("Reviewed revision required for complete package replacement"))
 	command.Flags().BoolVar(&dryRun, "dry-run", false, i18n.T("Validate the package and preview added, modified and deleted files"))
 	_ = command.MarkFlagRequired("dir")
+	_ = command.MarkFlagRequired("base-revision")
+	return command
+}
+
+func newSkillRevisionsCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
+	const operation = "skill.revision.list"
+	var limit int
+	var after string
+	command := &cobra.Command{
+		Use: "revisions <name>", Short: i18n.T("List retained Skill revisions"), Args: cobra.ExactArgs(1),
+		Long:    i18n.T("List one page of retained revisions in SHA order. The timestamp records when Core first stored that content, including imports."),
+		Example: "  lbctl skill revisions demo\n  lbctl skill revisions demo --after-revision <next_after_revision>\n  lbctl skill restore demo --revision <revision> --base-revision <current_revision> --dry-run",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return emitCall(deps, flags, func() (app.Result, error) {
+				name := args[0]
+				if err := api.ValidateResourceID(name); err != nil {
+					return app.Result{}, err
+				}
+				if name != strings.TrimSpace(name) {
+					return app.Result{}, result.New("input", i18n.T("Skill name cannot have leading or trailing whitespace"))
+				}
+				if limit < 1 || limit > 100 {
+					return app.Result{}, result.New("input", i18n.T("--limit must be between 1 and 100"))
+				}
+				body := map[string]any{"skill_name": name, "limit": limit}
+				if cmd.Flags().Changed("after-revision") {
+					if !api.ValidSkillRevision(after) {
+						return app.Result{}, result.New("input", i18n.T("--after-revision requires sha256: followed by 64 lowercase hexadecimal digits"))
+					}
+					body["after_revision"] = after
+				}
+				session, err := service.OpenOperations(cmd.Context(), connectionOptions(flags), false)
+				if err != nil {
+					return app.Result{}, err
+				}
+				if err := session.Authorize(friendlyOperationDetails[operation].description()); err != nil {
+					return session.Result(nil), err
+				}
+				value, err := session.Client.OperationCall(cmd.Context(), session.Target, operation, body)
+				if err != nil {
+					failure := result.AsError(err)
+					switch {
+					case failure.HTTPStatus == 404 && failure.ServerCode == "unknown_operation":
+						failure.Kind, failure.Type, failure.Message = "incompatible", "incompatible", i18n.T("This Core version does not provide Skill revision history")
+					case failure.HTTPStatus == 501 && failure.ServerCode == "skill_revision_listing_unavailable":
+						failure.Kind, failure.Type, failure.Message = "incompatible", "incompatible", i18n.T("This Core storage backend cannot list retained Skill revisions")
+					}
+					return session.Result(nil), failure
+				}
+				if !validSkillRevisionPage(value, name, after, limit) {
+					return session.Result(nil), result.New("incompatible", i18n.T("Core returned an invalid page of Skill revisions"))
+				}
+				return session.Result(value), nil
+			})
+		},
+	}
+	command.Flags().IntVar(&limit, "limit", 25, i18n.T("Maximum revisions per page (1-100)"))
+	command.Flags().StringVar(&after, "after-revision", "", i18n.T("Continue after the next_after_revision from the preceding page"))
+	return command
+}
+
+func validSkillRevisionPage(value any, name, after string, limit int) bool {
+	page, _ := value.(map[string]any)
+	current, _ := page["current_revision"].(string)
+	rows, ok := page["revisions"].([]any)
+	if page["skill_name"] != name || !api.ValidSkillRevision(current) || !ok || len(rows) > limit {
+		return false
+	}
+	last := after
+	for _, item := range rows {
+		row, _ := item.(map[string]any)
+		revision, _ := row["revision"].(string)
+		recorded, _ := row["first_recorded_at"].(string)
+		if !api.ValidSkillRevision(revision) || revision <= last || recorded == "" {
+			return false
+		}
+		last = revision
+	}
+	next, exists := page["next_after_revision"]
+	return exists && (next == nil || len(rows) > 0 && next == last)
+}
+
+func newSkillRestoreCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
+	var revision, baseRevision string
+	var dryRun, yes bool
+	command := &cobra.Command{
+		Use: "restore <name>", Short: i18n.T("Restore a retained Skill package revision"), Args: cobra.ExactArgs(1),
+		Example: "  lbctl skill restore demo --revision <previous> --base-revision <current> --dry-run\n  lbctl skill restore demo --revision <previous> --base-revision <current> --yes",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return emitCall(deps, flags, func() (app.Result, error) {
+				if !dryRun && !yes {
+					return app.Result{}, result.New("input", i18n.T("Restoring a Skill requires --yes"))
+				}
+				return service.SkillRestore(cmd.Context(), args[0], revision, baseRevision, dryRun, connectionOptions(flags))
+			})
+		},
+	}
+	command.Flags().StringVar(&revision, "revision", "", i18n.T("Retained Skill revision to restore"))
+	command.Flags().StringVar(&baseRevision, "base-revision", "", i18n.T("Reviewed revision required for complete package replacement"))
+	command.Flags().BoolVar(&dryRun, "dry-run", false, i18n.T("Validate the package and preview added, modified and deleted files"))
+	command.Flags().BoolVar(&yes, "yes", false, i18n.T("Confirm restoring the reviewed Skill revision"))
+	_ = command.MarkFlagRequired("revision")
 	_ = command.MarkFlagRequired("base-revision")
 	return command
 }
