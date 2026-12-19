@@ -195,6 +195,38 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 		return renderValue(w, value, "")
 	}
 	switch command {
+	case "plugin.github.refs":
+		if err := renderFields(w, data, []string{"default_branch", "requested_ref", "source_subdir"}); err != nil {
+			return err
+		}
+		if source, ok := data["source"].(map[string]any); ok {
+			if err := renderValue(w, source["host"], i18n.T("Download host")); err != nil {
+				return err
+			}
+		}
+		if data["truncated"] == true {
+			if _, err := fmt.Fprintln(w, i18n.T("Core returned a partial list of branches and tags.")); err != nil {
+				return err
+			}
+		}
+		for _, key := range []string{"branches", "tags"} {
+			if items, ok := data[key].([]any); ok {
+				if _, err := fmt.Fprintf(w, "%s (%d)\n", fieldLabel(key), len(items)); err != nil {
+					return err
+				}
+				for _, item := range items {
+					ref, _ := item.(map[string]any)
+					sha := displayCell(ref["commit_sha"])
+					if len(sha) == 40 {
+						sha = sha[:12]
+					}
+					if _, err := fmt.Fprintf(w, "  %s  %s\n", sha, displayCell(ref["name"])); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
 	case "monitoring.watch":
 		_, err := fmt.Fprintf(w, i18n.T("Retained %s executions and emitted %s changes across %s rounds")+"\n", formatCell(data["executions_retained"]), formatCell(data["changes_emitted"]), formatCell(data["round"]))
 		return err

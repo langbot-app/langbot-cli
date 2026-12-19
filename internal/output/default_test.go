@@ -6,6 +6,28 @@ import (
 	"testing"
 )
 
+func TestGitHubRefsShowSelectionBeforeCompactBranchList(t *testing.T) {
+	t.Setenv("COLUMNS", "40")
+	sha := strings.Repeat("0123456789", 4)
+	name := "feature/long-branch-name-that-must-remain-copyable"
+	value := map[string]any{"ok": true, "data": map[string]any{
+		"default_branch": "main", "requested_ref": name, "source_subdir": "plugins/qa", "truncated": true,
+		"branches": []any{map[string]any{"name": name, "commit_sha": sha}}, "tags": []any{},
+	}}
+	var human, machine bytes.Buffer
+	if err := RenderCommand(&human, value, FormatDefault, "plugin.github.refs"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenderCommand(&machine, value, FormatJSON, "plugin.github.refs"); err != nil {
+		t.Fatal(err)
+	}
+	out := human.String()
+	row := sha[:12] + "  " + name
+	if !strings.HasPrefix(out, "默认分支") || !strings.Contains(out, "plugins/qa") || !strings.Contains(out, "部分分支") || !strings.Contains(out, row) || strings.Contains(out, sha) || !strings.Contains(machine.String(), sha) {
+		t.Fatalf("unexpected refs output: %s / %s", out, &machine)
+	}
+}
+
 func TestArtifactCollectHumanOutputRetainsPartialDeliveryEvidence(t *testing.T) {
 	var out bytes.Buffer
 	value := map[string]any{"ok": false, "error": map[string]any{"message": "Artifact transfer failed"}, "data": map[string]any{

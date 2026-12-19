@@ -254,6 +254,10 @@ func TestSchemaIsOfflineStableAndDescribesCommands(t *testing.T) {
 		}
 	}
 	upload := commands["skill.install.upload"]
+	github := commands["plugin.install.github"]
+	if !reflect.DeepEqual(github.RequiredOneOf, [][]string{{"file", "branch"}}) || !hasFlag(github.Flags, "file", "local", false) || !strings.Contains(github.Examples, "--branch") {
+		t.Fatalf("GitHub install alternatives are missing: %#v", github)
+	}
 	if !reflect.DeepEqual(upload.RequiredOneOf, [][]string{{"file", "dir"}}) || !hasFlag(upload.Flags, "file", "local", false) || !hasFlag(upload.Flags, "dir", "local", false) || !strings.Contains(upload.Examples, "--dir") {
 		t.Fatalf("Skill upload input alternatives are missing: %#v", upload)
 	}

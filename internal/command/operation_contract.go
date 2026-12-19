@@ -133,6 +133,7 @@ var friendlyOperationDetails = map[string]operationDetails{
 	"plugin.debug_info":                 {"read", "resource.manage", false, false, ""},
 	"plugin.github.assets":              {"read", "resource.view", false, false, "owner release_id repo"},
 	"plugin.github.releases":            {"read", "resource.view", false, false, "repo_url"},
+	"plugin.github.refs":                {"read", "resource.view", false, false, "repo_url"},
 	"plugin.marketplace.search":         {"read", "resource.view", false, false, "component_filter page page_size query sort_by sort_order tags_filter"},
 	"plugin.page_action":                {"write", "resource.manage", true, false, "author body endpoint method page_id plugin_name"},
 	"plugin.permissions.get":            {"read", "resource.view", false, false, "author plugin_name"},

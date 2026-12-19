@@ -464,6 +464,8 @@ lbctl plugin get <author> <name>
 lbctl plugin config get <author> <name>
 lbctl plugin config update <author> <name> --file config.yaml
 lbctl plugin install github --file plugin.yaml --wait
+lbctl plugin github refs https://github.com/acme/plugins
+lbctl plugin install github acme/plugins --branch staging --subdir plugins/search --wait
 lbctl plugin install marketplace --file plugin.yaml --wait
 lbctl plugin install local --file plugin.zip --wait
 lbctl plugin upgrade <author> <name> --wait
@@ -498,7 +500,9 @@ Skill installation with `--dry-run` uses a server-side preview. Plugin installat
 
 Skill reads include `revision` when provided by Core. For edits based on a previous read, pass that revision with `--base-revision` for file writes or `base_revision` in an update request. A conflict preserves the server content and returns `skill_revision_conflict`. Read the latest content, merge your changes, and retry with the latest revision. Omitted revisions use a fresh read before writing. `skill package get -O` saves the ZIP and replaces an existing destination file.
 
-GitHub plugin requests include `owner`, `repo`, `release_tag`, and either `release_id`/`asset_id` or `asset_url`. For URL input, the CLI queries the GitHub release and submits the same ID-based request as WebUI. GitHub metadata requests are separate from Workspace authentication; dry-run performs preflight checks. Example:
+Use `OWNER/REPO --branch REF` for branch installs. Core downloads the branch using its configured GitHub source. Omit `--subdir` when the plugin is at the repository root. After `--wait`, use `lbctl plugin permissions get <author> <name>` to review the installed plugin.
+
+For a GitHub release, pass `--file` with `owner`, `repo`, `release_tag`, and either `release_id`/`asset_id` or `asset_url`. For URL input, the CLI queries the GitHub release and submits the same ID-based request as WebUI. GitHub metadata requests are separate from Workspace authentication; dry-run performs preflight checks. Example:
 
 ```yaml
 owner: langbot-app

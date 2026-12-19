@@ -1796,6 +1796,9 @@ func (s *Service) SkillFileWrite(ctx context.Context, name, path, content string
 }
 
 func (s *Service) PluginInstallGitHub(ctx context.Context, body map[string]any, dryRun, wait bool, waitOptions WaitOptions, options CheckOptions) (Result, error) {
+	if body["source_type"] == "branch" && waitOptions.ConfirmPermissions {
+		return Result{}, result.New("input", i18n.T("For a branch install, use --wait and then run lbctl plugin permissions get <author> <name> to review the installed plugin"))
+	}
 	return s.pluginInstall(ctx, "plugin.install.github", body, "", dryRun, wait, waitOptions, options)
 }
 

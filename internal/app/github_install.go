@@ -18,7 +18,7 @@ import (
 // This request never carries the Workspace API key to GitHub.
 func resolveGitHubPluginAsset(ctx context.Context, transport http.RoundTripper, body map[string]any) (map[string]any, error) {
 	assetURL, _ := body["asset_url"].(string)
-	if assetURL == "" || body["asset_id"] != nil || body["release_id"] != nil {
+	if body["source_type"] == "branch" || assetURL == "" || body["asset_id"] != nil || body["release_id"] != nil {
 		return body, nil
 	}
 	owner, _ := body["owner"].(string)

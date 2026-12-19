@@ -300,13 +300,21 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 		return meta
 	}(),
 
-	"plugin.list":                readMeta(operationIDs("plugin.list")...),
-	"plugin.get":                 readMeta(operationIDs("plugin.get")...),
-	"plugin.config.get":          readMeta(operationIDs("plugin.config.get")...),
-	"plugin.config.update":       writeMeta(operationIDs("plugin.config.update"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}, Readbacks: []schemaOperation{readbackID("plugin.config.get")}}),
-	"plugin.logs":                readMeta(operationIDs("plugin.logs")...),
-	"plugin.delete":              writeMeta(operationIDs("plugin.delete", readbackID("plugin.get"), conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, Destructive: true, RequiresYes: true}),
-	"plugin.install.github":      writeMeta(operationIDs("plugin.install.github", conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, RequiredFlags: []string{"file"}}),
+	"plugin.list":          readMeta(operationIDs("plugin.list")...),
+	"plugin.get":           readMeta(operationIDs("plugin.get")...),
+	"plugin.config.get":    readMeta(operationIDs("plugin.config.get")...),
+	"plugin.config.update": writeMeta(operationIDs("plugin.config.update"), schemaWriteOptions{SupportsDryRun: true, RequiredFlags: []string{"file"}, Readbacks: []schemaOperation{readbackID("plugin.config.get")}}),
+	"plugin.logs":          readMeta(operationIDs("plugin.logs")...),
+	"plugin.delete":        writeMeta(operationIDs("plugin.delete", readbackID("plugin.get"), conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, Destructive: true, RequiresYes: true}),
+	"plugin.install.github": func() schemaCommandMeta {
+		meta := writeMeta(operationIDs("plugin.install.github", conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true})
+		meta.RequiredOneOf = [][]string{{"file", "branch"}}
+		meta.InputConflicts = []schemaConflict{{Operands: []schemaOperand{{Flag: "file", Present: true}, {Flag: "branch", Present: true}}, Reason: i18n.Source("Provide OWNER/REPO with --branch (optionally --subdir), or use --file alone")}}
+		meta.FlagApplicability = map[string]schemaFlagApplicability{"subdir": {
+			Status: "conditional", When: &schemaCondition{Flag: "branch", NotEquals: ""}, Reason: i18n.Source("Plugin directory within the branch (defaults to the repository root)"),
+		}}
+		return meta
+	}(),
 	"plugin.install.marketplace": writeMeta(operationIDs("plugin.install.marketplace", conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, RequiredFlags: []string{"file"}}),
 	"plugin.install.local":       writeMeta(operationIDs("plugin.install.local", conditionalID("task.get", flagEquals("wait", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, RequiredFlags: []string{"file"}}),
 	"plugin.upgrade":             writeMeta(operationIDs("plugin.upgrade", conditionalID("task.get", flagEquals("wait", true)), conditionalID("task.get", flagEquals("confirm-permissions", true)), conditionalID("plugin.permissions.update", flagEquals("confirm-permissions", true))), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true, Preconditions: []schemaOperation{preconditionID("plugin.get")}, Readbacks: []schemaOperation{readbackID("plugin.get"), readbackID("plugin.permissions.get")}}),

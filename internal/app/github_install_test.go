@@ -47,3 +47,19 @@ func TestResolveGitHubExplicitIDsNeedNoMetadataRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGitHubBranchNeverUsesReleaseMetadataForPermissions(t *testing.T) {
+	transport := taskRoundTripFunc(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected network"); return nil, nil })
+	body := map[string]any{"source_type": "branch", "owner": "org", "repo": "repo", "ref": "staging", "asset_url": "https://github.com/org/repo/releases/download/v1/test.lbpkg"}
+	if _, err := resolveGitHubPluginAsset(context.Background(), transport, body); err != nil {
+		t.Fatal(err)
+	}
+	body["asset_id"] = 99
+	service := New(Dependencies{Transport: transport})
+	for _, dryRun := range []bool{true, false} {
+		_, err := service.PluginInstallGitHub(context.Background(), body, dryRun, false, WaitOptions{ConfirmPermissions: true}, CheckOptions{})
+		if err == nil || !strings.Contains(err.Error(), "lbctl plugin permissions get") {
+			t.Fatalf("dry-run %t: expected branch permission review instructions, got %v", dryRun, err)
+		}
+	}
+}

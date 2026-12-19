@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -876,16 +878,24 @@ func newPluginCommand(service *app.Service, deps Dependencies, flags *globalFlag
 		cmd.Flags().DurationVar(pollInterval, "poll-interval", time.Second, i18n.T("Task polling interval"))
 		cmd.Flags().DurationVar(waitTimeout, "wait-timeout", 5*time.Minute, i18n.T("Local wait timeout"))
 	}
-	var githubFile string
+	var githubFile, githubBranch, githubSubdir string
 	var githubDryRun, githubWait, githubConfirm bool
 	var githubPollInterval, githubWaitTimeout time.Duration
-	github := &cobra.Command{Use: "github", Short: i18n.T("Install a Plugin from GitHub"), Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			body, err := loadRequestBody(cmd.Context(), githubFile, flags.apiKeyStdin, deps.In)
-			if err != nil {
+	github := &cobra.Command{Use: "github [OWNER/REPO]", Short: i18n.T("Install a Plugin from GitHub"), Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateWaitFlags(githubDryRun, githubWait, githubPollInterval, githubWaitTimeout); err != nil {
 				return emitCommand(deps, flags, app.Result{}, err)
 			}
-			if err := validateWaitFlags(githubDryRun, githubWait, githubPollInterval, githubWaitTimeout); err != nil {
+			var body map[string]any
+			var err error
+			if len(args) == 0 && githubFile != "" && !cmd.Flags().Changed("branch") && !cmd.Flags().Changed("subdir") {
+				body, err = loadRequestBody(cmd.Context(), githubFile, flags.apiKeyStdin, deps.In)
+			} else if len(args) == 1 && !cmd.Flags().Changed("file") && strings.TrimSpace(githubBranch) != "" {
+				body, err = githubBranchBody(args[0], githubBranch, githubSubdir)
+			} else {
+				err = result.New("input", i18n.T("Provide OWNER/REPO with --branch (optionally --subdir), or use --file alone"))
+			}
+			if err != nil {
 				return emitCommand(deps, flags, app.Result{}, err)
 			}
 			return emitCall(deps, flags, func() (app.Result, error) {
@@ -893,7 +903,10 @@ func newPluginCommand(service *app.Service, deps Dependencies, flags *globalFlag
 			})
 		},
 	}
+	github.Example = "  lbctl plugin install github acme/plugins --branch staging --subdir plugins/search --wait\n  lbctl plugin install github --file plugin.yaml --wait"
 	github.Flags().StringVar(&githubFile, "file", "", i18n.T("JSON/YAML request body file; use - to read stdin"))
+	github.Flags().StringVar(&githubBranch, "branch", "", i18n.T("Install the named branch of OWNER/REPO"))
+	github.Flags().StringVar(&githubSubdir, "subdir", "", i18n.T("Plugin directory within the branch (defaults to the repository root)"))
 	github.Flags().BoolVar(&githubConfirm, "confirm-permissions", false, i18n.T("Wait for installation, confirm all declared permissions and enable"))
 	newTaskFlags(github, &githubDryRun, &githubWait, &githubPollInterval, &githubWaitTimeout)
 	install.AddCommand(github)
@@ -1231,6 +1244,23 @@ func validateWaitFlags(dryRun, wait bool, pollInterval, waitTimeout time.Duratio
 		return result.New("input", i18n.T("Polling interval and wait timeout must be positive"))
 	}
 	return nil
+}
+
+var githubRepositorySlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
+
+func githubBranchBody(repository, branch, subdir string) (map[string]any, error) {
+	owner, repo, _ := strings.Cut(repository, "/")
+	if !githubRepositorySlug.MatchString(repository) || repo == "." || repo == ".." {
+		return nil, result.New("input", i18n.T("Use a GitHub repository in OWNER/REPO form"))
+	}
+	body := map[string]any{"source_type": "branch", "owner": owner, "repo": repo, "ref": branch}
+	if subdir != "" {
+		if !fs.ValidPath(subdir) || subdir == "." || strings.ContainsAny(subdir, "\\:\x00") {
+			return nil, result.New("input", i18n.T("--subdir must be a relative path inside the repository; omit it for the root"))
+		}
+		body["source_subdir"] = subdir
+	}
+	return body, nil
 }
 
 func loadRequestBody(ctx context.Context, file string, apiKeyStdin bool, stdin io.Reader) (map[string]any, error) {

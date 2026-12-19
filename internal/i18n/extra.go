@@ -324,6 +324,10 @@ func init() {
 		"Full webhook URL":                                                                                     "Webhook 完整地址",
 		"Review permissions in this Workspace's WebUI, or use lbctl plugin permissions confirm. Run this command again to check the resulting state.": "可在此 Workspace 的 WebUI 中审阅权限，也可使用 lbctl plugin permissions confirm。随后再次运行此命令核对状态。",
 
+		"Default branch": "默认分支", "Requested ref": "请求的引用", "Plugin directory": "插件目录",
+		"Branches": "分支", "Tags": "标签", "Download host": "下载主机",
+		"Core returned a partial list of branches and tags.": "Core 仅返回了部分分支和标签。",
+
 		"Watch Bot execution states and recorded deliveries":                                              "值守 Bot 执行状态及已记录投递",
 		"Polling interval and request budgets must be positive":                                           "轮询间隔和请求预算必须大于零",
 		"since and start-time are mutually exclusive":                                                     "since 与 start-time 互斥",

@@ -437,6 +437,8 @@ lbctl plugin get <author> <name>
 lbctl plugin config get <author> <name>
 lbctl plugin config update <author> <name> --file config.yaml
 lbctl plugin install github --file plugin.yaml --wait
+lbctl plugin github refs https://github.com/acme/plugins
+lbctl plugin install github acme/plugins --branch staging --subdir plugins/search --wait
 lbctl plugin install marketplace --file plugin.yaml --wait
 lbctl plugin install local --file plugin.zip --wait
 lbctl plugin upgrade <author> <name> --wait
@@ -471,7 +473,9 @@ Skill 安装的 `--dry-run` 调用服务端预览，不产生安装。Plugin 安
 
 Core 提供修订号时，Skill 查询会返回 `revision`。基于先前读取内容编辑时，文件写入可传 `--base-revision`，更新请求可带 `base_revision`。发生冲突返回 `skill_revision_conflict`，请读取最新内容、合并修改，再携最新修订号重试。省略修订号时，CLI 在写入前读取当前修订。`skill package get -O` 保存 ZIP 并覆盖已有目标文件。
 
-GitHub 插件安装请求包含 `owner`、`repo`、`release_tag`，以及 `release_id`/`asset_id` 或 `asset_url`。链接输入会由 CLI 查询 GitHub release 并转换成与 WebUI 一致的 ID 请求；GitHub 查询与 Workspace 鉴权分离，dry-run 执行前置检查。示例：
+从分支安装时，使用 `OWNER/REPO --branch REF`。Core 会通过实例配置的 GitHub 下载源获取分支。插件位于仓库根目录时可省略 `--subdir`。`--wait` 完成后，可用 `lbctl plugin permissions get <author> <name>` 审阅已安装插件的权限。
+
+从 GitHub Release 安装时，使用 `--file` 提供 `owner`、`repo`、`release_tag`，以及 `release_id`/`asset_id` 或 `asset_url`。链接输入会由 CLI 查询 GitHub release 并转换成与 WebUI 一致的 ID 请求；GitHub 查询与 Workspace 鉴权分离，dry-run 执行前置检查。示例：
 
 ```yaml
 owner: langbot-app

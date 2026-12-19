@@ -84,6 +84,7 @@ var friendlyOperations = []operationCommand{
 	{"plugin debug-info", "plugin.debug_info", "", false},
 	{"plugin config-file delete", "plugin.config_file.delete", "file_key", false},
 	{"plugin github releases", "plugin.github.releases", "repo_url", false},
+	{"plugin github refs", "plugin.github.refs", "repo_url", false},
 	{"plugin github assets", "plugin.github.assets", "owner repo", false},
 	{"plugin page-action", "plugin.page_action", "author plugin_name page_id endpoint", false},
 	{"bot routes preview", "bot.routes.preview", "bot_uuid", false},

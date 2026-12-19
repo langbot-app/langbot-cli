@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -787,6 +788,17 @@ func TestExtensionCommandsCoverDryRunInstallAndAsyncTest(t *testing.T) {
 		case "/api/v1/system/capabilities":
 			fmt.Fprint(w, `{"code":0,"data":{"schema_version":1,"operations":{"plugin.install.github":{"supported":true},"skill.install.github":{"supported":true},"mcp_server.get":{"supported":true},"mcp_server.test":{"supported":true},"task.get":{"supported":true}}}}`)
 		case "/api/v1/plugins/install/github":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			expected := map[string]any{"owner": "demo", "repo": "plugin", "release_tag": "v1"}
+			if body["source_type"] == "branch" {
+				expected = map[string]any{"source_type": "branch", "owner": "team", "repo": "mono", "ref": "fix/issue-1", "source_subdir": "plugins/search"}
+			}
+			if r.Method != http.MethodPost || !reflect.DeepEqual(body, expected) {
+				t.Errorf("plugin install request = %s %#v, want POST %#v", r.Method, body, expected)
+			}
 			pluginWrites.Add(1)
 			fmt.Fprint(w, `{"code":0,"data":{"task_id":51}}`)
 		case "/api/v1/skills/install/github/preview":
@@ -824,6 +836,17 @@ func TestExtensionCommandsCoverDryRunInstallAndAsyncTest(t *testing.T) {
 		t.Fatalf("plugin install = %s", installed.out)
 	}
 
+	branchArgs := []string{"plugin", "install", "github", "team/mono", "--branch", "fix/issue-1", "--subdir", "plugins/search"}
+	requireSuccess(t, run(t, configPath, env, "", append(branchArgs, "--dry-run")...))
+	if pluginWrites.Load() != 1 {
+		t.Fatal("branch dry-run submitted an install")
+	}
+	branchInstall := run(t, configPath, env, "", append(branchArgs, "--wait")...)
+	requireSuccess(t, branchInstall)
+	if pluginWrites.Load() != 2 || branchInstall.data["data"].(map[string]any)["task_id"] != "51" {
+		t.Fatalf("branch install = %s", branchInstall.out)
+	}
+
 	skill := run(t, configPath, env, "", "skill", "install", "github", "--file", bodyPath, "--dry-run")
 	requireSuccess(t, skill)
 	if skillPreview.Load() != 1 || skillWrites.Load() != 0 {
@@ -847,6 +870,21 @@ func TestExtensionCommandsCoverDryRunInstallAndAsyncTest(t *testing.T) {
 	argv := steps[0].(map[string]any)["argv"].([]any)
 	if len(argv) < 4 || fmt.Sprint(argv[len(argv)-4:]) != "[--context production plugin list]" {
 		t.Fatalf("expected a read-only follow-up in the installed Workspace: %v", argv)
+	}
+}
+
+func TestGitHubPluginBranchRejectsInvalidInputsOffline(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "empty.yaml")
+	for _, args := range [][]string{
+		{}, {"team/plugin"}, {"--branch", "main"}, {"team/plugin", "--branch", " "},
+		{"https://github.com/team/plugin", "--branch", "main"}, {"team/..", "--branch", "a"},
+		{"team/plugin", "--branch", "a", "--subdir", "../outside"},
+		{"team/plugin", "--branch", "a", "--file", "-"}, {"--file", "-", "--subdir", "plugin"},
+	} {
+		got := run(t, configPath, nil, "", append([]string{"plugin", "install", "github"}, args...)...)
+		if got.code != 2 {
+			t.Errorf("args %q: want input error, got %d %s", args, got.code, got.out)
+		}
 	}
 }
 
