@@ -55,13 +55,20 @@ func (c Client) UploadArtifact(ctx context.Context, target Target, filename stri
 	}
 	metadata, _ := value.(map[string]any)
 	id, _ := metadata["id"].(string)
-	if strings.TrimSpace(id) == "" {
+	if ValidateResourceID(id) != nil || strings.Contains(id, "***") {
 		return nil, result.New("incompatible", i18n.T("Artifact upload returned no ID"))
 	}
 	return metadata, nil
 }
 
 func (c Client) OperationUpload(ctx context.Context, target Target, operation, filename string, file io.Reader) (any, error) {
+	if operation == "artifact.create" {
+		metadata, err := c.UploadArtifact(ctx, target, filename, file)
+		if err != nil {
+			return nil, classifyWriteError(err)
+		}
+		return metadata, nil
+	}
 	path := map[string]string{
 		"plugin.config_file.upload": "/api/v1/plugins/config-files",
 		"file.image.upload":         "/api/v1/files/images",

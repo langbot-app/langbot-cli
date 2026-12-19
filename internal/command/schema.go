@@ -285,8 +285,14 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"knowledge-base.file.list":   readMeta(operationIDs("knowledge_base.file.list")...),
 	"knowledge-base.file.delete": writeMeta(operationIDs("knowledge_base.file.delete"), schemaWriteOptions{SupportsDryRun: true, Destructive: true, RequiresYes: true, Readbacks: []schemaOperation{readbackID("knowledge_base.file.list")}}),
 	"knowledge-base.ingest": func() schemaCommandMeta {
-		meta := writeMeta(operationIDs("knowledge_base.file.store", "file.document.upload", "knowledge_base.get", conditionalID("task.get", flagEquals("wait", true)), conditionalID("knowledge_base.file.list", &schemaCondition{Flag: "journal", NotEquals: ""})), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true})
-		meta.RequiredOneOf = [][]string{{"file", "dir"}}
+		local := &schemaCondition{Flag: "artifact", Absent: true}
+		meta := writeMeta(operationIDs(conditionalID("knowledge_base.file.store", local), conditionalID("file.document.upload", local), conditionalID("knowledge.file.store_artifact", &schemaCondition{Flag: "artifact", NotEquals: ""}), "knowledge_base.get", conditionalID("task.get", flagEquals("wait", true)), conditionalID("knowledge_base.file.list", &schemaCondition{Flag: "journal", NotEquals: ""})), schemaWriteOptions{SupportsDryRun: true, SupportsWait: true})
+		meta.RequiredOneOf = [][]string{{"file", "dir", "artifact"}}
+		for _, flag := range ingestLocalFlags {
+			meta.InputConflicts = append(meta.InputConflicts, schemaConflict{
+				Operands: []schemaOperand{{Flag: "artifact", Present: true}, {Flag: flag, Present: true}}, Reason: i18n.Source(ingestArtifactConflict),
+			})
+		}
 		meta.FlagApplicability = map[string]schemaFlagApplicability{"resume": {
 			Status: "conditional", When: &schemaCondition{Flag: "journal", NotEquals: ""}, Reason: i18n.Source("Resume requires the same journal and input group"),
 		}}

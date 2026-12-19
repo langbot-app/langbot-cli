@@ -400,7 +400,7 @@ func TestKnowledgeBaseIngestAndTaskGetCommands(t *testing.T) {
 			fmt.Fprint(w, `{"code":0,"data":{"base":{"uuid":"kb-a","name":"KB"}}}`)
 		case "/api/v1/files/documents":
 			uploads++
-			fmt.Fprint(w, `{"code":0,"data":{"file_id":"file-a"}}`)
+			fmt.Fprint(w, `{"code":0,"data":{"file_id":"file-a","artifact_id":"art_original"}}`)
 		case "/api/v1/knowledge/bases/kb-a/files":
 			submissions++
 			fmt.Fprint(w, `{"code":0,"data":{"task_id":17}}`)
@@ -432,7 +432,7 @@ func TestKnowledgeBaseIngestAndTaskGetCommands(t *testing.T) {
 		"--wait", "--poll-interval", "1ms", "--wait-timeout", "1s",
 	)
 	requireSuccess(t, ingested)
-	if data := ingested.data["data"].(map[string]any); data["step"] != "completed" || data["file_id"] != "file-a" || data["task_id"] != "17" {
+	if data := ingested.data["data"].(map[string]any); data["step"] != "completed" || data["file_id"] != "file-a" || data["artifact_id"] != "art_original" || data["task_id"] != "17" {
 		t.Fatalf("ingest output = %s", ingested.out)
 	}
 	if uploads != 1 || submissions != 1 {
@@ -444,6 +444,85 @@ func TestKnowledgeBaseIngestAndTaskGetCommands(t *testing.T) {
 	taskData := task.data["data"].(map[string]any)["task"].(map[string]any)
 	if taskData["id"] != float64(17) || taskData["status"] != "succeeded" {
 		t.Fatalf("task output = %s", task.out)
+	}
+}
+
+func TestKnowledgeArtifactIngest(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	var submissions atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/system/context":
+			fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"instance-a","workspace_uuid":"workspace-a","api_key_id":"key-a","permissions":["resource.manage","resource.view"]}}`)
+		case "GET /api/v1/system/capabilities":
+			fmt.Fprint(w, capabilitiesJSON("knowledge_base.get", "task.get"))
+		case "GET /api/v1/knowledge/bases/kb-a":
+			fmt.Fprint(w, `{"code":0,"data":{"base":{"uuid":"kb-a","name":"KB"}}}`)
+		case "OPTIONS /api/v1/knowledge/bases/kb-a/files/artifact":
+			w.Header().Set("Allow", "POST, OPTIONS")
+		case "GET /api/v1/artifacts/artifact-a":
+			fmt.Fprint(w, `{"code":0,"data":{"id":"artifact-a","name":"guide.md","source":"upload"}}`)
+		case "GET /api/v1/artifacts/zip":
+			fmt.Fprint(w, `{"code":0,"data":{"id":"zip","name":"documents.ZIP","source":"upload"}}`)
+		case "POST /api/v1/knowledge/bases/kb-a/files/artifact":
+			submissions.Add(1)
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("invalid submission: %v", err)
+			}
+			switch body["artifact_id"] {
+			case "artifact-a":
+				if len(body) != 2 || body["parser_plugin_id"] != "parser-a" {
+					t.Errorf("unexpected submission body: %v", body)
+				}
+				fmt.Fprint(w, `{"code":0,"data":{"task_id":17}}`)
+			case "private":
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"code":"permission_denied","data":null}`)
+			case "unknown":
+				fmt.Fprint(w, `{"code":0,"data":{}}`)
+			default:
+				t.Errorf("unexpected artifact: %v", body)
+			}
+		case "GET /api/v1/system/tasks/17":
+			fmt.Fprint(w, `{"code":0,"data":{"id":17,"task_type":"user","kind":"knowledge-operation","status":"succeeded","created_at":1.0}}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	configureWriteContext(t, config, server.URL, "ARTIFACT_KEY")
+	ingest := func(id string, flags ...string) execution {
+		args := append([]string{"knowledge-base", "ingest", "kb-a", "--artifact", id}, flags...)
+		return run(t, config, map[string]string{"ARTIFACT_KEY": "artifact-credential"}, "", args...)
+	}
+	for _, flags := range [][]string{{"--file", "some.md"}, {"--dir", "."}, {"--journal", "j"}, {"--resume"}} {
+		if got := ingest("artifact-a", flags...); got.code != 2 {
+			t.Fatalf("expected input error for %v: %s", flags, got.out)
+		}
+	}
+	dryRun := ingest("artifact-a", "--dry-run")
+	requireSuccess(t, dryRun)
+	if data := dryRun.data["data"].(map[string]any); data["server_write"] != false || data["name"] != "guide.md" {
+		t.Fatalf("dry run: %s", dryRun.out)
+	}
+	if got := ingest("zip", "--dry-run"); got.code != 2 || submissions.Load() != 0 {
+		t.Fatalf("unexpected zip dry run: %s", got.out)
+	}
+	completed := ingest("artifact-a", "--wait", "--parser-plugin-id", "parser-a")
+	requireSuccess(t, completed)
+	if data := completed.data["data"].(map[string]any); data["artifact_id"] != "artifact-a" || data["task_id"] != "17" || data["step"] != "completed" {
+		t.Fatalf("completed submission: %s", completed.out)
+	}
+	for id, want := range map[string]any{"private": false, "unknown": "unknown"} {
+		got := ingest(id)
+		if got.code == 0 || got.data["data"].(map[string]any)["submitted"] != want {
+			t.Fatalf("unexpected %s outcome: %s", id, got.out)
+		}
+	}
+	if submissions.Load() != 3 {
+		t.Fatalf("made %d submissions, want 3", submissions.Load())
 	}
 }
 
@@ -467,7 +546,7 @@ func TestKnowledgeJournalCLIFlagsAndResume(t *testing.T) {
 			fmt.Fprint(w, `{"code":0,"data":{"base":{"uuid":"kb-a","name":"KB"}}}`)
 		case "/api/v1/files/documents":
 			uploads.Add(1)
-			fmt.Fprint(w, `{"code":0,"data":{"file_id":"upload-a"}}`)
+			fmt.Fprint(w, `{"code":0,"data":{"file_id":"upload-a","artifact_id":"art_original"}}`)
 		case "/api/v1/knowledge/bases/kb-a/files":
 			if request.Method == http.MethodGet {
 				fmt.Fprint(w, `{"code":0,"data":{"files":[{"uuid":"document-a","file_name":"upload-a","kb_id":"kb-a","workspace_uuid":"workspace-a","status":"completed"}]}}`)
@@ -493,7 +572,7 @@ func TestKnowledgeJournalCLIFlagsAndResume(t *testing.T) {
 		requireSuccess(t, got)
 		data := got.data["data"].(map[string]any)
 		row := data["files"].([]any)[0].(map[string]any)
-		if data["resumed"] != resume || data["journal"] != journalPath || row["phase"] != "completed" || row["document_uuid"] != "document-a" || row["file_id"] != "upload-a" {
+		if data["resumed"] != resume || data["journal"] != journalPath || row["phase"] != "completed" || row["document_uuid"] != "document-a" || row["file_id"] != "upload-a" || row["artifact_id"] != "art_original" {
 			t.Fatalf("journal output=%s", got.out)
 		}
 	}
@@ -544,7 +623,8 @@ func TestKnowledgeBatchIngestDirectoryAndRepeatedFileFlags(t *testing.T) {
 			if header.Filename != "comma,name.txt" && header.Filename != "second.md" && header.Filename != "third.txt" {
 				t.Errorf("unexpected file: %s", header.Filename)
 			}
-			fmt.Fprintf(w, `{"code":0,"data":{"file_id":"file-%d"}}`, uploads.Add(1))
+			id := uploads.Add(1)
+			fmt.Fprintf(w, `{"code":0,"data":{"file_id":"file-%d","artifact_id":"art_original-%d"}}`, id, id)
 		case "/api/v1/knowledge/bases/kb-a/files":
 			var body map[string]any
 			if err := json.NewDecoder(request.Body).Decode(&body); err != nil || body["parser_plugin_id"] != "parser-a" {
@@ -575,6 +655,14 @@ func TestKnowledgeBatchIngestDirectoryAndRepeatedFileFlags(t *testing.T) {
 	}
 	waited := run(t, configPath, env, "", "knowledge-base", "ingest", "kb-a", "--dir", dir, "--parser-plugin-id", "parser-a", "--wait", "--wait-timeout", "1s")
 	requireSuccess(t, waited)
+	for _, got := range []execution{repeated, waited} {
+		for _, item := range got.data["data"].(map[string]any)["files"].([]any) {
+			row := item.(map[string]any)
+			if row["artifact_id"] != "art_original-"+strings.TrimPrefix(row["file_id"].(string), "file-") {
+				t.Fatalf("receipt/input mismatch: %s", got.out)
+			}
+		}
+	}
 	if data := waited.data["data"].(map[string]any); data["summary"].(map[string]any)["completed"] != float64(3) || uploads.Load() != 5 || submissions.Load() != 5 || identities.Load() != 3 {
 		t.Fatalf("directory did not wait for every file: %s", waited.out)
 	}

@@ -354,6 +354,14 @@ Upload a document, submit ingestion, and wait for completion:
 lbctl knowledge-base ingest <uuid> --file ./document.pdf --wait
 ```
 
+If Core already returned an `artifact_id` for a document upload, use it to index the stored content and get a task ID. Core accepts plain uploads owned by the current account or API key in the same workspace. For ZIP archives, extract the files and use `--dir`.
+
+Ordinary file ingestion retains an optional `artifact_id` from Core's confirmed upload receipt, separate from the upload `file_id`, document UUID and indexing `task_id`. It appears in human output and JSON/YAML (`data.artifact_id`, or `data.files[].artifact_id` for batch and journal runs), including when later indexing fails. Older Core or non-durable uploads may omit it. Retaining the receipt adds no request and does not automatically ingest the Artifact again; use `--artifact` explicitly when needed.
+
+```sh
+lbctl knowledge-base ingest <uuid> --artifact <artifact-id> --wait
+```
+
 Repeat `--file` or recursively import a directory with `--dir`. Both can be combined; duplicate paths are submitted once:
 
 ```sh
@@ -364,7 +372,7 @@ lbctl knowledge-base ingest <uuid> --dir ./documents --wait
 
 Directory scans skip dot-prefixed files/directories and symbolic links. Each file remains subject to the existing 10 MiB upload limit, including request metadata. The CLI checks all local paths before uploading and submitting files sequentially. `--wait` follows each task, with `--wait-timeout` applied separately to each file. Batch JSON/YAML output retains per-file status, file IDs, task IDs, and errors in `files`, with counts in `summary`; human output shows the same per-file outcomes. Without `--wait`, success means tasks were submitted.
 
-Confirmed file-specific failures allow the remaining files to proceed. An unknown submission, incomplete wait, authentication/permission failure, or incompatible target stops further submissions, preserves completed and unstarted items, and exits nonzero. A default invocation uploads again when repeated. Single-file ZIP submission remains supported, but Core returns only one child task ID. Batch `--wait` rejects ZIP inputs before uploading. Extract the archive and use `--dir` instead.
+Confirmed file-specific failures allow the remaining files to proceed. An unknown submission, incomplete wait, authentication/permission failure, or incompatible target stops further submissions, preserves completed and unstarted items, and exits nonzero. A default invocation uploads again when repeated. You can submit a ZIP with `--file archive.zip`. Core returns one child task ID for the archive. To confirm that every document finished indexing, extract the ZIP and run `lbctl knowledge-base ingest <uuid> --dir ./documents --wait`.
 
 Use a durable journal to continue the same input group across CLI restarts.
 
@@ -374,6 +382,8 @@ lbctl knowledge-base ingest <uuid> --dir ./documents --journal ./ingest.json --r
 ```
 
 The journal records the instance, Workspace, knowledge base, parser, relative input paths, sizes, SHA-256 hashes, upload IDs, stable document UUIDs, task IDs and confirmation phases. It stores progress without credentials. Each upload and submission has a durable intent recorded before the request, followed by confirmed evidence. Atomic replacement and a cross-process lock protect the journal. An existing journal requires `--resume`, which requires the original complete input group, content, parser and target.
+
+This CLI resumes both journal v1 and v2. Journals stay v1 until a confirmed upload includes a usable `artifact_id`; retaining that ID upgrades the journal to v2. Older CLIs can read v1 journals, but v2 journals with Artifact receipts require this newer CLI. Resuming an old v1 journal preserves its confirmed uploads without re-uploading them to obtain Artifact IDs.
 
 Resume preserves completed documents and reuses confirmed uploads. Submitted and uncertain submissions are checked against knowledge-base documents using the original upload ID stored in `file_name`, then the bound stable document UUID. Journal waiting polls these document records. Task IDs can be reused after a Core restart. An upload without a confirmed ID, missing document or ambiguous submission remains unresolved and exits nonzero with its journal preserved. Journal mode requires `knowledge_base.file.list` and individual documents. Extract ZIP archives before using it. The journal and lock are excluded when stored inside `--dir`. `--dry-run` validates the plan without creating a journal or uploading.
 
@@ -883,6 +893,14 @@ Replace `<uuid>` with the ID of the desired Workspace, especially when names are
 Login requires a saved context. Password and TOTP/recovery-code prompts hide input; `--totp` completes Core's challenge, including when the password comes from stdin and a controlling terminal is available. Tokens are stored as the optional `user_token` field in the current context's credential-bearing configuration file, atomically written with mode `0600`. API keys remain references to environment variables or private local deployment files. `LANGBOT_USER_TOKEN` overrides the saved token. Tokens are masked in output; never pass passwords or tokens as command-line arguments.
 
 Cloud disables password login (`password_login_disabled`). Sign into the target Workspace's WebUI, open browser developer tools → Application/Storage → Local Storage for that origin, and copy the `token` value. Paste it into `lbctl auth set-token --stdin` (finish stdin with EOF), or supply it through a protected stdin pipe. Treat it as a password and do not share it in logs or screenshots. The CLI does not refresh sessions: when the token expires or Core rejects a member request with 401/403, the error is `requires_member_session` (exit 3); log in again or import a fresh WebUI token. Missing tokens fail before any network request. `auth logout` removes the saved token; also unset `LANGBOT_USER_TOKEN` if exported. It does not revoke other browser sessions. Member permissions and Workspace binding are checked against `/api/v1/workspaces/current`; API-key-only system discovery endpoints are not used for member operation calls.
+
+### Upload an Artifact
+
+Upload a local file (up to 10 MiB) once to reuse it across Agent debug sessions or knowledge bases. The result includes the Artifact `id` and Core's expiry time. Use the same workspace and identity when passing that ID to another command.
+
+```sh
+lbctl artifact upload --file ./guide.pdf --yes
+```
 
 ### Collect explicit Artifacts
 

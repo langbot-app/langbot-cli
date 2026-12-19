@@ -327,6 +327,14 @@ lbctl kb document restore <kb-id> <file-id> 1 --expected-version 2 --yes
 lbctl knowledge-base ingest <uuid> --file ./document.pdf --wait
 ```
 
+如果上传文档时 Core 已返回 `artifact_id`，可以用它将已有内容入库并获取任务 ID。Core 接受同一 Workspace 中由当前账户或 API Key 持有的普通上传文档。ZIP 请先解压，再用 `--dir` 导入。
+
+普通文件入库会保留 Core 确认上传回执中可选的原件 `artifact_id`，它与上传 `file_id`、文档 UUID 和入库 `task_id` 不同。人工输出及 JSON/YAML 均会显示（单文件为 `data.artifact_id`，批量和进度记录为 `data.files[].artifact_id`），后续入库失败时也会保留。旧版 Core 或非持久化上传可能不返回此 ID。保留回执不增加请求，也不会自动将 Artifact 再次入库；需要时显式使用 `--artifact`。
+
+```sh
+lbctl knowledge-base ingest <uuid> --artifact <artifact-id> --wait
+```
+
 可重复指定 `--file`，或用 `--dir` 递归导入整个目录；二者也可合用，重复路径只提交一次：
 
 ```sh
@@ -337,7 +345,7 @@ lbctl knowledge-base ingest <uuid> --dir ./documents --wait
 
 目录扫描跳过点开头的文件、目录和符号链接；每个文件受现有 10 MiB 上传限制约束（含请求元数据）。CLI 先检查全部本地路径，再按顺序上传和提交；`--wait` 逐个等待任务，`--wait-timeout` 对每个文件分别计时。JSON/YAML 的批量结果在 `files` 保留各文件的状态、文件 ID、任务 ID 和错误，并在 `summary` 汇总；人工输出显示同样的逐文件结论。不加 `--wait` 只表示任务已提交。
 
-已确认的单文件失败会继续处理其他文件。提交结果未知、等待未完成、鉴权或权限等目标级错误会停止后续提交，保留已完成和未开始项，并返回非零退出码。默认调用重复执行会重新上传。ZIP 仍可按单文件方式提交，但 Core 只返回其中一个子任务 ID。批量 `--wait` 遇到 ZIP 会在上传前拒绝，请先解压后使用 `--dir`。
+已确认的单文件失败会继续处理其他文件。提交结果未知、等待未完成、鉴权或权限等目标级错误会停止后续提交，保留已完成和未开始项，并返回非零退出码。默认调用重复执行会重新上传。可以用 `--file archive.zip` 提交压缩包，Core 会返回其中一个文档的任务 ID。要确认所有文档都已完成入库，请先解压，再执行 `lbctl knowledge-base ingest <uuid> --dir ./documents --wait`。
 
 通过持久化进度记录，可在 CLI 重启后继续同一组入库文件。
 
@@ -347,6 +355,8 @@ lbctl knowledge-base ingest <uuid> --dir ./documents --journal ./ingest.json --r
 ```
 
 记录包含实例、Workspace、知识库、解析器、相对文件路径、大小、SHA-256、上传文件 ID、稳定文档 UUID、任务 ID 和确认阶段，仅保存进度。每次上传和提交均先持久化意图，成功后保存证据，通过原子替换和跨进程锁保护。已有记录需使用 `--resume`，恢复时要求完整文件组、内容、解析器和目标一致。
+
+新版 CLI 可恢复 v1 和 v2 进度记录。只有确认上传回执包含可用 `artifact_id`、需要保留该 ID 时，记录才从 v1 升级为 v2；未收到可用 ID 时仍写 v1。旧 CLI 可读取 v1，含原件回执的 v2 记录需要新版 CLI。恢复旧 v1 记录会复用已确认上传，不会为了获取 Artifact ID 而重新上传。
 
 恢复时保留已完成文档，复用已确认上传。已提交和结果未知的提交通过知识库文档的 `file_name` 核对原上传 ID，绑定稳定文档 UUID 后优先核对该 UUID。记录模式下的等待轮询真实文档记录，Core 重启后任务 ID 可能复用。缺少确认上传 ID、对应文档缺失或提交存在歧义时，会保留记录并以未确定结果退出。此模式需要 `knowledge_base.file.list`，输入采用独立文档，ZIP 请先解压。进度文件与锁文件放在 `--dir` 内时会自动排除。`--dry-run` 校验计划，不创建进度记录。
 
@@ -847,6 +857,14 @@ lbctl --context team --as-member whoami
 登录要求已保存的 context。密码、TOTP/恢复码均隐藏输入；`--totp` 完成 Core 返回的 challenge，密码来自 stdin 时仍需可用的控制终端输入验证码。成员 token 保存到当前 context 配置文件的可选 `user_token` 字段，凭据配置原子写入且权限为 `0600`；API Key 仍只保存环境变量引用。`LANGBOT_USER_TOKEN` 优先于保存的 token。输出会打码；不要将密码或 token 放入命令行参数。
 
 Cloud 禁用密码登录，返回 `password_login_disabled`。先登录目标 Workspace 的 WebUI，在浏览器开发者工具 → Application/Storage → 对应域名的 Local Storage 中复制 `token`，粘贴到 `lbctl auth set-token --stdin` 并以 EOF 结束，或通过受保护的 stdin 管道传入。token 等同密码，不要放进日志或截图。CLI 不自动续期：过期或成员请求被 Core 返回 401/403 时统一报 `requires_member_session`（退出码 3），需重新登录或导入新的 WebUI token；缺少 token 时发请求之前即报错。`auth logout` 清除保存的 token；若使用环境变量还需 `unset LANGBOT_USER_TOKEN`，它不会撤销其他浏览器会话。成员操作通过 `/api/v1/workspaces/current` 核验权限和 Workspace 绑定，不使用仅允许 API Key 的 system 身份探测接口。
+
+### 上传 Artifact
+
+上传一份本地文件（最大 10 MiB），可以在多个 Agent 调试会话或知识库中复用。结果包含 Artifact 的 `id` 和 Core 返回的到期时间。将该 ID 传给其他命令时，请使用相同的 Workspace 和身份。
+
+```sh
+lbctl artifact upload --file ./guide.pdf --yes
+```
 
 ### 按显式清单交付 Artifact
 

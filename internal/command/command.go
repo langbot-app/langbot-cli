@@ -752,6 +752,7 @@ func newKnowledgeBaseCommand(service *app.Service, deps Dependencies, flags *glo
 	command.AddCommand(files)
 	var filenames []string
 	var directory string
+	var artifactID string
 	var parserPluginID string
 	var journalPath string
 	var resume bool
@@ -760,8 +761,8 @@ func newKnowledgeBaseCommand(service *app.Service, deps Dependencies, flags *glo
 	var pollInterval time.Duration
 	var waitTimeout time.Duration
 	ingest := &cobra.Command{
-		Use: "ingest <knowledge-base-id>", Short: i18n.T("Upload one or more files or a directory for knowledge-base ingestion"), Args: cobra.ExactArgs(1),
-		Example: "  lbctl knowledge-base ingest <id> --file guide.pdf --file faq.md --wait\n  lbctl knowledge-base ingest <id> --dir ./documents --dry-run\n  lbctl knowledge-base ingest <id> --dir ./documents --wait",
+		Use: "ingest <knowledge-base-id>", Short: i18n.T("Ingest local documents or an existing Artifact into a knowledge base"), Args: cobra.ExactArgs(1),
+		Example: "  lbctl knowledge-base ingest <id> --file guide.pdf --file faq.md --wait\n  lbctl knowledge-base ingest <id> --dir ./documents --dry-run\n  lbctl knowledge-base ingest <id> --artifact <artifact-id> --wait",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if dryRun && wait {
 				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("--dry-run cannot be combined with --wait")))
@@ -770,29 +771,40 @@ func newKnowledgeBaseCommand(service *app.Service, deps Dependencies, flags *glo
 				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("Polling interval and wait timeout must be positive")))
 			}
 			return emitCall(deps, flags, func() (app.Result, error) {
-				if journalPath != "" || resume {
-					return service.KnowledgeBaseIngestJournal(cmd.Context(), args[0], filenames, directory, parserPluginID, journalPath, resume, dryRun, app.WaitOptions{
-						Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout,
-					}, connectionOptions(flags))
+				waitOptions := app.WaitOptions{Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout}
+				options := connectionOptions(flags)
+				if cmd.Flags().Changed("artifact") {
+					for _, local := range ingestLocalFlags {
+						if cmd.Flags().Changed(local) {
+							return app.Result{}, result.New("input", i18n.T(ingestArtifactConflict))
+						}
+					}
+					return service.KnowledgeBaseIngestArtifact(cmd.Context(), args[0], artifactID, parserPluginID, dryRun, waitOptions, options)
 				}
-				return service.KnowledgeBaseIngestFiles(cmd.Context(), args[0], filenames, directory, parserPluginID, dryRun, app.WaitOptions{
-					Wait: wait, PollInterval: pollInterval, WaitTimeout: waitTimeout,
-				}, connectionOptions(flags))
+				if journalPath != "" || resume {
+					return service.KnowledgeBaseIngestJournal(cmd.Context(), args[0], filenames, directory, parserPluginID, journalPath, resume, dryRun, waitOptions, options)
+				}
+				return service.KnowledgeBaseIngestFiles(cmd.Context(), args[0], filenames, directory, parserPluginID, dryRun, waitOptions, options)
 			})
 		},
 	}
-	ingest.Flags().StringArrayVar(&filenames, "file", nil, i18n.T("Local file; repeatable; provide this or --dir; stdin not supported"))
+	ingest.Flags().StringArrayVar(&filenames, "file", nil, i18n.T("Local document path (repeatable)"))
+	ingest.Flags().StringVar(&artifactID, "artifact", "", i18n.T("Ingest an owned Artifact by ID without re-uploading it"))
 	ingest.Flags().StringVar(&directory, "dir", "", i18n.T("Recursively import a directory, skipping dotfiles and symbolic links; can combine with --file"))
 	ingest.Flags().StringVar(&parserPluginID, "parser-plugin-id", "", i18n.T("Optional parser plugin ID"))
 	ingest.Flags().StringVar(&journalPath, "journal", "", i18n.T("Durable local ingestion progress journal"))
 	ingest.Flags().BoolVar(&resume, "resume", false, i18n.T("Resume the same input group with --journal"))
 	ingest.Flags().BoolVar(&dryRun, "dry-run", false, i18n.T("Check prerequisites without uploading or submitting"))
-	ingest.Flags().BoolVar(&wait, "wait", false, i18n.T("Wait for each input file ingestion task; batch wait does not support ZIP, extract first"))
+	ingest.Flags().BoolVar(&wait, "wait", false, i18n.T("Wait for each document to finish indexing. For ZIP archives, extract first and use --dir"))
 	ingest.Flags().DurationVar(&pollInterval, "poll-interval", time.Second, i18n.T("Task polling interval"))
 	ingest.Flags().DurationVar(&waitTimeout, "wait-timeout", 5*time.Minute, i18n.T("Local wait timeout for each file"))
 	command.AddCommand(ingest)
 	return command
 }
+
+var ingestLocalFlags = [...]string{"file", "dir", "journal", "resume"}
+
+const ingestArtifactConflict = "--artifact cannot be combined with --file, --dir, --journal or --resume"
 
 func newPluginCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
 	command := &cobra.Command{Use: "plugin", Short: i18n.T("Manage Plugins"), Args: cobra.NoArgs}

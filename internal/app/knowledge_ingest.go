@@ -40,6 +40,7 @@ type ingestJournalFile struct {
 	Size         int64  `json:"size_bytes" yaml:"size_bytes"`
 	SHA256       string `json:"sha256" yaml:"sha256"`
 	FileID       string `json:"file_id,omitempty" yaml:"file_id,omitempty"`
+	ArtifactID   string `json:"artifact_id,omitempty" yaml:"artifact_id,omitempty"`
 	DocumentUUID string `json:"document_uuid,omitempty" yaml:"document_uuid,omitempty"`
 	TaskID       string `json:"task_id,omitempty" yaml:"task_id,omitempty"`
 	Phase        string `json:"phase" yaml:"phase"`
@@ -141,14 +142,17 @@ func (s *Service) KnowledgeBaseIngestJournal(ctx context.Context, identifier str
 	if expected.InstanceUUID == "" || expected.WorkspaceUUID == "" || base["uuid"] != identifier {
 		return Result{Meta: preflight.Meta()}, result.New("incompatible", i18n.T("Ingestion journal requires a confirmed instance, Workspace and knowledge-base identity"))
 	}
+	client, target := s.writeClient(preflight)
 	if resume {
+		for index := range journal.Files {
+			journal.Files[index].ArtifactID = target.SafeArtifactID(journal.Files[index].ArtifactID)
+		}
 		if err := validateIngestJournal(journal, expected); err != nil {
 			return Result{Meta: preflight.Meta()}, err
 		}
 	} else {
 		journal = expected
 	}
-	client, target := s.writeClient(preflight)
 	run := ingestJournalRun{journal: journal, path: path, client: client, target: target, wait: wait}
 	if !dryRun && !resume {
 		if err := run.save(); err != nil {
@@ -223,7 +227,7 @@ func (run *ingestJournalRun) advance(ctx context.Context, row *ingestJournalFile
 		if err := run.save(); err != nil {
 			return err
 		}
-		fileID, err := run.client.UploadDocument(ctx, run.target, filepath.Base(file.path), content)
+		receipt, err := run.client.UploadDocument(ctx, run.target, filepath.Base(file.path), content)
 		if err != nil {
 			row.Problem = "upload_unresolved"
 			if knownIngestRejection(err) {
@@ -237,7 +241,10 @@ func (run *ingestJournalRun) advance(ctx context.Context, row *ingestJournalFile
 			return err
 		}
 		run.wrote = true
-		row.FileID, row.Phase = fileID, "uploaded"
+		row.FileID, row.ArtifactID, row.Phase = receipt.FileID, receipt.ArtifactID, "uploaded"
+		if row.ArtifactID != "" {
+			run.journal.Version = 2
+		}
 		if err := run.save(); err != nil {
 			return err
 		}
@@ -460,7 +467,7 @@ func readIngestJournal(path string, resume bool) (ingestJournal, error) {
 }
 
 func validateIngestJournal(journal, expected ingestJournal) error {
-	if journal.Version != 1 || journal.InstanceUUID != expected.InstanceUUID || journal.WorkspaceUUID != expected.WorkspaceUUID || journal.KnowledgeBase != expected.KnowledgeBase || journal.Parser != expected.Parser || len(journal.Files) != len(expected.Files) {
+	if (journal.Version != 1 && journal.Version != 2) || journal.InstanceUUID != expected.InstanceUUID || journal.WorkspaceUUID != expected.WorkspaceUUID || journal.KnowledgeBase != expected.KnowledgeBase || journal.Parser != expected.Parser || len(journal.Files) != len(expected.Files) {
 		return result.New("precondition", i18n.T("Ingestion journal target, parser or input group changed"))
 	}
 	inputs := make(map[string]ingestJournalFile, len(expected.Files))
@@ -474,10 +481,13 @@ func validateIngestJournal(journal, expected ingestJournal) error {
 			return result.New("precondition", i18n.T("Ingestion journal input paths, sizes or content hashes changed"))
 		}
 		delete(inputs, key)
+		if journal.Version == 1 && row.ArtifactID != "" {
+			return result.New("input", i18n.T("Ingestion journal contains an inconsistent confirmation phase"))
+		}
 		valid := false
 		switch row.Phase {
 		case "planned", "upload_intent":
-			valid = row.FileID == "" && row.DocumentUUID == "" && row.TaskID == ""
+			valid = row.FileID == "" && row.ArtifactID == "" && row.DocumentUUID == "" && row.TaskID == ""
 		case "uploaded":
 			valid = row.FileID != "" && row.DocumentUUID == "" && row.TaskID == ""
 		case "store_intent", "submitted":
@@ -545,13 +555,13 @@ func (s *Service) KnowledgeBaseIngestFiles(ctx context.Context, identifier strin
 	if err != nil {
 		return Result{}, err
 	}
-	if directory == "" && len(files) == 1 {
-		return s.KnowledgeBaseIngest(ctx, identifier, files[0].path, parser, dryRun, wait, options)
-	}
 	for _, file := range files {
 		if wait.Wait && strings.EqualFold(filepath.Ext(file.path), ".zip") {
-			return Result{}, result.New("input", i18n.T("Batch --wait cannot confirm every task inside ZIP; extract it first and import with --dir"))
+			return Result{}, result.New("input", i18n.T("Core returns only one task ID for a ZIP archive. To wait for every document, extract it and use --dir"))
 		}
+	}
+	if directory == "" && len(files) == 1 {
+		return s.KnowledgeBaseIngest(ctx, identifier, files[0].path, parser, dryRun, wait, options)
 	}
 	preflight, base, err := s.prepareKnowledgeBaseIngest(ctx, identifier, wait.Wait && !dryRun, options)
 	if err != nil {
@@ -654,9 +664,57 @@ func (s *Service) prepareKnowledgeBaseIngest(ctx context.Context, identifier str
 	return preflight, base, err
 }
 
+// KnowledgeBaseIngestArtifact promotes an owned Artifact directly into a knowledge base.
+func (s *Service) KnowledgeBaseIngestArtifact(ctx context.Context, identifier, artifactID, parser string, dryRun bool, wait WaitOptions, options CheckOptions) (Result, error) {
+	if err := api.ValidateResourceID(artifactID); err != nil {
+		return Result{}, err
+	}
+	// The Artifact write is exposed on the native HTTP route, outside the public
+	// operation catalog. The normal write preflight still guards the Workspace and permissions.
+	preflight, err := s.WritePreflight(ctx, "knowledge_base.get", options)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	client, target := s.writeClient(preflight)
+	if wait.Wait {
+		if err := requireCapability(preflight, "task.get"); err != nil {
+			return Result{Meta: preflight.Meta()}, err
+		}
+	}
+	base, err := client.KnowledgeBase(ctx, target, identifier)
+	if err != nil {
+		return Result{Meta: preflight.Meta()}, err
+	}
+	data := map[string]any{"knowledge_base": base, "artifact_id": artifactID}
+	value := Result{Data: data, Meta: preflight.Meta()}
+	if dryRun {
+		name, err := client.CheckKnowledgeArtifact(ctx, target, identifier, artifactID)
+		if err != nil {
+			return value, err
+		}
+		if strings.EqualFold(filepath.Ext(name), ".zip") {
+			return value, result.New("input", i18n.T("ZIP Artifacts cannot be ingested. Extract the archive and use --dir"))
+		}
+		data["operation"], data["dry_run"], data["server_write"] = "knowledge_base.ingest", true, false
+		data["preconditions_confirmed"], data["business_validation"], data["name"] = true, "not_run", name
+		return value, nil
+	}
+	taskID, err := client.KnowledgeBaseStoreArtifact(ctx, target, identifier, artifactID, parser)
+	if err != nil {
+		if knownIngestRejection(err) {
+			data["step"], data["submitted"], data["server_write"] = "store_failed", false, false
+		} else {
+			data["step"], data["submitted"], data["submission_result"] = "store_unknown", "unknown", "unknown"
+		}
+		return value, err
+	}
+	data["server_write"], data["preflight_confirmed"] = true, true
+	return s.knowledgeIngestSubmitted(ctx, preflight, data, taskID, wait)
+}
+
 func collectIngestFiles(ctx context.Context, filenames []string, directory string) ([]ingestFile, error) {
 	if len(filenames) == 0 && directory == "" {
-		return nil, result.New("input", i18n.T("Provide at least one --file or --dir; --file is repeatable"))
+		return nil, result.New("input", i18n.T("Provide --file, --dir or --artifact"))
 	}
 	files := []ingestFile{}
 	seen := map[string]bool{}

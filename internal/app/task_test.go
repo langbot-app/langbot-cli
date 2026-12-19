@@ -43,6 +43,7 @@ type knowledgeJournalFixture struct {
 	storeStatus        int
 	documentStatus     string
 	unknownUpload      bool
+	artifactID         any
 	unknownStore       bool
 	omitDocument       bool
 	documents          []any
@@ -127,7 +128,11 @@ func (fixture *knowledgeJournalFixture) serveHTTP(w http.ResponseWriter, request
 		if err != nil || string(content) != "journal document" || header.Filename != filepath.Base(fixture.file) {
 			fixture.t.Errorf("upload content=%q name=%s err=%v", content, header.Filename, err)
 		}
-		write(map[string]any{"file_id": fmt.Sprintf("upload-%d", fixture.uploads)})
+		receipt := map[string]any{"file_id": fmt.Sprintf("upload-%d", fixture.uploads)}
+		if fixture.artifactID != nil {
+			receipt["artifact_id"] = fixture.artifactID
+		}
+		write(receipt)
 	case "/api/v1/knowledge/bases/kb-a/files":
 		if request.Method == http.MethodGet {
 			write(map[string]any{"files": fixture.documents})
@@ -220,6 +225,116 @@ func TestKnowledgeJournalRecordsEvidenceAndSkipsCompletedWrites(t *testing.T) {
 	}
 	if _, err := fixture.run(false, WaitOptions{}); result.AsError(err).Kind != "precondition" {
 		t.Fatalf("existing journal overwritten: %v", err)
+	}
+}
+
+func TestKnowledgeJournalOptionalArtifactReceiptVersionsAndRecovery(t *testing.T) {
+	for _, member := range []bool{false, true} {
+		for _, test := range []struct {
+			name    string
+			id      any
+			version int
+			wantID  string
+		}{
+			{"legacy", nil, 1, ""}, {"durable", "art_original", 2, "art_original"},
+			{"wrong type", 123, 1, ""}, {"unsafe", "../art_original", 1, ""},
+			{"key echo", "journal-api-secret", 1, ""},
+		} {
+			t.Run(fmt.Sprintf("member=%t/%s", member, test.name), func(t *testing.T) {
+				fixture := newKnowledgeJournalFixture(t)
+				fixture.member, fixture.artifactID = member, test.id
+				if member && test.name == "key echo" {
+					fixture.artifactID = "journal-member-token"
+				}
+				ctx := context.Background()
+				if member {
+					ctx = config.AsMember(ctx)
+				}
+				call := func(resume bool) (Result, error) {
+					return fixture.service.KnowledgeBaseIngestJournal(ctx, "kb-a", []string{fixture.file}, "", "parser-a", fixture.path, resume, false, WaitOptions{}, CheckOptions{Context: "production", ContextSet: true})
+				}
+				for _, resume := range []bool{false, true} {
+					value, err := call(resume)
+					journal := fixture.journal()
+					rows := value.Data.(map[string]any)["files"].([]ingestJournalFile)
+					if err != nil || journal.Version != test.version || rows[0].ArtifactID != test.wantID || journal.Files[0].ArtifactID != test.wantID || fixture.uploads != 1 || fixture.stores != 1 {
+						t.Fatalf("resume=%t journal=%+v value=%+v err=%v writes=%d/%d", resume, journal, value, err, fixture.uploads, fixture.stores)
+					}
+					content, _ := os.ReadFile(fixture.path)
+					if test.wantID == "" && strings.Contains(string(content), "artifact_id") {
+						t.Fatalf("legacy journal gained optional field: %s", content)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestKnowledgeJournalArtifactReceiptSurvivesLaterFailures(t *testing.T) {
+	for _, mode := range []string{"store rejected", "store unknown", "document failed", "upload unknown"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newKnowledgeJournalFixture(t)
+			fixture.artifactID = "art_original"
+			switch mode {
+			case "store rejected":
+				fixture.storeStatus = http.StatusBadRequest
+			case "store unknown":
+				fixture.unknownStore = true
+			case "document failed":
+				fixture.documentStatus = "failed"
+			case "upload unknown":
+				fixture.unknownUpload = true
+			}
+			value, err := fixture.run(false, WaitOptions{})
+			if err == nil {
+				t.Fatal("expected failure")
+			}
+			journal := fixture.journal()
+			row := value.Data.(map[string]any)["files"].([]ingestJournalFile)[0]
+			if mode == "upload unknown" {
+				if journal.Version != 1 || row.ArtifactID != "" || row.FileID != "" {
+					t.Fatalf("invented receipt: %+v", journal)
+				}
+			} else if journal.Version != 2 || row.ArtifactID != "art_original" || row.FileID != "upload-1" {
+				t.Fatalf("lost receipt: %+v", journal)
+			}
+			fixture.storeStatus = 0
+			_, _ = fixture.run(true, WaitOptions{})
+			wantStores := 1
+			if mode == "store rejected" {
+				wantStores = 2
+			}
+			if mode == "upload unknown" {
+				wantStores = 0
+			}
+			if fixture.uploads != 1 || fixture.stores != wantStores {
+				t.Fatalf("unexpected writes: %d/%d", fixture.uploads, fixture.stores)
+			}
+		})
+	}
+}
+
+func TestKnowledgeJournalV1PlannedUploadUpgradesOnlyAtConfirmedArtifact(t *testing.T) {
+	fixture := newKnowledgeJournalFixture(t)
+	fixture.artifactID = "art_original"
+	journal := ingestJournal{Version: 1, InstanceUUID: "instance-a", WorkspaceUUID: "workspace-a", KnowledgeBase: "kb-a", Parser: "parser-a", Files: []ingestJournalFile{
+		{Path: "documents/a.txt", Size: 16, SHA256: ingestContentHash([]byte("journal document")), Phase: "planned"},
+	}}
+	if err := (&ingestJournalRun{journal: journal, path: fixture.path}).save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.run(true, WaitOptions{}); err != nil || fixture.journal().Version != 2 || fixture.journal().Files[0].ArtifactID != "art_original" || fixture.uploads != 1 || fixture.stores != 1 {
+		t.Fatalf("upgrade: %+v err=%v writes=%d/%d", fixture.journal(), err, fixture.uploads, fixture.stores)
+	}
+	// Optional receipt data in a local journal must not echo the current credential.
+	journal = fixture.journal()
+	journal.Files[0].ArtifactID = "journal-api-secret"
+	if err := (&ingestJournalRun{journal: journal, path: fixture.path}).save(); err != nil {
+		t.Fatal(err)
+	}
+	value, err := fixture.run(true, WaitOptions{})
+	if err != nil || value.Data.(map[string]any)["files"].([]ingestJournalFile)[0].ArtifactID != "" || fixture.uploads != 1 || fixture.stores != 1 {
+		t.Fatalf("unsafe resumed receipt: %+v err=%v", value, err)
 	}
 }
 
@@ -768,7 +883,7 @@ func TestKnowledgeBaseIngestRunsUploadAndStoreOnce(t *testing.T) {
 			if err := request.ParseMultipartForm(1 << 20); err != nil {
 				t.Fatalf("ParseMultipartForm() error = %v", err)
 			}
-			fmt.Fprint(w, `{"code":0,"data":{"file_id":"file-a"}}`)
+			fmt.Fprint(w, `{"code":0,"data":{"file_id":"file-a","artifact_id":"art_original"}}`)
 		case "/api/v1/knowledge/bases/kb-a/files":
 			storeCalls++
 			fmt.Fprint(w, `{"code":0,"data":{"task_id":17}}`)
@@ -796,7 +911,7 @@ func TestKnowledgeBaseIngestRunsUploadAndStoreOnce(t *testing.T) {
 		t.Fatalf("KnowledgeBaseIngest() error = %v", err)
 	}
 	data := value.Data.(map[string]any)
-	if data["step"] != "completed" || data["file_id"] != "file-a" || data["task_id"] != "17" {
+	if data["step"] != "completed" || data["file_id"] != "file-a" || data["artifact_id"] != "art_original" || data["task_id"] != "17" {
 		t.Fatalf("KnowledgeBaseIngest() data = %#v", data)
 	}
 	if uploadCalls != 1 || storeCalls != 1 {
@@ -845,7 +960,7 @@ func TestKnowledgeBaseIngestPreservesPartialAndUnknownSubmissionState(t *testing
 					return taskResponse(`{"code":0,"data":{"base":{"uuid":"kb-a","name":"KB"}}}`), nil
 				case "/api/v1/files/documents":
 					uploadCalls.Add(1)
-					return taskResponse(`{"code":0,"data":{"file_id":"file-a"}}`), nil
+					return taskResponse(`{"code":0,"data":{"file_id":"file-a","artifact_id":"art_original"}}`), nil
 				case "/api/v1/knowledge/bases/kb-a/files":
 					storeCalls.Add(1)
 					return test.storeResponse, test.storeError
@@ -870,7 +985,7 @@ func TestKnowledgeBaseIngestPreservesPartialAndUnknownSubmissionState(t *testing
 				t.Fatalf("error = %+v, want type %q", failure, test.wantType)
 			}
 			data := value.Data.(map[string]any)
-			if data["step"] != test.wantStep || data["submitted"] != test.wantSubmitted || data["file_id"] != "file-a" {
+			if data["step"] != test.wantStep || data["submitted"] != test.wantSubmitted || data["file_id"] != "file-a" || data["artifact_id"] != "art_original" {
 				t.Fatalf("data = %#v", data)
 			}
 			if uploadCalls.Load() != 1 || storeCalls.Load() != 1 {
@@ -959,7 +1074,7 @@ func TestCollectIngestFilesRecursesDeduplicatesAndSkipsDotEntries(t *testing.T) 
 func TestKnowledgeBatchRejectsInvalidInputsBeforeAnyRequest(t *testing.T) {
 	dir := t.TempDir()
 	valid := filepath.Join(dir, "valid.txt")
-	archive := filepath.Join(dir, "archive.zip")
+	archive := filepath.Join(dir, "archive.ZIP")
 	large := filepath.Join(dir, "large.pdf")
 	for _, path := range []string{valid, archive, large} {
 		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
@@ -989,6 +1104,7 @@ func TestKnowledgeBatchRejectsInvalidInputsBeforeAnyRequest(t *testing.T) {
 		{"directory as file", []string{valid, dir}, "", false},
 		{"file as directory", nil, valid, false},
 		{"empty directory", nil, empty, false},
+		{"archive single file wait", []string{archive}, "", true},
 		{"archive batch wait", []string{valid, archive}, "", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1000,6 +1116,9 @@ func TestKnowledgeBatchRejectsInvalidInputsBeforeAnyRequest(t *testing.T) {
 			_, err := service.KnowledgeBaseIngestFiles(context.Background(), "kb-a", test.files, test.dir, "", false, WaitOptions{Wait: test.wait}, CheckOptions{})
 			if result.AsError(err).Kind != "input" || requests != 0 {
 				t.Fatalf("err=%v requests=%d", err, requests)
+			}
+			if test.wait && !strings.Contains(err.Error(), "--dir") {
+				t.Fatalf("missing archive recovery instructions: %v", err)
 			}
 		})
 	}
@@ -1055,7 +1174,7 @@ func TestKnowledgeBatchKeepsPerFileOutcomesAndUsesOnePreflight(t *testing.T) {
 					if err != nil || string(content) != header.Filename || header.Filename != filepath.Base(paths[uploads-1]) {
 						t.Fatalf("upload mismatch: %q %q %v", content, header.Filename, err)
 					}
-					return taskResponse(fmt.Sprintf(`{"code":0,"data":{"file_id":"file-%d"}}`, uploads)), nil
+					return taskResponse(fmt.Sprintf(`{"code":0,"data":{"file_id":"file-%d","artifact_id":"art_original-%d"}}`, uploads, uploads)), nil
 				case "/api/v1/knowledge/bases/kb-a/files":
 					stores++
 					var body map[string]any
@@ -1109,6 +1228,13 @@ func TestKnowledgeBatchKeepsPerFileOutcomesAndUsesOnePreflight(t *testing.T) {
 			for index, want := range test.want {
 				if rows[index]["status"] != want {
 					t.Fatalf("row %d: want %s got %#v (err=%v)", index, want, rows[index], err)
+				}
+				if index < uploads {
+					if rows[index]["artifact_id"] != fmt.Sprintf("art_original-%d", index+1) {
+						t.Fatalf("receipt belongs to wrong input: %#v", rows[index])
+					}
+				} else if _, exists := rows[index]["artifact_id"]; exists {
+					t.Fatalf("unuploaded input has receipt: %#v", rows[index])
 				}
 			}
 			wantError := test.want[1] == "failed" || test.want[1] == "unknown" || test.want[1] == "pending" || test.name == "cancel"

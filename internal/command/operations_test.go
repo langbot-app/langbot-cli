@@ -2593,7 +2593,7 @@ func TestUploadOperations(t *testing.T) {
 				if operationPreflight(writer, request, true) {
 					return
 				}
-				want := map[string]string{"plugin.config_file.upload": "/api/v1/plugins/config-files", "file.image.upload": "/api/v1/files/images", "skill.zip.preview": "/api/v1/skills/install/upload/preview"}[identifier]
+				want := map[string]string{"artifact.create": "/api/v1/artifacts", "plugin.config_file.upload": "/api/v1/plugins/config-files", "file.image.upload": "/api/v1/files/images", "skill.zip.preview": "/api/v1/skills/install/upload/preview"}[identifier]
 				if request.URL.Path != want || request.Method != "POST" {
 					t.Errorf("unexpected %s %s", request.Method, request.URL.Path)
 					writer.WriteHeader(404)
@@ -2610,11 +2610,15 @@ func TestUploadOperations(t *testing.T) {
 					}
 				}
 				calls++
-				fmt.Fprint(writer, `{"code":0,"data":{}}`)
+				if identifier == "artifact.create" {
+					fmt.Fprint(writer, `{"code":0,"data":{"id":"art_example","expires_at":"2026-12-03T00:00:00Z"}}`)
+				} else {
+					fmt.Fprint(writer, `{"code":0,"data":{}}`)
+				}
 			}))
 			defer server.Close()
 			code, output := operationCLI(t, server, "", append(strings.Fields(path), "--file", filename, "--yes")...)
-			if code != 0 || calls != 1 {
+			if code != 0 || calls != 1 || identifier == "artifact.create" && !strings.Contains(output, "art_example") {
 				t.Fatalf("code=%d calls=%d %s", code, calls, output)
 			}
 		})
@@ -2765,6 +2769,33 @@ func TestAudioModelRoutesAreProbed(t *testing.T) {
 				t.Fatalf("%s available=%t code=%d %s", modelType, available, code, output)
 			}
 		}
+	}
+}
+
+func TestArtifactUploadRequiresConfirmationAndReportsUnknownWrite(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "guide.md")
+	if err := os.WriteFile(filename, []byte("guide"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if operationPreflight(w, r, true) {
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/artifacts" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		calls.Add(1)
+		fmt.Fprint(w, `{"code":0,"data":{}}`)
+	}))
+	defer server.Close()
+	args := []string{"artifact", "upload", "--file", filename}
+	if code, output := operationCLI(t, server, "", args...); code == 0 || calls.Load() != 0 {
+		t.Fatalf("uploaded without confirmation: %d %s", code, output)
+	}
+	code, output := operationCLI(t, server, "", append(args, "--yes")...)
+	if code == 0 || calls.Load() != 1 || !strings.Contains(output, "result_unknown") {
+		t.Fatalf("unconfirmed upload response: calls=%d code=%d %s", calls.Load(), code, output)
 	}
 }
 

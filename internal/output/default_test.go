@@ -33,8 +33,8 @@ func TestJournalIngestOutputShowsConfirmationPhases(t *testing.T) {
 		"batch": true, "operation": "knowledge_base.ingest", "journal": "progress.json",
 		"summary": map[string]int{"total": 4, "completed": 1, "submitted": 0, "uploaded": 1, "planned": 1, "failed": 0, "unresolved": 1},
 		"files": []map[string]any{
-			{"path": "docs/a.txt", "phase": "completed", "document_uuid": "document-a", "task_id": "1"},
-			{"path": "docs/b.txt", "phase": "uploaded"},
+			{"path": "docs/a.txt", "phase": "completed", "document_uuid": "document-a", "task_id": "1", "artifact_id": "art_complete"},
+			{"path": "docs/b.txt", "phase": "uploaded", "artifact_id": "art_uploaded"},
 			{"path": "docs/c.txt", "phase": "planned"},
 			{"path": "docs/d.txt", "phase": "store_intent", "problem": "submission_unresolved"},
 		},
@@ -42,7 +42,7 @@ func TestJournalIngestOutputShowsConfirmationPhases(t *testing.T) {
 	if err := RenderCommand(&out, value, FormatDefault, "knowledge-base.ingest"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"progress.json", "已完成", "已上传", "待上传", "结果未知", "docs/a.txt", "docs/d.txt"} {
+	for _, want := range []string{"progress.json", "已完成", "已上传", "待上传", "结果未知", "docs/a.txt", "docs/d.txt", "art_complete", "art_uploaded"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing journal phase %q: %s", want, out.String())
 		}
@@ -55,15 +55,15 @@ func TestBatchIngestOutputKeepsPartialResultsVisible(t *testing.T) {
 		"batch": true, "operation": "knowledge_base.ingest", "dry_run": false,
 		"summary": map[string]int{"total": 3, "completed": 1, "submitted": 0, "failed": 0, "unknown": 0, "pending": 1, "not_started": 1},
 		"files": []map[string]any{
-			{"path": "docs/a.txt", "status": "completed", "task_id": "17"},
-			{"path": "docs/b.txt", "status": "pending", "task_id": "18", "error": map[string]any{"type": "wait_timeout", "message": "等待异步任务超时"}},
+			{"path": "docs/a.txt", "status": "completed", "task_id": "17", "artifact_id": "art_complete"},
+			{"path": "docs/b.txt", "status": "pending", "task_id": "18", "artifact_id": "art_pending", "error": map[string]any{"type": "wait_timeout", "message": "等待异步任务超时"}},
 			{"path": "docs/c.txt", "status": "not_started"},
 		},
 	}}
 	if err := RenderCommand(&out, value, FormatDefault, "knowledge-base.ingest"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"已完成 1", "等待未完成 1", "未开始 1", "docs/a.txt", "任务 17", "任务 18", "等待异步任务超时", "docs/c.txt"} {
+	for _, want := range []string{"已完成 1", "等待未完成 1", "未开始 1", "docs/a.txt", "任务 17", "任务 18", "等待异步任务超时", "docs/c.txt", "art_complete", "art_pending"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q: %s", want, out.String())
 		}
@@ -78,6 +78,26 @@ func TestBatchIngestOutputKeepsPartialResultsVisible(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "批量预检未完成") || strings.Contains(out.String(), "预检通过") {
 		t.Fatalf("incomplete dry-run reported as success: %s", out.String())
+	}
+}
+
+func TestSingleIngestOutputDistinguishesConfirmedUploadIdentifiers(t *testing.T) {
+	value := map[string]any{"ok": false, "error": map[string]any{"type": "task_failed", "message": "Indexing failed"}, "data": map[string]any{
+		"operation": "knowledge_base.ingest", "step": "task_failed", "file_id": "upload-a", "artifact_id": "art_original", "task_id": "17", "submitted": true,
+	}}
+	for _, format := range []string{FormatDefault, FormatJSON, FormatYAML} {
+		var out bytes.Buffer
+		if err := RenderCommand(&out, value, format, "knowledge-base.ingest"); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"upload-a", "art_original", "17"} {
+			if !strings.Contains(out.String(), id) {
+				t.Fatalf("format=%v lost %s: %s", format, id, out.String())
+			}
+		}
+		if format == FormatDefault && !strings.Contains(out.String(), "Artifact ID") {
+			t.Fatalf("missing explicit Artifact label: %s", out.String())
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import "github.com/langbot-app/langbot-cli/internal/i18n"
 
 // Labels apply only to human rendering. Protocol keys and resource names stay unchanged.
 var humanFieldLabels = map[string]string{
+	"artifact_id":               i18n.Source("Artifact ID"),
 	"handling":                  i18n.Source("Handling"),
 	"policy_layer":              i18n.Source("Policy layer"),
 	"policy_item":               i18n.Source("Policy item"),

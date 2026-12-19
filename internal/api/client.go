@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/langbot-app/langbot-cli/internal/clientidentity"
 	"github.com/langbot-app/langbot-cli/internal/endpoint"
@@ -553,14 +555,31 @@ func ValidateDocumentUpload(filename string, size int64) error {
 	return err
 }
 
-// UploadDocument uploads one immutable document snapshot and returns its server file ID.
-func (c Client) UploadDocument(ctx context.Context, target Target, filename string, content []byte) (string, error) {
+// DocumentUploadReceipt contains confirmed identifiers from one document upload.
+type DocumentUploadReceipt struct {
+	FileID     string
+	ArtifactID string
+}
+
+// SafeArtifactID returns an optional, displayable Artifact reference or an empty string.
+func (target Target) SafeArtifactID(value any) string {
+	id, ok := value.(string)
+	if !ok || strings.TrimSpace(id) != id || utf8.RuneCountInString(id) > 64 ||
+		strings.Contains(id, "***") || strings.IndexFunc(id, unicode.IsControl) >= 0 ||
+		containsSecret(id, target.secret()) || ValidateResourceID(id) != nil {
+		return ""
+	}
+	return id
+}
+
+// UploadDocument retains confirmed upload identifiers without another request.
+func (c Client) UploadDocument(ctx context.Context, target Target, filename string, content []byte) (DocumentUploadReceipt, error) {
 	if content == nil {
-		return "", result.New("input", i18n.T("Upload file must not be empty"))
+		return DocumentUploadReceipt{}, result.New("input", i18n.T("Upload file must not be empty"))
 	}
 	form, err := prepareDocumentUpload(filename, int64(len(content)))
 	if err != nil {
-		return "", err
+		return DocumentUploadReceipt{}, err
 	}
 	newReader := func() io.Reader {
 		return io.MultiReader(bytes.NewReader(form.header), bytes.NewReader(content), bytes.NewReader(form.trailer))
@@ -568,13 +587,13 @@ func (c Client) UploadDocument(ctx context.Context, target Target, filename stri
 	body := replayableBody{Reader: newReader(), length: form.length, newReader: newReader}
 	resp, err := c.writeMultipart(ctx, target, documentUploadPath, body, form.contentType)
 	if err != nil {
-		return "", err
+		return DocumentUploadReceipt{}, err
 	}
 	fileID, ok := stringValue(resp.Data["file_id"])
 	if !ok || strings.TrimSpace(fileID) == "" || containsSecret(fileID, target.secret()) {
-		return "", writeUnknown(&result.Error{HTTPStatus: resp.StatusCode, RequestID: responseRequestID(resp.Header, resp.Body, target.secret())})
+		return DocumentUploadReceipt{}, writeUnknown(&result.Error{HTTPStatus: resp.StatusCode, RequestID: responseRequestID(resp.Header, resp.Body, target.secret())})
 	}
-	return fileID, nil
+	return DocumentUploadReceipt{FileID: fileID, ArtifactID: target.SafeArtifactID(resp.Data["artifact_id"])}, nil
 }
 
 // KnowledgeBaseStoreFile 提交已上传文件到知识库，返回异步任务 ID。
@@ -583,11 +602,51 @@ func (c Client) KnowledgeBaseStoreFile(ctx context.Context, target Target, ident
 	if err != nil {
 		return "", err
 	}
-	body := map[string]any{"file_id": fileID}
+	return c.submitKnowledgeFile(ctx, target, path+"/files", map[string]any{"file_id": fileID}, parserPluginID)
+}
+
+// KnowledgeBaseStoreArtifact submits an existing Artifact without transferring its bytes.
+func (c Client) KnowledgeBaseStoreArtifact(ctx context.Context, target Target, identifier, artifactID, parserPluginID string) (string, error) {
+	path, err := resourcePath(knowledgeBasesPath, identifier)
+	if err != nil {
+		return "", err
+	}
+	return c.submitKnowledgeFile(ctx, target, path+"/files/artifact", map[string]any{"artifact_id": artifactID}, parserPluginID)
+}
+
+// CheckKnowledgeArtifact verifies the native POST route and reads only the source metadata.
+func (c Client) CheckKnowledgeArtifact(ctx context.Context, target Target, identifier, artifactID string) (string, error) {
+	kbPath, err := resourcePath(knowledgeBasesPath, identifier)
+	if err != nil {
+		return "", err
+	}
+	if err := c.checkPostRoute(ctx, target, kbPath+"/files/artifact"); err != nil {
+		return "", err
+	}
+	path, err := resourcePath("/api/v1/artifacts", artifactID)
+	if err != nil {
+		return "", err
+	}
+	value, err := c.applicationJSON(ctx, target, http.MethodGet, path, nil, false)
+	if err != nil {
+		return "", err
+	}
+	metadata, _ := value.(map[string]any)
+	name, _ := metadata["name"].(string)
+	if metadata["id"] != artifactID || strings.TrimSpace(name) == "" {
+		return "", result.New("incompatible", i18n.T("Invalid Artifact metadata identity or name"))
+	}
+	if metadata["source"] != "upload" {
+		return "", result.New("precondition", i18n.T("Knowledge ingestion requires a plain upload owned by the current account or API key"))
+	}
+	return name, nil
+}
+
+func (c Client) submitKnowledgeFile(ctx context.Context, target Target, path string, body map[string]any, parserPluginID string) (string, error) {
 	if parserPluginID != "" {
 		body["parser_plugin_id"] = parserPluginID
 	}
-	resp, err := c.write(ctx, target, http.MethodPost, path+"/files", body)
+	resp, err := c.write(ctx, target, http.MethodPost, path, body)
 	if err != nil {
 		return "", err
 	}
@@ -1676,6 +1735,9 @@ func knownWritePath(method, path string) bool {
 		return true
 	}
 	if method == http.MethodPost && path == documentUploadPath {
+		return true
+	}
+	if method == http.MethodPost && nestedPathParts(path, knowledgeBasesPath, 1, []string{"files", "artifact"}) {
 		return true
 	}
 	if method == http.MethodPost && (path == providersPath || path == llmModelsPath || path == embeddingModelsPath || path == rerankModelsPath || path == asrModelsPath || path == ttsModelsPath) {

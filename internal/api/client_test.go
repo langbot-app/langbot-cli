@@ -453,9 +453,9 @@ func TestTaskAndKnowledgeBaseClientMethods(t *testing.T) {
 	if err != nil || taskID != "18" {
 		t.Fatalf("KnowledgeBaseStoreFile() = %q, error = %v", taskID, err)
 	}
-	fileID, err := client.UploadDocument(context.Background(), target, "sample.txt", []byte("hello"))
-	if err != nil || fileID != "file-a" {
-		t.Fatalf("UploadDocument() = %q, error = %v", fileID, err)
+	receipt, err := client.UploadDocument(context.Background(), target, "sample.txt", []byte("hello"))
+	if err != nil || receipt.FileID != "file-a" || receipt.ArtifactID != "" {
+		t.Fatalf("UploadDocument() = %+v, error = %v", receipt, err)
 	}
 	want := []string{
 		"/api/v1/system/tasks/17",

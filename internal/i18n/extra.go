@@ -2,6 +2,12 @@ package i18n
 
 func init() {
 	for key, value := range map[string]string{
+		"Artifact ID": "Artifact ID", "  Artifact ID %s": "  原件 Artifact ID %s",
+		"Knowledge ingestion requires a plain upload owned by the current account or API key": "知识库入库需要由当前账户或 API Key 持有的普通上传文档",
+		"Ingest an owned Artifact by ID without re-uploading it":                              "使用已有 Artifact 的 ID 入库，免去重复上传",
+		"--artifact cannot be combined with --file, --dir, --journal or --resume":             "--artifact 不能与 --file、--dir、--journal 或 --resume 同时使用",
+		"Invalid Artifact metadata identity or name":                                          "Artifact 元数据的 ID 或名称无效",
+		"ZIP Artifacts cannot be ingested. Extract the archive and use --dir":                 "ZIP Artifact 无法直接入库，请先解压并使用 --dir",
 		"Metadata ID": "元数据 ID", "Received SHA-256": "接收内容 SHA-256", "Received bytes": "接收字节数",
 		"Manifest occurrences":                                                                 "清单出现次数",
 		"Collect explicitly listed Artifacts into a directory":                                 "将清单明示的 Artifact 收取到目录",

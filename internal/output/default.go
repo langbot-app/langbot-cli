@@ -474,6 +474,11 @@ func renderIngestBatch(w io.Writer, data map[string]any) error {
 				return err
 			}
 		}
+		if id, ok := row["artifact_id"]; ok {
+			if _, err := fmt.Fprintf(w, i18n.T("  Artifact ID %s"), displayCell(id)); err != nil {
+				return err
+			}
+		}
 		if detail, ok := row["error"].(map[string]any); ok {
 			if _, err := fmt.Fprintf(w, "  %s", displayCell(detail["message"])); err != nil {
 				return err
@@ -907,7 +912,7 @@ func renderAction(w io.Writer, data map[string]any) error {
 			return err
 		}
 	}
-	keys := []string{"operation", "action", "changed", "version", "profile", "endpoint", "dir", "image", "uuid", "model_uuid", "provider_uuid", "skill_name", "name", "author", "plugin_name", "server_name", "path", "file_id", "task_id", "model_type", "dry_run", "executed", "step", "submitted", "submission_result", "server_write", "verified", "server_cancelled", "delete_data", "business_validation"}
+	keys := []string{"operation", "action", "changed", "version", "profile", "endpoint", "dir", "image", "uuid", "model_uuid", "provider_uuid", "skill_name", "name", "author", "plugin_name", "server_name", "path", "file_id", "artifact_id", "task_id", "model_type", "dry_run", "executed", "step", "submitted", "submission_result", "server_write", "verified", "server_cancelled", "delete_data", "business_validation"}
 	if err := renderFields(w, data, keys); err != nil {
 		return err
 	}

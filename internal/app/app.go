@@ -735,7 +735,7 @@ func (s *Service) ingestKnowledgeBaseFile(ctx context.Context, identifier, filen
 	if err != nil {
 		return Result{Data: map[string]any{"step": "validated", "knowledge_base": base}, Meta: preflight.Meta()}, err
 	}
-	fileID, err := client.UploadDocument(ctx, target, filepath.Base(filename), content)
+	receipt, err := client.UploadDocument(ctx, target, filepath.Base(filename), content)
 	if err != nil {
 		data := map[string]any{"step": "validated", "knowledge_base": base}
 		if result.AsError(err).Type == "result_unknown" {
@@ -746,12 +746,15 @@ func (s *Service) ingestKnowledgeBaseFile(ctx context.Context, identifier, filen
 	data := map[string]any{
 		"step":                "uploaded",
 		"knowledge_base":      base,
-		"file_id":             fileID,
+		"file_id":             receipt.FileID,
 		"server_write":        true,
 		"submitted":           false,
 		"preflight_confirmed": true,
 	}
-	taskID, err := client.KnowledgeBaseStoreFile(ctx, target, identifier, fileID, parserPluginID)
+	if receipt.ArtifactID != "" {
+		data["artifact_id"] = receipt.ArtifactID
+	}
+	taskID, err := client.KnowledgeBaseStoreFile(ctx, target, identifier, receipt.FileID, parserPluginID)
 	if err != nil {
 		failure := result.AsError(err)
 		if failure.Type == "result_unknown" {
@@ -770,12 +773,17 @@ func (s *Service) ingestKnowledgeBaseFile(ctx context.Context, identifier, filen
 		data["submission_result"] = "unknown"
 		return Result{Data: data, Meta: preflight.Meta()}, err
 	}
+	return s.knowledgeIngestSubmitted(ctx, preflight, data, taskID, wait)
+}
+
+func (s *Service) knowledgeIngestSubmitted(ctx context.Context, preflight WritePreflight, data map[string]any, taskID string, wait WaitOptions) (Result, error) {
 	data["step"] = "submitted"
 	data["submitted"] = true
 	data["task_id"] = taskID
 	if !wait.Wait {
 		return Result{Data: data, Meta: preflight.Meta()}, nil
 	}
+	client, target := s.writeClient(preflight)
 	task, waitErr := waitForTask(ctx, client, target, taskID, wait)
 	data["task"] = task
 	if waitErr != nil {
