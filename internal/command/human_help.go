@@ -234,7 +234,7 @@ func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFl
 		name := commandPath(cmd)
 		meta := schemaMetaByName[name]
 		if name == "context.check" {
-			cmd.Long = cmd.Short + "\n" + i18n.T("This checks connectivity and identity. To query operation support, run lbctl capabilities.")
+			cmd.Long = i18n.T("Check connectivity and identity. For capabilities, reuse the same context name or endpoint.")
 		}
 		if name == "skill.directory.scan" || name == "skill.directory.import" {
 			cmd.Short = i18n.T("Scan a Skill in the Workspace import directory on the Core server")
@@ -375,6 +375,7 @@ var commandExamples = map[string]string{
 	"agent.debug":    "  lbctl agent debug <agent-uuid> --message 'Hello' --yes\n  lbctl agent debug <agent-uuid> --file debug.json --yes\n  lbctl agent debug <agent-uuid> --message 'Summarize the attachments' --attach ./report.pdf --attach ./image.png --yes\n  lbctl agent debug <agent-uuid> --file debug.json --attach ./report.pdf --yes",
 	"context.list":   "  lbctl context list\n  lbctl context list --discover\n  lbctl --config ./config.yaml context list",
 	"context.show":   "  lbctl context show\n  lbctl context show production",
+	"context.check":  "  lbctl context check team\n  lbctl --context team capabilities",
 	"context.add":    "  lbctl context add local --endpoint http://127.0.0.1:5300 --api-key-env LANGBOT_API_KEY\n  lbctl --context local whoami\n  lbctl context update local --expect-workspace <workspace-id>\n  lbctl context use local",
 	"context.use":    "  lbctl context use local\n  lbctl status\n  lbctl bot list",
 	"schema":         "  lbctl schema --summary\n  lbctl schema --command bot\n  lbctl schema --command 'bot update'",

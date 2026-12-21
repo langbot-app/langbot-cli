@@ -16,9 +16,9 @@ var chinese = map[string]string{
 	"Reads local lbctl deployment records, including installations and adopted instances. Without a registry, lbctl checks its default directory. It does not scan Docker or network ports.": "读取 lbctl 在本机安装或接管的实例记录。没有登记表时会检查默认部署目录。不会扫描 Docker 容器或网络端口。",
 	"List Workspace names and IDs using a member session. Sign in with lbctl auth login. An API key alone is insufficient.":                                                                  "列出当前成员可访问的工作区名称及 ID。需要成员会话，可用 lbctl auth login 登录。仅有 API Key 无法查询。",
 	"For each operation, unknown means Core did not declare support, while unsupported means Core explicitly reported no support.":                                                           "unknown 表示 Core 未声明该操作是否可用，unsupported 表示 Core 明确不支持。",
-	"This checks connectivity and identity. To query operation support, run lbctl capabilities.":                                                                                             "检查连接和身份。要查询 Core 支持哪些操作，请运行 lbctl capabilities。",
+	"Check connectivity and identity. For capabilities, reuse the same context name or endpoint.":                                                                                            "检查连接和身份。查询能力时，请沿用相同的环境名称或服务地址。",
 
-	"Not checked. Run lbctl capabilities to check operation support.": "未检查。运行 lbctl capabilities 查看支持的操作。",
+	"Not checked. Run lbctl capabilities with the same --context or --endpoint.": "未检查。请沿用相同的 --context 或 --endpoint 运行 lbctl capabilities。",
 	"Identity not verified":                                                                       "身份未确认",
 	"Could not verify Core capabilities":                                                          "未能确认 Core 能力",
 	"With an API key, Core must support operation.invoke.":                                        "使用 API Key 时，Core 需支持 operation.invoke。",

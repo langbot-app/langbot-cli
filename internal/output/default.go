@@ -318,7 +318,7 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 			return renderChecks(w, checks)
 		}
 		if data["capabilities"] == "unknown" {
-			data["capabilities"] = i18n.T("Not checked. Run lbctl capabilities to check operation support.")
+			data["capabilities"] = i18n.T("Not checked. Run lbctl capabilities with the same --context or --endpoint.")
 		}
 		if data["identity"] == "unknown" {
 			data["identity"] = i18n.T("Identity not verified")

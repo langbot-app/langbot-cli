@@ -55,6 +55,7 @@ func TestHelpGroupsExamplesAndApplicableFlags(t *testing.T) {
 func TestOperationHelpExplainsAccessAndConfirmation(t *testing.T) {
 	for _, tc := range []struct{ command, want, avoid string }{
 		{"list", "不会扫描 Docker", "所有 LangBot 实例"},
+		{"context check", "lbctl --context team capabilities", ""},
 		{"stats", "operation.invoke", "--yes"},
 		{"extension", "operation.invoke", "operation.stream"},
 		{"extension list", "仅读取", "--yes"},

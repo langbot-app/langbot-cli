@@ -331,7 +331,7 @@ func TestUnknownCapabilityGuidanceIsHumanOnly(t *testing.T) {
 		data    map[string]any
 		want    string
 	}{
-		{"context.check", map[string]any{"capabilities": "unknown"}, "lbctl capabilities"},
+		{"context.check", map[string]any{"capabilities": "unknown"}, "--context 或 --endpoint"},
 		{"context.check", map[string]any{"checks": []any{map[string]any{"context": "dev", "capabilities": "unknown"}}}, "未检查"},
 		{"capabilities", map[string]any{"operations": map[string]any{"bot.get": "unknown"}}, "Core 未声明"},
 	} {
