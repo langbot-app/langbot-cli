@@ -646,8 +646,8 @@ func newTaskCommand(service *app.Service, deps Dependencies, flags *globalFlags)
 			})
 		},
 	}
-	list.Flags().StringVar(&taskType, "type", "", i18n.T("Filter by task type"))
-	list.Flags().StringVar(&taskKind, "kind", "", i18n.T("Filter by task kind"))
+	list.Flags().StringVar(&taskType, "type", "", i18n.T("Match task_type, e.g. user or system"))
+	list.Flags().StringVar(&taskKind, "kind", "", i18n.T("Match kind exactly, e.g. plugin-operation or mcp-operation"))
 	command.AddCommand(list)
 	var wait bool
 	var pollInterval time.Duration
@@ -1742,7 +1742,7 @@ func newLocalLogsCommand(service *app.Service, deps Dependencies, flags *globalF
 	}
 	cmd.Flags().StringVar(&dir, "dir", "", i18n.T("Local deployment directory"))
 	cmd.Flags().StringVar(&serviceName, "service", "", i18n.T("Service name: langbot, langbot_plugin_runtime or langbot_box"))
-	cmd.Flags().IntVar(&tail, "tail", 200, i18n.T("Number of trailing log lines, maximum 5000"))
+	cmd.Flags().IntVar(&tail, "tail", 200, i18n.T("Last 1..5000 lines per container, or from the native Core log"))
 	cmd.Flags().StringVar(&since, "since", "", i18n.T("Read logs only after the specified time"))
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, i18n.T("Follow logs"))
 	return cmd
@@ -1772,7 +1772,7 @@ func newVersionCommand(service *app.Service, deps Dependencies, flags *globalFla
 func newRawCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
 	var file string
 	cmd := &cobra.Command{
-		Use: "raw [method path]", Short: i18n.T("Read controlled basic service information"), Args: cobra.MaximumNArgs(2),
+		Use: "raw [method path]", Short: i18n.T("Only GET /api/v1/system/info is supported"), Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("raw requires both method and path")))
@@ -1781,7 +1781,7 @@ func newRawCommand(service *app.Service, deps Dependencies, flags *globalFlags) 
 				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("--file - cannot be combined with --api-key-stdin")))
 			}
 			if cmd.Flags().Changed("file") {
-				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("Stage 1A raw supports only GET without a request body")))
+				return emitCommand(deps, flags, app.Result{}, result.New("input", i18n.T("raw only accepts GET /api/v1/system/info without a request body")))
 			}
 			return emitCall(deps, flags, func() (app.Result, error) {
 				method, path := "GET", "/api/v1/system/info"
@@ -1796,18 +1796,20 @@ func newRawCommand(service *app.Service, deps Dependencies, flags *globalFlags) 
 			})
 		},
 	}
-	cmd.Flags().StringVar(&file, "file", "", i18n.T("Request body input; stage 1A does not allow request bodies"))
+	cmd.Flags().StringVar(&file, "file", "", i18n.T("raw does not accept a request body"))
 	return cmd
 }
 
 func newAPICommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
 	command := &cobra.Command{Use: "api", Short: i18n.T("Call a registered HTTP operation"), Args: cobra.NoArgs}
 	get := &cobra.Command{
-		Use: "get <path>", Short: i18n.T("Call a controlled GET endpoint"), Args: cobra.ExactArgs(1),
+		Use: "get <path>", Short: i18n.T("GET a path registered in lbctl using the current identity"), Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			operation, ok := api.ResolveOperation("GET", args[0])
 			if !ok || operation.Method != http.MethodGet {
-				return emitCommand(deps, flags, app.Result{}, result.New("incompatible", i18n.T("GET path is not registered")))
+				err := result.New("incompatible", i18n.T("GET path is not registered"))
+				err.Reason = "unregistered_path"
+				return emitCommand(deps, flags, app.Result{}, err)
 			}
 			return emitCall(deps, flags, func() (app.Result, error) {
 				return service.APIRequest(cmd.Context(), http.MethodGet, args[0], nil, connectionOptions(flags))
@@ -2105,6 +2107,10 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 				add(i18n.T("Verify credentials for the current target"), connect, "whoami")
 			}
 		case "permission", "incompatible":
+			if e.Reason == "unregistered_path" {
+				add(i18n.T("Show command help"), []string{"lbctl"}, append(strings.Split(flags.commandPath, "."), "--help")...)
+				break
+			}
 			add(i18n.T("Show capabilities and permissions supported by current target"), connect, "capabilities")
 		case "precondition":
 			if flags.commandPath == "mcp-server.test" && data["business_validation"] == "target_disabled" {

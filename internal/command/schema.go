@@ -233,7 +233,7 @@ var schemaMetaByName = map[string]schemaCommandMeta{
 	"raw": func() schemaCommandMeta {
 		meta := readMeta(operationIDs("system.info")...)
 		meta.ArgumentMin, meta.ArgumentMax, meta.ArgumentAllowed = intPointer(0), intPointer(2), []int{0, 2}
-		meta.FlagApplicability = map[string]schemaFlagApplicability{"file": {Status: "rejected", Reason: i18n.Source("Stage 1A raw does not allow request bodies")}}
+		meta.FlagApplicability = map[string]schemaFlagApplicability{"file": {Status: "rejected", Reason: i18n.Source("raw does not accept a request body")}}
 		return meta
 	}(),
 	"api.get":      {Operations: []schemaOperation{{Template: "registered operation for GET {path}", Values: []string{"path"}}}, RequiresConnection: true},

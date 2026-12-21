@@ -475,7 +475,9 @@ func (s *Service) RawInfo(ctx context.Context, options CheckOptions, methodAndPa
 		method, path = methodAndPath[0], methodAndPath[1]
 	}
 	if method != "GET" || path != "/api/v1/system/info" {
-		return Result{}, result.New("incompatible", i18n.T("Only the confirmed system/info endpoint is readable"))
+		err := result.New("incompatible", i18n.T("Only the confirmed system/info endpoint is readable"))
+		err.Reason = "unregistered_path"
+		return Result{}, err
 	}
 	file, err := s.load()
 	if err != nil {

@@ -303,6 +303,7 @@ func addOperationCommands(root *cobra.Command, service *app.Service, deps Depend
 	})
 	commandGroup(root, []string{"artifact"}).AddCommand(newArtifactCollectCommand(service, deps, flags))
 	op := commandGroup(root, []string{"op"})
+	op.Short = i18n.T("Inspect and run Core operations")
 	var domain, search string
 	list := &cobra.Command{Use: "list", Short: i18n.T("List operations available to the current identity"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return emitCall(deps, flags, func() (app.Result, error) {
@@ -776,7 +777,11 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 		_ = cmd.Flags().MarkHidden("yes")
 		cmd.Long += "\n" + i18n.T("Reads data without changing Core resources.")
 	} else if spec.id == "" {
-		cmd.Long = i18n.T("Run lbctl op describe <id> to check permissions and side effects before confirming a write.")
+		cmd.Short = i18n.T("Call an operation by ID. May write to Core")
+		if spec.stream {
+			cmd.Short = i18n.T("Stream an operation by ID. May write to Core")
+		}
+		cmd.Long = cmd.Short + "\n" + i18n.T("Run lbctl op describe <id> to check permissions and side effects before confirming a write.")
 	}
 	if spec.id == "knowledge.base.references" {
 		cmd.Short = i18n.T("Find saved references to a knowledge base")

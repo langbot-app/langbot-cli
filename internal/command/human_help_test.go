@@ -64,10 +64,36 @@ func TestOperationHelpExplainsAccessAndConfirmation(t *testing.T) {
 		{"workflow create", "--yes", "仅读取"},
 		{"workspace list", "成员会话", "--api-key-stdin"},
 		{"auth show-key", "--yes", ""},
+		{"raw", "raw GET /api/v1/system/info", "--file"},
+		{"api get", "/api/v1/system/tasks?type=user", ""},
+		{"sysconfig", "写入配置值", ""},
+		{"sysconfig get", "get api.port", "--yes"},
+		{"task list", "--type user --kind plugin-operation", ""},
+		{"logs", "每个容器", ""},
+		{"monitoring errors", "Bot UUID", "session"},
+		{"monitoring session", "单个 Bot UUID", "匹配任一"},
 	} {
 		code, out, _ := executeCommand(t, nil, append(strings.Fields(tc.command), "--help")...)
 		if code != 0 || !strings.Contains(out, tc.want) || tc.avoid != "" && strings.Contains(out, tc.avoid) {
 			t.Errorf("%s help: %s", tc.command, out)
+		}
+	}
+}
+
+func TestUnregisteredPathsSuggestLocalExamples(t *testing.T) {
+	for _, tc := range []struct{ args, help string }{
+		{"raw GET", "lbctl raw --help"},
+		{"api get", "lbctl api get --help"},
+	} {
+		code, out, _ := executeCommand(t, nil, append(strings.Fields(tc.args), "/api/v1/never-echo-secret", "-o", "json")...)
+		var response struct {
+			Meta struct {
+				Steps []struct{ Argv []string } `json:"next_steps"`
+			}
+		}
+		if code != 8 || json.Unmarshal([]byte(out), &response) != nil || strings.Contains(out, "never-echo-secret") ||
+			len(response.Meta.Steps) != 1 || strings.Join(response.Meta.Steps[0].Argv, " ") != tc.help {
+			t.Errorf("%s: code=%d %s", tc.args, code, out)
 		}
 	}
 }

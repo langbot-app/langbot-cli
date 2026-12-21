@@ -364,6 +364,11 @@ func flagEnum(command, flag string) []string {
 }
 
 var commandExamples = map[string]string{
+	"raw":           "  lbctl raw\n  lbctl raw GET /api/v1/system/info",
+	"api.get":       "  lbctl api get /api/v1/plugins\n  lbctl api get \"/api/v1/system/tasks?type=user\"",
+	"sysconfig.get": "  lbctl sysconfig get\n  lbctl sysconfig get api.port",
+	"task.list":     "  lbctl task list -o json\n  lbctl task list --type user --kind plugin-operation",
+
 	"skill.directory.scan":   "  lbctl skill directory scan <server-skill-dir>\n  lbctl skill install upload --dir ./my-skill --dry-run",
 	"skill.directory.import": "  # input.json: {\"data\":{\"name\":\"my-skill\"}}\n  lbctl skill directory import <server-skill-dir> --file input.json --yes\n  lbctl skill install upload --dir ./my-skill --dry-run",
 
