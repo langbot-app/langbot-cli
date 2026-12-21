@@ -777,7 +777,7 @@ func schemaFlagsFor(command *cobra.Command, meta schemaCommandMeta) []schemaFlag
 	seen := make(map[string]bool)
 	appendFlags := func(set *pflag.FlagSet, scope string) {
 		set.VisitAll(func(flag *pflag.Flag) {
-			if seen[flag.Name] {
+			if flag.Hidden || seen[flag.Name] {
 				return
 			}
 			seen[flag.Name] = true

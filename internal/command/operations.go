@@ -292,7 +292,8 @@ func newArtifactCollectCommand(service *app.Service, deps Dependencies, flags *g
 
 func addOperationCommands(root *cobra.Command, service *app.Service, deps Dependencies, flags *globalFlags) {
 	commandGroup(root, []string{"workspace"}).AddCommand(&cobra.Command{
-		Use: "list", Short: i18n.T("List Workspace names and IDs available to the signed-in member"),
+		Use: "list", Short: i18n.T("List Workspace names and IDs (member session required)"),
+		Long:    i18n.T("List Workspace names and IDs using a member session. Sign in with lbctl auth login. An API key alone is insufficient."),
 		Example: "  lbctl --context team workspace list\n  lbctl context update team --expect-workspace <uuid>",
 		Args:    cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 			return emitCall(deps, flags, func() (app.Result, error) {
@@ -471,7 +472,11 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 	}
 	cmd := &cobra.Command{Use: use, Short: i18n.T("Call ") + spec.id, Args: cobra.ExactArgs(len(fields))}
 	if spec.id != "" {
-		cmd.Long = i18n.T("Call ") + spec.id + i18n.T(". --file accepts an operation input object; positional arguments fill matching fields.\nInput fields: ") + friendlyOperationDetails[spec.id].fields
+		details := friendlyOperationDetails[spec.id]
+		cmd.Long = cmd.Short
+		if details.fields != "" {
+			cmd.Long += i18n.T(". --file accepts an operation input object; positional arguments fill matching fields.\nInput fields: ") + details.fields
+		}
 	}
 	if strings.HasPrefix(spec.id, "monitoring.") && strings.Contains(" "+friendlyOperationDetails[spec.id].fields+" ", " pipeline_ids ") {
 		cmd.Flags().StringArrayVar(&workflows, "workflow", nil, i18n.T("Filter by workflow; repeatable"))
@@ -767,8 +772,13 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 		}
 		return nil
 	}
-	if spec.id == "knowledge.base.references" {
+	if spec.id != "" && !app.OperationWrites(friendlyOperationDetails[spec.id].description()) {
 		_ = cmd.Flags().MarkHidden("yes")
+		cmd.Long += "\n" + i18n.T("Reads data without changing Core resources.")
+	} else if spec.id == "" {
+		cmd.Long = i18n.T("Run lbctl op describe <id> to check permissions and side effects before confirming a write.")
+	}
+	if spec.id == "knowledge.base.references" {
 		cmd.Short = i18n.T("Find saved references to a knowledge base")
 		cmd.Long += "\n" + i18n.T("Covers saved Chat and Agent settings, Workflow knowledge and Agent nodes, and Bot event routes to those resources. Runtime and plugin-selected targets may differ. Use next_offset for the next page.")
 		cmd.Example = "  lbctl knowledge-base references <kb_uuid> --limit 25 -o json"

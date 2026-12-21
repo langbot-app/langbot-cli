@@ -28,8 +28,11 @@ func (s *Service) OpenOperations(ctx context.Context, options CheckOptions, stre
 	if err != nil {
 		return nil, err
 	}
-	if !capabilities.Operations["operation.invoke"] || stream && !capabilities.Operations["operation.stream"] {
-		return nil, result.New("incompatible", i18n.T("Requires LangBot Core with operation.invoke / operation.stream (Cloud or next Core version); existing commands remain available"))
+	if !capabilities.Operations["operation.invoke"] {
+		return nil, result.New("incompatible", i18n.T("Core did not confirm support for operation.invoke with this API key"))
+	}
+	if stream && !capabilities.Operations["operation.stream"] {
+		return nil, result.New("incompatible", i18n.T("Core did not confirm support for operation.stream with this API key"))
 	}
 	preflight.Capabilities = capabilities
 	return &OperationSession{Client: api.Client{Transport: s.deps.Transport}, Target: readTarget(preflight), preflight: preflight}, nil

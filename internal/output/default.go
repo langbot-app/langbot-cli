@@ -317,6 +317,12 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 		if checks, ok := data["checks"].([]any); ok {
 			return renderChecks(w, checks)
 		}
+		if data["capabilities"] == "unknown" {
+			data["capabilities"] = i18n.T("Not checked. Run lbctl capabilities to check operation support.")
+		}
+		if data["identity"] == "unknown" {
+			data["identity"] = i18n.T("Identity not verified")
+		}
 		if err := renderFields(w, data, []string{"reachable", "diagnostic_ok", "server_version", "server_edition", "capabilities"}); err != nil {
 			return err
 		}
@@ -426,15 +432,26 @@ func renderDefaultData(w io.Writer, value any, command string) error {
 		}
 		return renderCells(w, cells)
 	case "capabilities":
+		if data["capabilities"] == "unknown" {
+			data["capabilities"] = i18n.T("Could not verify Core capabilities")
+		}
 		if err := renderFields(w, data, []string{"schema_version", "instance_uuid", "workspace_uuid", "api_key_id", "permissions", "capabilities"}); err != nil {
 			return err
 		}
 		if operations, ok := data["operations"].(map[string]any); ok {
 			rows := make([]any, 0, len(operations))
+			unknown := false
 			for _, name := range sortedKeys(operations) {
+				unknown = unknown || operations[name] == "unknown"
 				rows = append(rows, map[string]any{"operation": name, "status": operations[name]})
 			}
-			return renderResourceList(w, "operations", rows)
+			if err := renderResourceList(w, "operations", rows); err != nil {
+				return err
+			}
+			if unknown {
+				_, err := fmt.Fprintln(w, i18n.T("For each operation, unknown means Core did not declare support, while unsupported means Core explicitly reported no support."))
+				return err
+			}
 		}
 		return nil
 	case "knowledge-base.file.get":
@@ -1123,7 +1140,13 @@ func renderChecks(w io.Writer, checks []any) error {
 				row[key] = value
 			}
 		}
+		if row["capabilities"] == "unknown" {
+			row["capabilities"] = i18n.T("Not checked")
+		}
 		row["identity"] = check["identity"]
+		if row["identity"] == "unknown" {
+			row["identity"] = i18n.T("Identity not verified")
+		}
 		if identity, ok := check["identity"].(map[string]any); ok {
 			row["identity"] = identity["workspace_uuid"]
 		}

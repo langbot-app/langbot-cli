@@ -34,7 +34,7 @@ func init() {
 		"This Core does not provide the member Workspace directory":             "当前 Core 不提供成员可访问的工作区列表",
 		"Invalid member Workspace directory response":                           "成员工作区列表的响应格式无效",
 		"workspace list uses the member session and cannot use --api-key-stdin": "workspace list 使用成员会话，不能同时使用 --api-key-stdin",
-		"List Workspace names and IDs available to the signed-in member":        "列出当前登录成员可访问的工作区名称及 ID",
+		"List Workspace names and IDs (member session required)":                "列出工作区名称及 ID（需成员会话）",
 		"Workspaces": "工作区",
 	} {
 		chinese[key] = value

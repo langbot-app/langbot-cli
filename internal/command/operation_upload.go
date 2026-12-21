@@ -56,6 +56,9 @@ func addOperationUploads(root *cobra.Command, service *app.Service, deps Depende
 		}}
 		cmd.Flags().StringVar(&file, "file", "", i18n.T("Local file"))
 		cmd.Flags().BoolVar(&yes, "yes", false, i18n.T("Confirm upload"))
+		if identifier == "skill.zip.preview" {
+			_ = cmd.Flags().MarkHidden("yes")
+		}
 		_ = cmd.MarkFlagRequired("file")
 		commandGroup(root, parts[:len(parts)-1]).AddCommand(cmd)
 	}
@@ -90,6 +93,9 @@ func addOperationUploads(root *cobra.Command, service *app.Service, deps Depende
 		}}
 		cmd.Flags().StringVar(&file, "file", "", i18n.T("Migration input JSON/YAML file"))
 		cmd.Flags().BoolVar(&yes, "yes", false, i18n.T("Confirm migration"))
+		if action == "preview" {
+			_ = cmd.Flags().MarkHidden("yes")
+		}
 		commandGroup(root, []string{"knowledge-base", "migration"}).AddCommand(cmd)
 	}
 }

@@ -325,6 +325,28 @@ func TestRenderDefaultSummarizesSingleContextCheck(t *testing.T) {
 	}
 }
 
+func TestUnknownCapabilityGuidanceIsHumanOnly(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		data    map[string]any
+		want    string
+	}{
+		{"context.check", map[string]any{"capabilities": "unknown"}, "lbctl capabilities"},
+		{"context.check", map[string]any{"checks": []any{map[string]any{"context": "dev", "capabilities": "unknown"}}}, "未检查"},
+		{"capabilities", map[string]any{"operations": map[string]any{"bot.get": "unknown"}}, "Core 未声明"},
+	} {
+		var out bytes.Buffer
+		value := map[string]any{"ok": true, "data": tc.data}
+		if err := RenderCommand(&out, value, FormatDefault, tc.command); err != nil || !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("%s: %v %s", tc.command, err, out.String())
+		}
+		out.Reset()
+		if err := RenderCommand(&out, value, FormatJSON, tc.command); err != nil || !strings.Contains(out.String(), "\"unknown\"") || strings.Contains(out.String(), tc.want) {
+			t.Fatalf("%s JSON: %v %s", tc.command, err, out.String())
+		}
+	}
+}
+
 func TestRenderDefaultSupportsResourceLists(t *testing.T) {
 	var out bytes.Buffer
 	value := map[string]any{

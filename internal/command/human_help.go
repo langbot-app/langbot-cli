@@ -150,6 +150,7 @@ func configureHumanHelp(root *cobra.Command) {
 			cmd.Short = i18n.T("Show current instance, Workspace and permissions")
 		case "capabilities":
 			cmd.Short = i18n.T("Show operation capabilities declared by Core")
+			cmd.Long = cmd.Short + "\n" + i18n.T("For each operation, unknown means Core did not declare support, while unsupported means Core explicitly reported no support.")
 		}
 		if cmd.Parent() != nil && cmd.Parent().Name() == "completion" {
 			cmd.Short = i18n.T("Generate ") + cmd.Name() + i18n.T(" completion script")
@@ -231,6 +232,10 @@ func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFl
 	var visit func(*cobra.Command)
 	visit = func(cmd *cobra.Command) {
 		name := commandPath(cmd)
+		meta := schemaMetaByName[name]
+		if name == "context.check" {
+			cmd.Long = cmd.Short + "\n" + i18n.T("This checks connectivity and identity. To query operation support, run lbctl capabilities.")
+		}
 		if name == "skill.directory.scan" || name == "skill.directory.import" {
 			cmd.Short = i18n.T("Scan a Skill in the Workspace import directory on the Core server")
 			cmd.Flags().Lookup("file").Usage = i18n.T("Optional JSON/YAML input object (- reads stdin)")
@@ -240,10 +245,21 @@ func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFl
 			}
 			cmd.Long = cmd.Short + "\n" + i18n.T("Use the absolute path that Core sees inside this Workspace's import directory. For Docker deployments, use the container path. To preview a directory on this computer, use the upload example below.")
 		}
-		if schemaMetaByName[name].SupportsDryRun {
-			if cmd.Long == "" {
-				cmd.Long = cmd.Short
+		invoke, stream := name == "op" || name == "extension", name == "op"
+		for _, operation := range meta.Operations {
+			invoke = invoke || operation.ID == "operation.invoke"
+			stream = stream || operation.ID == "operation.stream"
+		}
+		if (invoke || meta.SupportsDryRun) && cmd.Long == "" {
+			cmd.Long = cmd.Short
+		}
+		if invoke {
+			cmd.Long += "\n" + i18n.T("With an API key, Core must support operation.invoke.")
+			if stream {
+				cmd.Long += i18n.T(" Streaming also requires operation.stream.")
 			}
+		}
+		if meta.SupportsDryRun {
 			cmd.Long += i18n.T("\n--dry-run performs only the declared checks without writing; passing preflight does not guarantee business validation or execution success.")
 		}
 		configureListFilter(cmd, flags)
@@ -253,7 +269,7 @@ func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFl
 		if strings.HasPrefix(name, "context.") && name != "context.add" && name != "context.list" {
 			cmd.ValidArgsFunction = contextNames
 		}
-		for _, flag := range schemaFlagsFor(cmd, schemaMetaByName[name]) {
+		for _, flag := range schemaFlagsFor(cmd, meta) {
 			if len(flag.Enum) > 0 {
 				values := append([]string(nil), flag.Enum...)
 				_ = cmd.RegisterFlagCompletionFunc(flag.Name, func(_ *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {

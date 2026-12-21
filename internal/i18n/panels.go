@@ -15,7 +15,7 @@ func init() {
 		"No installation log was created during preflight.": "预检阶段没有生成安装日志。",
 		"Register deployment":                               "登记部署",
 		"Health check is taking over 3 minutes. Inspect Core with lbctl logs, or retry with lbctl restart.": "健康检查已等待超过 3 分钟。可执行 lbctl logs 查看 Core 日志，或用 lbctl restart 重试。",
-		"List all local LangBot instances":                                   "列出本机所有 LangBot 实例",
+		"List local deployments known to lbctl":                              "列出 lbctl 已记录的本机实例",
 		"list reads local instances; connection overrides are not supported": "list 只读取本机实例，不支持连接覆盖参数",
 		"Local instances": "本机实例", "Port": "端口",
 		"LangBot · Production-grade platform for building agentic IM bots · Open source":                                             "LangBot · 生产级 AI 即时通信机器人开发平台 · 开源",

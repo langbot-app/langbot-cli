@@ -52,6 +52,26 @@ func TestHelpGroupsExamplesAndApplicableFlags(t *testing.T) {
 	}
 }
 
+func TestOperationHelpExplainsAccessAndConfirmation(t *testing.T) {
+	for _, tc := range []struct{ command, want, avoid string }{
+		{"list", "不会扫描 Docker", "所有 LangBot 实例"},
+		{"stats", "operation.invoke", "--yes"},
+		{"extension", "operation.invoke", "operation.stream"},
+		{"extension list", "仅读取", "--yes"},
+		{"op list", "operation.invoke", "operation.stream"},
+		{"op stream", "operation.stream", ""},
+		{"op call", "--yes", ""},
+		{"workflow create", "--yes", "仅读取"},
+		{"workspace list", "成员会话", "--api-key-stdin"},
+		{"auth show-key", "--yes", ""},
+	} {
+		code, out, _ := executeCommand(t, nil, append(strings.Fields(tc.command), "--help")...)
+		if code != 0 || !strings.Contains(out, tc.want) || tc.avoid != "" && strings.Contains(out, tc.avoid) {
+			t.Errorf("%s help: %s", tc.command, out)
+		}
+	}
+}
+
 func TestInputErrorsAreSpecificAndNeverEchoSuppliedValues(t *testing.T) {
 	for _, test := range []struct {
 		name string

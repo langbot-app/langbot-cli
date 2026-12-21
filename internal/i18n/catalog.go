@@ -1,6 +1,19 @@
 package i18n
 
 var chinese = map[string]string{
+	"Reads local lbctl deployment records, including installations and adopted instances. Without a registry, lbctl checks its default directory. It does not scan Docker or network ports.": "读取 lbctl 在本机安装或接管的实例记录。没有登记表时会检查默认部署目录。不会扫描 Docker 容器或网络端口。",
+	"List Workspace names and IDs using a member session. Sign in with lbctl auth login. An API key alone is insufficient.":                                                                  "列出当前成员可访问的工作区名称及 ID。需要成员会话，可用 lbctl auth login 登录。仅有 API Key 无法查询。",
+	"For each operation, unknown means Core did not declare support, while unsupported means Core explicitly reported no support.":                                                           "unknown 表示 Core 未声明该操作是否可用，unsupported 表示 Core 明确不支持。",
+	"This checks connectivity and identity. To query operation support, run lbctl capabilities.":                                                                                             "检查连接和身份。要查询 Core 支持哪些操作，请运行 lbctl capabilities。",
+
+	"Not checked. Run lbctl capabilities to check operation support.": "未检查。运行 lbctl capabilities 查看支持的操作。",
+	"Identity not verified":                                                                       "身份未确认",
+	"Could not verify Core capabilities":                                                          "未能确认 Core 能力",
+	"With an API key, Core must support operation.invoke.":                                        "使用 API Key 时，Core 需支持 operation.invoke。",
+	" Streaming also requires operation.stream.":                                                  "流式调用还需支持 operation.stream。",
+	"Reads data without changing Core resources.":                                                 "仅读取数据，不修改 Core 资源。",
+	"Run lbctl op describe <id> to check permissions and side effects before confirming a write.": "确认写入前，可用 lbctl op describe <id> 查看权限和副作用。",
+
 	"Migrated to":                  "已迁移到",
 	"Record migration destination": "记录迁移目标",
 
@@ -1397,7 +1410,9 @@ var chinese = map[string]string{
 	"Docker Compose v2 or newer is required":                                                "需要 Docker Compose v2 或更高版本",
 	"TOTP required; rerun auth login --totp in a terminal":                                  "需要 TOTP；请在终端重新运行 auth login --totp",
 	"Recovery required":                                                                     "需要恢复",
-	"Requires LangBot Core with operation.invoke / operation.stream (Cloud or next Core version); existing commands remain available": "需要支持 operation.invoke / operation.stream 的 LangBot Core（Cloud 或下一个 Core 版本）；现有命令仍可使用",
+	"Core did not confirm support for operation.invoke with this API key":                   "Core 未确认当前 API Key 可使用 operation.invoke",
+	"Core did not confirm support for operation.stream with this API key":                   "Core 未确认当前 API Key 可使用 operation.stream",
+
 	"Requires LangBot Core with operation.invoke":                              "需要支持 operation.invoke 的 LangBot Core",
 	"Terminal input required":                                                  "需要终端输入",
 	"Unmanaged deployment has no Compose project binding; containers not read": "非受管部署未绑定 Compose project，不读取容器",
