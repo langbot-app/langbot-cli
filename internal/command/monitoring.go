@@ -73,8 +73,10 @@ func newMonitoringCommand(service *app.Service, deps Dependencies, flags *global
 				cmd.Flags().StringArrayVar(&pipelines, "pipeline", nil, i18n.T("Filter by Chat; repeatable"))
 			}
 		}
-		if kind != "message" && kind != "embedding-calls" {
-			cmd.Flags().StringArrayVar(&bots, "bot", nil, i18n.T("Filter by Bot; session details allow only one"))
+		if kind == "session" {
+			cmd.Flags().StringArrayVar(&bots, "bot", nil, i18n.T("Filter by a single Bot UUID"))
+		} else if kind != "message" && kind != "embedding-calls" {
+			cmd.Flags().StringArrayVar(&bots, "bot", nil, i18n.T("Filter by Bot UUID. Repeat --bot to match any listed Bot"))
 		}
 		if kind == "messages" || kind == "tool-calls" {
 			cmd.Flags().StringArrayVar(&sessions, "session", nil, i18n.T("Filter by session; repeatable"))

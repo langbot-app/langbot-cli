@@ -150,6 +150,7 @@ func configureHumanHelp(root *cobra.Command) {
 			cmd.Short = i18n.T("Show current instance, Workspace and permissions")
 		case "capabilities":
 			cmd.Short = i18n.T("Show operation capabilities declared by Core")
+			cmd.Long = cmd.Short + "\n" + i18n.T("For each operation, unknown means Core did not declare support, while unsupported means Core explicitly reported no support.")
 		}
 		if cmd.Parent() != nil && cmd.Parent().Name() == "completion" {
 			cmd.Short = i18n.T("Generate ") + cmd.Name() + i18n.T(" completion script")
@@ -231,6 +232,10 @@ func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFl
 	var visit func(*cobra.Command)
 	visit = func(cmd *cobra.Command) {
 		name := commandPath(cmd)
+		meta := schemaMetaByName[name]
+		if name == "context.check" {
+			cmd.Long = i18n.T("Check connectivity and identity. For capabilities, reuse the same context name or endpoint.")
+		}
 		if name == "skill.directory.scan" || name == "skill.directory.import" {
 			cmd.Short = i18n.T("Scan a Skill in the Workspace import directory on the Core server")
 			cmd.Flags().Lookup("file").Usage = i18n.T("Optional JSON/YAML input object (- reads stdin)")
@@ -240,10 +245,21 @@ func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFl
 			}
 			cmd.Long = cmd.Short + "\n" + i18n.T("Use the absolute path that Core sees inside this Workspace's import directory. For Docker deployments, use the container path. To preview a directory on this computer, use the upload example below.")
 		}
-		if schemaMetaByName[name].SupportsDryRun {
-			if cmd.Long == "" {
-				cmd.Long = cmd.Short
+		invoke, stream := name == "op" || name == "extension", name == "op"
+		for _, operation := range meta.Operations {
+			invoke = invoke || operation.ID == "operation.invoke"
+			stream = stream || operation.ID == "operation.stream"
+		}
+		if (invoke || meta.SupportsDryRun) && cmd.Long == "" {
+			cmd.Long = cmd.Short
+		}
+		if invoke {
+			cmd.Long += "\n" + i18n.T("With an API key, Core must support operation.invoke.")
+			if stream {
+				cmd.Long += i18n.T(" Streaming also requires operation.stream.")
 			}
+		}
+		if meta.SupportsDryRun {
 			cmd.Long += i18n.T("\n--dry-run performs only the declared checks without writing; passing preflight does not guarantee business validation or execution success.")
 		}
 		configureListFilter(cmd, flags)
@@ -253,7 +269,7 @@ func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFl
 		if strings.HasPrefix(name, "context.") && name != "context.add" && name != "context.list" {
 			cmd.ValidArgsFunction = contextNames
 		}
-		for _, flag := range schemaFlagsFor(cmd, schemaMetaByName[name]) {
+		for _, flag := range schemaFlagsFor(cmd, meta) {
 			if len(flag.Enum) > 0 {
 				values := append([]string(nil), flag.Enum...)
 				_ = cmd.RegisterFlagCompletionFunc(flag.Name, func(_ *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
@@ -348,12 +364,18 @@ func flagEnum(command, flag string) []string {
 }
 
 var commandExamples = map[string]string{
+	"raw":           "  lbctl raw\n  lbctl raw GET /api/v1/system/info",
+	"api.get":       "  lbctl api get /api/v1/plugins\n  lbctl api get \"/api/v1/system/tasks?type=user\"",
+	"sysconfig.get": "  lbctl sysconfig get\n  lbctl sysconfig get api.port",
+	"task.list":     "  lbctl task list -o json\n  lbctl task list --type user --kind plugin-operation",
+
 	"skill.directory.scan":   "  lbctl skill directory scan <server-skill-dir>\n  lbctl skill install upload --dir ./my-skill --dry-run",
 	"skill.directory.import": "  # input.json: {\"data\":{\"name\":\"my-skill\"}}\n  lbctl skill directory import <server-skill-dir> --file input.json --yes\n  lbctl skill install upload --dir ./my-skill --dry-run",
 
 	"agent.debug":    "  lbctl agent debug <agent-uuid> --message 'Hello' --yes\n  lbctl agent debug <agent-uuid> --file debug.json --yes\n  lbctl agent debug <agent-uuid> --message 'Summarize the attachments' --attach ./report.pdf --attach ./image.png --yes\n  lbctl agent debug <agent-uuid> --file debug.json --attach ./report.pdf --yes",
 	"context.list":   "  lbctl context list\n  lbctl context list --discover\n  lbctl --config ./config.yaml context list",
 	"context.show":   "  lbctl context show\n  lbctl context show production",
+	"context.check":  "  lbctl context check team\n  lbctl --context team capabilities",
 	"context.add":    "  lbctl context add local --endpoint http://127.0.0.1:5300 --api-key-env LANGBOT_API_KEY\n  lbctl --context local whoami\n  lbctl context update local --expect-workspace <workspace-id>\n  lbctl context use local",
 	"context.use":    "  lbctl context use local\n  lbctl status\n  lbctl bot list",
 	"schema":         "  lbctl schema --summary\n  lbctl schema --command bot\n  lbctl schema --command 'bot update'",

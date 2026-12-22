@@ -2815,6 +2815,9 @@ func TestGenericOperationsModesAndConfirmation(t *testing.T) {
 			if code != test.code || calls != test.calls {
 				t.Fatalf("code=%d calls=%d output=%s", code, calls, output)
 			}
+			if !test.supported && (!strings.Contains(output, "operation.invoke") || strings.Contains(output, "operation.stream")) {
+				t.Fatalf("non-streaming request reported the wrong prerequisite: %s", output)
+			}
 		})
 	}
 }

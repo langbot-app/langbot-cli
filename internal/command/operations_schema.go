@@ -1,8 +1,11 @@
 package command
 
-import "github.com/langbot-app/langbot-cli/internal/i18n"
+import (
+	"strings"
 
-import "strings"
+	"github.com/langbot-app/langbot-cli/internal/app"
+	"github.com/langbot-app/langbot-cli/internal/i18n"
+)
 
 func init() {
 	schemaMetaByName["artifact.collect"] = readMetaWithFlags(operationIDs(preconditionID("operation.invoke"), "artifact.get", "artifact.read"), "manifest", "dir")
@@ -10,7 +13,11 @@ func init() {
 	schemaMetaByName["auth.login"] = schemaCommandMeta{Mutating: true, RequiresConnection: true, RequiresSavedContext: true, RequiredFlags: requiredFlagSet("email")}
 	schemaMetaByName["auth.set-token"] = schemaCommandMeta{Mutating: true, RequiresSavedContext: true, RequiredFlags: requiredFlagSet("stdin")}
 	schemaMetaByName["auth.logout"] = schemaCommandMeta{Mutating: true, RequiresSavedContext: true}
-	schemaMetaByName["workspace.list"] = readMeta()
+	workspaceList := readMeta()
+	workspaceList.FlagApplicability = map[string]schemaFlagApplicability{
+		"api-key-stdin": {Status: "rejected", Reason: i18n.Source("workspace list uses the member session and cannot use --api-key-stdin")},
+	}
+	schemaMetaByName["workspace.list"] = workspaceList
 	schemaMetaByName["file.image.get"] = readMeta(operationIDs("file.image.get")...)
 	for path, identifier := range uploadOperations {
 		schemaMetaByName[strings.ReplaceAll(path, " ", ".")] = writeMeta(operationIDs(identifier), schemaWriteOptions{RequiresYes: identifier != "skill.zip.preview", RequiredFlags: []string{"file"}})
@@ -73,7 +80,7 @@ func init() {
 		if spec.stream {
 			meta.Operations = append(meta.Operations, preconditionID("operation.stream"))
 		}
-		if details.sideEffect || details.risk == "write" || details.risk == "high" || details.risk == "dangerous" {
+		if app.OperationWrites(details.description()) {
 			meta.Mutating, meta.RequiresYes, meta.RequiresSavedContext, meta.RequiresWorkspace = true, true, true, true
 		}
 		schemaMetaByName[name] = meta
@@ -81,6 +88,7 @@ func init() {
 	for _, name := range []string{"op.list", "op.describe", "op.call", "op.stream"} {
 		meta := readMeta(operationIDs("operation.invoke")...)
 		if name == "op.stream" {
+			meta.Operations = append(meta.Operations, preconditionID("operation.stream"))
 			meta.RequiredFlags = map[string]bool{"file": true}
 		}
 		schemaMetaByName[name] = meta
