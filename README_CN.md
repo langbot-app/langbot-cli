@@ -92,13 +92,12 @@ LANGBOT_API_KEY="$LANGBOT_PRODUCTION_API_KEY" \
   lbctl --endpoint https://bot.example.com/langbot whoami
 ```
 
-将返回的 `workspace_uuid` 固定到 context：
+保存一次目标即可。首次写入时会按 Key 自动选定 Workspace 并记住：
 
 ```sh
 lbctl context add production \
   --endpoint https://bot.example.com/langbot \
   --api-key-env LANGBOT_PRODUCTION_API_KEY \
-  --expect-workspace '<workspace_uuid>' \
   --timeout 15s
 
 lbctl context use production
@@ -111,8 +110,7 @@ lbctl capabilities
 
 ```sh
 lbctl context add dev --endpoint http://localhost:5300 \
-  --api-key-env LANGBOT_DEV_API_KEY \
-  --expect-workspace '<workspace_uuid>'
+  --api-key-env LANGBOT_DEV_API_KEY
 lbctl context list
 lbctl context show production
 lbctl context check --all
@@ -130,7 +128,7 @@ lbctl context remove dev --yes
 | Key | `--api-key-stdin` → `LANGBOT_API_KEY` → context 的环境变量引用 |
 | 超时 | `--timeout` → `LANGBOT_TIMEOUT` → context 配置 → 30s |
 
-`--api-key-stdin` 用于单次调用，不能与 `--file -` 同时使用。临时 endpoint 只允许受控读取；资源写入必须使用已保存且绑定 Workspace 的 context。
+`--api-key-stdin` 用于单次调用，不能与 `--file -` 同时使用。`--endpoint` 搭配 `LANGBOT_API_KEY` 或 `--api-key-stdin` 也可直接读写，适合单次调用；为其他 URL 保存的 Key 不会被复用。未选择目标时，lbctl 使用唯一的已保存 context 或唯一已安装的本机实例。之后若该 context 换成了其他 Workspace 的 Key，命令会以 `target_mismatch` 停止。
 
 提供 Key 后应关闭 stdin 输入流。凭据输入等待使用解析后的 `--timeout` / `LANGBOT_TIMEOUT` / context 超时（默认 30s），与单次 HTTP 请求分别计时；超时返回 `network`、`reason: stdin_timeout` 和退出码 7，不发送鉴权请求。
 
@@ -325,7 +323,7 @@ lbctl kb document version <kb-id> <file-id> 1
 lbctl kb document restore <kb-id> <file-id> 1 --expected-version 2 --yes
 ```
 
-需要替换全文时，使用 `save` 并指定 `--file faq.md --expected-version <当前版本号> --yes`。文件路径可用 `-` 从标准输入读取。写入前须保存绑定工作区的上下文。冲突时 CLI 返回退出码 6，请重读最新版本，合并变更并确认原文唯一匹配后再提交。恢复历史版本会追加一个新版本。CLI 的 JSON 请求和响应大小上限均为 1 MiB。
+需要替换全文时，使用 `save` 并指定 `--file faq.md --expected-version <当前版本号> --yes`。文件路径可用 `-` 从标准输入读取。冲突时 CLI 返回退出码 6，请重读最新版本，合并变更并确认原文唯一匹配后再提交。恢复历史版本会追加一个新版本。CLI 的 JSON 请求和响应大小上限均为 1 MiB。
 
 上传文档、提交入库并等待任务结束：
 
@@ -640,7 +638,7 @@ mcp_resource_agent_read_enabled: false
 
 空数组配合 `enable_all_*: false` 表示不绑定该类扩展；设为 `true` 则启用该类全部可用扩展。插件项使用 `{author: author, name: plugin}`，MCP Server 填 `available_mcp_servers` 中的 `uuid`，Skill 填 `available_skills` 中的 `name`。MCP Resource 项例如 `{server_uuid: SERVER_UUID, uri: "docs://guide"}`。`mcp_resource_agent_read_enabled` 控制 Agent 列举、读取 MCP 资源及将绑定资源放入上下文。
 
-更新要求已保存且绑定 Workspace 的 context、`resource.manage` 和 `resource.view` 权限，以及 Core 对应 capability。
+更新要求 `resource.manage` 和 `resource.view` 权限，以及 Core 对应 capability。
 
 ## 聊天 单轮试运行
 
@@ -648,7 +646,7 @@ mcp_resource_agent_read_enabled: false
 lbctl pipeline run PIPELINE_UUID --message '请根据知识库回答这个问题' --timeout 2m -o json
 ```
 
-试运行要求已保存且绑定 Workspace 的 context，以及 `runtime.operate` 和 `resource.view` 权限；会实际调用模型和配置的工具。每次新建会话，不复用之前的历史。返回回复、会话 ID、查询 ID 和可用的消息 ID；执行失败返回非零退出码。
+试运行要求 `runtime.operate` 和 `resource.view` 权限；会实际调用模型和配置的工具。每次新建会话，不复用之前的历史。返回回复、会话 ID、查询 ID 和可用的消息 ID；执行失败返回非零退出码。
 
 Core 最多等待 60 秒，CLI 默认给试跑请求留出两分钟接收回执。可通过 `--timeout`、`LANGBOT_TIMEOUT` 或当前 context 的超时设置调整等待时间。试跑失败时，可用 `lbctl monitoring message MESSAGE_ID` 查看回执中的消息。若 Core 等待超时并返回了会话 ID，可用 `lbctl monitoring messages --pipeline PIPELINE_UUID --session SESSION_ID` 查询。结果为空时，执行状态仍然未知。若连接在收到回执前中断，可先按聊天和时间查找监控记录，再决定是否重新试跑。
 
@@ -718,7 +716,7 @@ limits:
 
 `reset --yes` 清除工作区的后端、E2B 凭据和资源限额覆盖，让新任务继承部署默认值，并独立回读验证结果。`reset --dry-run` 检查执行前提。
 
-查询要求 `workspace.view`。保存、重置、检查和测试要求 `workspace.update`，并沿用已保存且绑定 Workspace 的 context。保存和重置还要求 `workspace.view` 和查询能力，以独立回读验证提交字段。隐藏密钥只确认是否已配置。保存仅影响新任务，既有任务和 MCP 连接保留原配置快照。
+查询要求 `workspace.view`。保存、重置、检查和测试要求 `workspace.update`。保存和重置还要求 `workspace.view` 和查询能力，以独立回读验证提交字段。隐藏密钥只确认是否已配置。保存仅影响新任务，既有任务和 MCP 连接保留原配置快照。
 
 限制字段包括 `timeout_sec`、`idle_ttl_sec`、`max_sessions`、`cpus`、`memory_mb`、`pids_limit`、`workspace_quota_mb`。先用 `config get` 查看 `limit_caps`、各后端的 `limit_capabilities` 和平台策略；CLI 按服务端上限及支持能力检查，最终配置语义由 Core 决定。`--dry-run` 不保存或创建测试沙箱，也不代表完整的服务端业务校验已通过。本功能要求具备对应接口的 Core 及配套 Box SDK/Runtime；旧版本会返回能力或兼容性错误。
 
@@ -773,7 +771,7 @@ lbctl assistant chat <会话ID> --approve --revision 1 --yes
 
 要切换一条已有 Bot 路由，先用 `lbctl bot get <bot-uuid>` 找到绑定 ID。执行 `lbctl bot routes bind <bot-uuid> --binding <id> --agent <agent-uuid> --dry-run` 预览，再用 `--yes` 应用。绑定到聊天时使用 `--pipeline`，绑定到工作流时使用 `--workflow`。此命令要求 Core 提供 `bot.routes.bind` 操作。
 
-`op call` 的 `--file path|-` 可选，接受 JSON/YAML 对象，默认 `{}`；`op stream` 必须提供 `--file`。通用调用从 `op describe` 获取风险与执行模式；目录隐藏但 CLI 已登记的 ID 使用内置契约，未知隐藏 ID 仍不可调用。write/high/dangerous 操作交互时确认，非交互时必须 `--yes`。友好命令使用登记的操作契约并遵循相同确认规则。写操作要求保存且绑定 Workspace 的 context；请求体、API Key 和确认答案不能同时读取 stdin。SSE 每收到事件即按选定格式输出，最后输出完成结果；错误或未收到 `done` 就断开连接会失败，不自动重试。
+`op call` 的 `--file path|-` 可选，接受 JSON/YAML 对象，默认 `{}`；`op stream` 必须提供 `--file`。通用调用从 `op describe` 获取风险与执行模式；目录隐藏但 CLI 已登记的 ID 使用内置契约，未知隐藏 ID 仍不可调用。write/high/dangerous 操作交互时确认，非交互时必须 `--yes`。友好命令使用登记的操作契约并遵循相同确认规则。请求体、API Key 和确认答案不能同时读取 stdin。SSE 每收到事件即按选定格式输出，最后输出完成结果；错误或未收到 `done` 就断开连接会失败，不自动重试。
 
 位置参数自动填入同名 Core 字段，其余字段通过 `--file` 提供。请求体是**操作输入对象**，不是旧 HTTP 接口的请求体：创建 Agent 使用 `{"agent_data":{...}}`，调试使用 `{"payload":{...}}`，`monitoring execution <id>` 需要 `{"source":"agent"}` 或相应执行来源。位置参数与文件内 ID 冲突时本地拒绝。`--help` 列出输入字段名，目录可见的操作可用 `op describe` 查看完整 schema。所有命令支持简洁输出和 `-o json|yaml`，全部 Core 请求携带规范命令路径的 `X-LangBot-Client-Command`。
 
@@ -879,7 +877,7 @@ lbctl --context team --as-member whoami
 
 把 `<uuid>` 换成目标工作区的 ID。同名的工作区按 ID 区分。即使 context 同时配置了 API Key，列举工作区也会使用成员会话。绑定后，后续成员命令会使用所选工作区。最后一步 `whoami` 核对 Core 返回的身份。API Key 使用 Core 为该 Key 绑定的工作区。
 
-登录要求已保存的 context。密码、TOTP/恢复码均隐藏输入；`--totp` 完成 Core 返回的 challenge，密码来自 stdin 时仍需可用的控制终端输入验证码。成员 token 保存到当前 context 配置文件的可选 `user_token` 字段，凭据配置原子写入且权限为 `0600`；API Key 仍只保存环境变量引用。`LANGBOT_USER_TOKEN` 优先于保存的 token。输出会打码；不要将密码或 token 放入命令行参数。
+首次登录会保存 URL：`lbctl auth login --endpoint http://<主机>:5300 --email you@example.com`。context 没有配置 API Key 时，后续命令直接使用该登录。账号只有一个 Workspace 时自动选中，有多个时按上例选定一次。密码、TOTP/恢复码均隐藏输入；`--totp` 完成 Core 返回的 challenge，密码来自 stdin 时仍需可用的控制终端输入验证码。成员 token 保存到当前 context 配置文件的可选 `user_token` 字段，凭据配置原子写入且权限为 `0600`；API Key 仍只保存环境变量引用。`LANGBOT_USER_TOKEN` 优先于保存的 token。输出会打码；不要将密码或 token 放入命令行参数。
 
 Cloud 禁用密码登录，返回 `password_login_disabled`。先登录目标 Workspace 的 WebUI，在浏览器开发者工具 → Application/Storage → 对应域名的 Local Storage 中复制 `token`，粘贴到 `lbctl auth set-token --stdin` 并以 EOF 结束，或通过受保护的 stdin 管道传入。token 等同密码，不要放进日志或截图。CLI 不自动续期：过期或成员请求被 Core 返回 401/403 时统一报 `requires_member_session`（退出码 3），需重新登录或导入新的 WebUI token；缺少 token 时发请求之前即报错。`auth logout` 清除保存的 token；若使用环境变量还需 `unset LANGBOT_USER_TOKEN`，它不会撤销其他浏览器会话。成员操作通过 `/api/v1/workspaces/current` 核验权限和 Workspace 绑定，不使用仅允许 API Key 的 system 身份探测接口。
 

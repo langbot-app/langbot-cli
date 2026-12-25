@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"strings"
 
 	"github.com/langbot-app/langbot-cli/internal/api"
 	"github.com/langbot-app/langbot-cli/internal/i18n"
@@ -13,6 +12,9 @@ type OperationSession struct {
 	Client    api.Client
 	Target    api.Target
 	preflight WritePreflight
+	service   *Service
+	ctx       context.Context
+	options   CheckOptions
 }
 
 func (s *Service) OpenOperations(ctx context.Context, options CheckOptions, stream bool) (*OperationSession, error) {
@@ -22,7 +24,7 @@ func (s *Service) OpenOperations(ctx context.Context, options CheckOptions, stre
 	}
 	preflight := WritePreflight{Connection: conn, Identity: identity}
 	if conn.UserToken != "" {
-		return &OperationSession{Client: api.Client{Transport: s.deps.Transport}, Target: readTarget(preflight), preflight: preflight}, nil
+		return &OperationSession{Client: api.Client{Transport: s.deps.Transport}, Target: readTarget(preflight), preflight: preflight, service: s, ctx: ctx, options: options}, nil
 	}
 	capabilities, err := s.capabilities(ctx, conn)
 	if err != nil {
@@ -35,7 +37,7 @@ func (s *Service) OpenOperations(ctx context.Context, options CheckOptions, stre
 		return nil, result.New("incompatible", i18n.T("Core did not confirm support for operation.stream with this API key"))
 	}
 	preflight.Capabilities = capabilities
-	return &OperationSession{Client: api.Client{Transport: s.deps.Transport}, Target: readTarget(preflight), preflight: preflight}, nil
+	return &OperationSession{Client: api.Client{Transport: s.deps.Transport}, Target: readTarget(preflight), preflight: preflight, service: s, ctx: ctx, options: options}, nil
 }
 
 func (session *OperationSession) Result(value any) Result {
@@ -56,11 +58,14 @@ func (session *OperationSession) Authorize(description map[string]any) error {
 		return nil
 	}
 	conn := session.preflight.Connection
-	if conn.Temporary || conn.Context == "" {
-		return result.New("precondition", i18n.T("Writes require a saved, Workspace-bound context"))
+	if err := writeTargetError(conn, session.options); err != nil {
+		return err
 	}
-	if strings.TrimSpace(conn.ExpectedWorkspaceUUID) == "" {
-		return workspaceUnboundError()
+	conn, err := session.service.bindWorkspace(session.ctx, conn, session.preflight.Identity)
+	if err != nil {
+		return err
 	}
-	return workspaceBindingError(conn, session.preflight.Identity)
+	session.preflight.Connection = conn
+	session.Target = readTarget(session.preflight)
+	return nil
 }

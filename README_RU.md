@@ -96,13 +96,12 @@ LANGBOT_API_KEY="$LANGBOT_PRODUCTION_API_KEY" \
   lbctl --endpoint https://bot.example.com/langbot whoami
 ```
 
-Привяжите полученный `workspace_uuid` к context:
+Сохраните цель один раз. При первой записи Workspace определяется по ключу и запоминается:
 
 ```sh
 lbctl context add production \
   --endpoint https://bot.example.com/langbot \
   --api-key-env LANGBOT_PRODUCTION_API_KEY \
-  --expect-workspace '<workspace_uuid>' \
   --timeout 15s
 
 lbctl context use production
@@ -115,8 +114,7 @@ lbctl capabilities
 
 ```sh
 lbctl context add dev --endpoint http://localhost:5300 \
-  --api-key-env LANGBOT_DEV_API_KEY \
-  --expect-workspace '<workspace_uuid>'
+  --api-key-env LANGBOT_DEV_API_KEY
 lbctl context list
 lbctl context show production
 lbctl context check --all
@@ -134,7 +132,7 @@ lbctl context remove dev --yes
 | Key | `--api-key-stdin` → `LANGBOT_API_KEY` → ссылка на переменную context |
 | Тайм-аут | `--timeout` → `LANGBOT_TIMEOUT` → конфигурация context → 30s |
 
-`--api-key-stdin` используется для одного вызова, отдельно от `--file -` для тела запроса. Временные endpoint поддерживают контролируемое чтение; запись ресурсов использует сохранённый context с привязкой к Workspace.
+`--api-key-stdin` используется для одного вызова, отдельно от `--file -` для тела запроса. `--endpoint` вместе с явно указанным ключом позволяет выполнять чтение и запись.
 
 После передачи ключа закройте stdin. Ожидание использует выбранный таймаут `--timeout` / `LANGBOT_TIMEOUT` / context (по умолчанию 30s), отдельно от каждого HTTP-запроса. При истечении возвращаются `network`, `reason: stdin_timeout` и код 7 без отправки запроса с аутентификацией.
 

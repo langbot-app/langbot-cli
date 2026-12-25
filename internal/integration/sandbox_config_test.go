@@ -282,7 +282,7 @@ func TestCompiledSandboxConfigHTTPContract(t *testing.T) {
 		{name: "reset old Core", action: "reset", mode: "old-core", flags: []string{"--yes"}, code: 6},
 		{name: "reset missing readback capability", action: "reset", mode: "reset-no-readback", flags: []string{"--yes"}, code: 6},
 		{name: "reset wrong workspace", action: "reset", mode: "wrong-workspace", flags: []string{"--yes"}, code: 6},
-		{name: "reset temporary endpoint", action: "reset", flags: []string{"--yes", "--endpoint", "http://invalid.example.test"}, code: 6},
+		{name: "reset temporary endpoint", action: "reset", flags: []string{"--yes", "--endpoint", "http://invalid.example.test"}, code: 3},
 		{name: "reset ignored", action: "reset", mode: "reset-ignored", flags: []string{"--yes"}, code: 10, gets: 1, resets: 1},
 		{name: "reset E2B override retained", action: "reset", mode: "reset-e2b-retained", flags: []string{"--yes"}, code: 10, gets: 1, resets: 1},
 		{name: "reset limit override retained", action: "reset", mode: "reset-limits-retained", flags: []string{"--yes"}, code: 10, gets: 1, resets: 1},
@@ -380,7 +380,7 @@ func TestCompiledSandboxConfigHTTPContract(t *testing.T) {
 		{name: "malformed settings", action: "get", mode: "malformed", code: 8, gets: 1},
 		{name: "uncertain save", action: "update", body: `{"backend":"e2b"}`, mode: "save-unknown", flags: []string{"--yes"}, code: 7, gets: 1, puts: 1},
 		{name: "workspace mismatch", action: "check", mode: "wrong-workspace", code: 6},
-		{name: "temporary endpoint rejected", action: "update", body: `{"backend":"docker"}`, flags: []string{"--yes", "--endpoint", "http://invalid.example.test"}, code: 6},
+		{name: "temporary endpoint rejected", action: "update", body: `{"backend":"docker"}`, flags: []string{"--yes", "--endpoint", "http://invalid.example.test"}, code: 3},
 		{name: "save readback mismatch", action: "update", body: `{"backend":"e2b"}`, flags: []string{"--yes"}, mode: "mismatch", code: 10, puts: 1, gets: 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -28,8 +28,9 @@ func (s *Service) AuthConnection(options CheckOptions) (config.Connection, error
 	if err != nil {
 		return conn, err
 	}
-	if conn.Temporary || conn.Context == "" {
-		return conn, result.New("precondition", i18n.T("Login requires a saved context; run lbctl context add first"))
+	if conn.Temporary {
+		// Logging in to a new URL saves it; a URL that is already saved keeps its context.
+		conn.Context = contextForEndpoint(file, conn.Endpoint)
 	}
 	return conn, nil
 }
@@ -53,12 +54,18 @@ func (s *Service) MemberWorkspaces(ctx context.Context, options CheckOptions) (R
 func (s *Service) SaveMemberToken(ctx context.Context, conn config.Connection, token string) error {
 	return s.WithContext(ctx).update(func(file *config.File) error {
 		selected, ok := file.Contexts[conn.Context]
+		if !ok && conn.Temporary && token != "" {
+			selected, ok = config.Context{Endpoint: conn.Endpoint}, true
+		}
 		normalized, err := endpoint.Normalize(selected.Endpoint)
 		if !ok || err != nil || normalized != conn.Endpoint {
 			return result.New("precondition", i18n.T("context changed; log in again"))
 		}
 		selected.UserToken = token
 		file.Contexts[conn.Context] = selected
+		if token != "" && (conn.Temporary || file.CurrentContext == "") {
+			file.CurrentContext = conn.Context
+		}
 		return nil
 	})
 }

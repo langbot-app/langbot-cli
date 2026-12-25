@@ -96,13 +96,12 @@ LANGBOT_API_KEY="$LANGBOT_PRODUCTION_API_KEY" \
   lbctl --endpoint https://bot.example.com/langbot whoami
 ```
 
-將回傳的 `workspace_uuid` 綁定至 context：
+儲存一次目標即可。首次寫入時會依 Key 自動選定 Workspace 並記住：
 
 ```sh
 lbctl context add production \
   --endpoint https://bot.example.com/langbot \
   --api-key-env LANGBOT_PRODUCTION_API_KEY \
-  --expect-workspace '<workspace_uuid>' \
   --timeout 15s
 
 lbctl context use production
@@ -115,8 +114,7 @@ lbctl capabilities
 
 ```sh
 lbctl context add dev --endpoint http://localhost:5300 \
-  --api-key-env LANGBOT_DEV_API_KEY \
-  --expect-workspace '<workspace_uuid>'
+  --api-key-env LANGBOT_DEV_API_KEY
 lbctl context list
 lbctl context show production
 lbctl context check --all
@@ -134,7 +132,7 @@ lbctl context remove dev --yes
 | Key | `--api-key-stdin` → `LANGBOT_API_KEY` → context 的環境變數參照 |
 | 逾時 | `--timeout` → `LANGBOT_TIMEOUT` → context 設定 → 30s |
 
-`--api-key-stdin` 用於單次呼叫；請與請求內容輸入 `--file -` 分開使用。臨時 endpoint 支援受控讀取；資源寫入使用已儲存且綁定 Workspace 的 context。
+`--api-key-stdin` 用於單次呼叫；請與請求內容輸入 `--file -` 分開使用。`--endpoint` 搭配明確提供的 Key 也可直接讀寫。
 
 提供 Key 後應關閉 stdin 輸入流。憑據輸入等待使用解析後的 `--timeout` / `LANGBOT_TIMEOUT` / context 逾時（預設 30s），與每次 HTTP 請求分別計時；逾時回傳 `network`、`reason: stdin_timeout` 與結束碼 7，不傳送驗證請求。
 

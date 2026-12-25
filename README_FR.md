@@ -96,13 +96,12 @@ LANGBOT_API_KEY="$LANGBOT_PRODUCTION_API_KEY" \
   lbctl --endpoint https://bot.example.com/langbot whoami
 ```
 
-Liez le `workspace_uuid` retourné à un contexte :
+Enregistrez la cible une seule fois. À la première écriture, le Workspace est sélectionné d'après la clé puis mémorisé :
 
 ```sh
 lbctl context add production \
   --endpoint https://bot.example.com/langbot \
   --api-key-env LANGBOT_PRODUCTION_API_KEY \
-  --expect-workspace '<workspace_uuid>' \
   --timeout 15s
 
 lbctl context use production
@@ -115,8 +114,7 @@ Gérer plusieurs destinations :
 
 ```sh
 lbctl context add dev --endpoint http://localhost:5300 \
-  --api-key-env LANGBOT_DEV_API_KEY \
-  --expect-workspace '<workspace_uuid>'
+  --api-key-env LANGBOT_DEV_API_KEY
 lbctl context list
 lbctl context show production
 lbctl context check --all
@@ -134,7 +132,7 @@ Les paramètres suivent cet ordre de priorité ; la destination et les identifia
 | Key | `--api-key-stdin` → `LANGBOT_API_KEY` → variable référencée par le contexte |
 | Délai | `--timeout` → `LANGBOT_TIMEOUT` → configuration du contexte → 30s |
 
-Utilisez `--api-key-stdin` pour un appel unique et `--file -` séparément pour le corps de requête. Les endpoints temporaires permettent des lectures contrôlées ; les écritures utilisent un contexte enregistré et lié au Workspace.
+Utilisez `--api-key-stdin` pour un appel unique et `--file -` séparément pour le corps de requête. `--endpoint` avec une clé explicite permet les lectures et les écritures.
 
 Fermez stdin après avoir fourni la clé. L'attente utilise le délai résolu de `--timeout` / `LANGBOT_TIMEOUT` / contexte (30s par défaut), indépendamment de chaque requête HTTP. Une expiration retourne `network`, `reason: stdin_timeout` et le code de sortie 7 sans envoyer de requête authentifiée.
 
