@@ -376,7 +376,7 @@ var commandExamples = map[string]string{
 	"context.list":   "  lbctl context list\n  lbctl context list --discover\n  lbctl --config ./config.yaml context list",
 	"context.show":   "  lbctl context show\n  lbctl context show production",
 	"context.check":  "  lbctl context check team\n  lbctl --context team capabilities",
-	"context.add":    "  lbctl context add local --endpoint http://127.0.0.1:5300 --api-key-env LANGBOT_API_KEY\n  lbctl --context local whoami\n  lbctl context update local --expect-workspace <workspace-id>\n  lbctl context use local",
+	"context.add":    "  lbctl context add local --endpoint http://127.0.0.1:5300 --api-key-env LANGBOT_API_KEY\n  lbctl --context local whoami\n  lbctl context use local",
 	"context.use":    "  lbctl context use local\n  lbctl status\n  lbctl bot list",
 	"schema":         "  lbctl schema --summary\n  lbctl schema --command bot\n  lbctl schema --command 'bot update'",
 	"bot.list":       "  lbctl bot list\n  lbctl bot list --filter LangBot\n  lbctl bot list -o json",

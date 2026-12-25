@@ -253,7 +253,6 @@ func newRoot(deps Dependencies, flags *globalFlags, service *app.Service) *cobra
 		if flags.asMember || commandPath == "workspace.list" || memberOperation(identifier) {
 			cmd.SetContext(config.AsMember(cmd.Context()))
 		}
-		flags.memberSession = config.IsMember(cmd.Context())
 		selectOutput(cmd, flags)
 		flags.configSet = cmd.InheritedFlags().Changed("config")
 		if flags.configSet && strings.TrimSpace(flags.config) == "" {
@@ -262,6 +261,10 @@ func newRoot(deps Dependencies, flags *globalFlags, service *app.Service) *cobra
 		flags.contextSet = cmd.InheritedFlags().Changed("context")
 		flags.endpointSet = cmd.InheritedFlags().Changed("endpoint")
 		flags.timeoutSet = cmd.InheritedFlags().Changed("timeout")
+		if !config.IsMember(cmd.Context()) && !offlineCommand(commandPath) && service.PrefersMember(connectionOptions(flags)) {
+			cmd.SetContext(config.AsMember(cmd.Context()))
+		}
+		flags.memberSession = config.IsMember(cmd.Context())
 		if flags.outputSet {
 			if _, err := output.NormalizeFormat(flags.output); err != nil {
 				return result.New("input", i18n.T("Invalid output format; use json or yaml"))
@@ -1854,6 +1857,12 @@ func newIdentityCommand(service *app.Service, deps Dependencies, flags *globalFl
 	}
 }
 
+// offlineCommand reports commands that must not read saved contexts to pick a session.
+func offlineCommand(path string) bool {
+	group, _, _ := strings.Cut(path, ".")
+	return slices.Contains([]string{"lbctl", "schema", "version", "completion", "help", "context", "auth", "__complete", "__completeNoDesc"}, group)
+}
+
 func emitCommand(deps Dependencies, flags *globalFlags, value app.Result, err error) error {
 	showNotice(deps, flags)
 	flags.operationError = err
@@ -2127,7 +2136,7 @@ func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err e
 			} else if e.Message == i18n.T("Server has not explicitly confirmed support for this operation") || e.Message == i18n.T("Server explicitly does not support this operation") {
 				add(i18n.T("Show capabilities supported by current target"), connect, "capabilities")
 			} else if e.Reason == "workspace_unbound" {
-				add(i18n.T("Verify the Workspace UUID, then use context update with --expect-workspace to bind this context"), connect, "whoami")
+				add(i18n.T("This account can access several Workspaces; list them, then select one once with context update --expect-workspace"), target, "workspace", "list")
 			} else if data["readiness"] == nil {
 				add(i18n.T("Check target and Workspace binding"), target, "context", "show")
 			}

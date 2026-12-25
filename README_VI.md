@@ -96,13 +96,12 @@ LANGBOT_API_KEY="$LANGBOT_PRODUCTION_API_KEY" \
   lbctl --endpoint https://bot.example.com/langbot whoami
 ```
 
-Liên kết `workspace_uuid` trả về với context:
+Lưu đích một lần. Ở lần ghi đầu tiên, Workspace được chọn theo khóa và được ghi nhớ:
 
 ```sh
 lbctl context add production \
   --endpoint https://bot.example.com/langbot \
   --api-key-env LANGBOT_PRODUCTION_API_KEY \
-  --expect-workspace '<workspace_uuid>' \
   --timeout 15s
 
 lbctl context use production
@@ -115,8 +114,7 @@ Quản lý nhiều đích:
 
 ```sh
 lbctl context add dev --endpoint http://localhost:5300 \
-  --api-key-env LANGBOT_DEV_API_KEY \
-  --expect-workspace '<workspace_uuid>'
+  --api-key-env LANGBOT_DEV_API_KEY
 lbctl context list
 lbctl context show production
 lbctl context check --all
@@ -134,7 +132,7 @@ Tham số kết nối được xử lý theo thứ tự sau, đồng thời xác
 | Key | `--api-key-stdin` → `LANGBOT_API_KEY` → biến môi trường của context |
 | Thời gian chờ | `--timeout` → `LANGBOT_TIMEOUT` → cấu hình context → 30s |
 
-Dùng `--api-key-stdin` cho một lần gọi và dùng riêng `--file -` để nhập nội dung yêu cầu. Endpoint tạm thời hỗ trợ đọc có kiểm soát; ghi tài nguyên sử dụng context đã lưu và liên kết với Workspace.
+Dùng `--api-key-stdin` cho một lần gọi và dùng riêng `--file -` để nhập nội dung yêu cầu. Dùng `--endpoint` cùng khóa được cung cấp rõ ràng để đọc và ghi.
 
 Đóng stdin sau khi cung cấp khóa. Thời gian chờ dùng giá trị đã phân giải từ `--timeout` / `LANGBOT_TIMEOUT` / context (mặc định 30s), độc lập với mỗi yêu cầu HTTP. Hết thời gian sẽ trả `network`, `reason: stdin_timeout` và mã thoát 7 mà không gửi yêu cầu xác thực.
 

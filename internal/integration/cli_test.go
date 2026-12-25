@@ -551,43 +551,39 @@ func TestExpectedWorkspaceMismatchIsPreconditionAndPreservesIdentity(t *testing.
 	}
 }
 
-func TestUnboundWritesGuideWorkspaceVerification(t *testing.T) {
+func TestFirstWriteBindsWorkspaceAutomatically(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
+	var writes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.Header.Get("X-API-Key") != "binding-key" {
-			t.Error("unbound writes must only read using the selected credential")
+		if r.Header.Get("X-API-Key") != "binding-key" {
+			t.Error("requests must use the selected credential")
 		}
-		switch r.URL.Path {
-		case "/api/v1/system/context":
-			fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"instance-a","workspace_uuid":"review-this-id","api_key_id":"key-a","permissions":["resource.manage"]}}`)
-		case "/api/v1/system/capabilities":
+		switch {
+		case r.URL.Path == "/api/v1/system/context":
+			fmt.Fprint(w, `{"code":0,"data":{"instance_uuid":"instance-a","workspace_uuid":"workspace-a","api_key_id":"key-a","permissions":["resource.manage"]}}`)
+		case r.URL.Path == "/api/v1/system/capabilities":
 			fmt.Fprint(w, `{"code":0,"data":{"schema_version":1,"operations":{"operation.invoke":{"supported":true}}}}`)
-		case "/api/v1/operations/bot.create":
+		case r.URL.Path == "/api/v1/operations/bot.create" && r.Method == http.MethodGet:
 			fmt.Fprint(w, `{"id":"bot.create","risk":"write","permission":"resource.manage"}`)
+		case r.URL.Path == "/api/v1/operations/bot.create":
+			writes.Add(1)
+			fmt.Fprint(w, `{"code":0,"data":{"uuid":"bot-a"}}`)
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
 	}))
 	defer server.Close()
+	write := []string{"op", "call", "bot.create", "--file", "-", "--yes"}
+
+	// The URL and key shown in the WebUI are enough on their own.
+	requireSuccess(t, run(t, path, map[string]string{"LANGBOT_API_KEY": "binding-key"}, `{"name":"test"}`, append([]string{"--endpoint", server.URL}, write...)...))
+
 	requireSuccess(t, run(t, path, nil, "", "context", "add", "review", "--endpoint", server.URL, "--api-key-env", "REVIEW_KEY"))
-	env := map[string]string{"LANGBOT_CONTEXT": "review", "REVIEW_KEY": "binding-key"}
-	for _, command := range [][]string{{"bot", "create", "--file", "-"}, {"op", "call", "bot.create", "--file", "-"}} {
-		r := run(t, path, env, `{"name":"test"}`, command...)
-		failure := r.data["error"].(map[string]any)
-		if r.code != 6 || failure["type"] != "precondition" || failure["reason"] != "workspace_unbound" {
-			t.Fatalf("unbound %v = %s", command, r.out)
-		}
-		steps := r.data["meta"].(map[string]any)["next_steps"].([]any)
-		first := steps[0].(map[string]any)
-		if len(steps) != 1 || fmt.Sprint(first["argv"]) != "[lbctl --context review whoami]" ||
-			!strings.Contains(first["description"].(string), "--expect-workspace") {
-			t.Fatalf("unexpected recovery guidance: %v", steps)
-		}
-	}
-	verified := run(t, path, env, "", "--context", "review", "whoami")
-	requireSuccess(t, verified)
-	if verified.data["data"].(map[string]any)["workspace_uuid"] != "review-this-id" {
-		t.Fatalf("verification did not return the actual workspace: %s", verified.out)
+	requireSuccess(t, run(t, path, map[string]string{"REVIEW_KEY": "binding-key"}, `{"name":"test"}`, write...))
+	saved := run(t, path, nil, "", "context", "show", "review")
+	requireSuccess(t, saved)
+	if writes.Load() != 2 || !strings.Contains(saved.out, "workspace-a") {
+		t.Fatalf("writes=%d context=%s", writes.Load(), saved.out)
 	}
 }
 

@@ -107,13 +107,12 @@ LANGBOT_API_KEY="$LANGBOT_PRODUCTION_API_KEY" \
   lbctl --endpoint https://bot.example.com/langbot whoami
 ```
 
-Bind the returned `workspace_uuid` to a context:
+Save the target once. The Workspace is selected from the key on the first write and remembered:
 
 ```sh
 lbctl context add production \
   --endpoint https://bot.example.com/langbot \
   --api-key-env LANGBOT_PRODUCTION_API_KEY \
-  --expect-workspace '<workspace_uuid>' \
   --timeout 15s
 
 lbctl context use production
@@ -126,8 +125,7 @@ Manage multiple targets:
 
 ```sh
 lbctl context add dev --endpoint http://localhost:5300 \
-  --api-key-env LANGBOT_DEV_API_KEY \
-  --expect-workspace '<workspace_uuid>'
+  --api-key-env LANGBOT_DEV_API_KEY
 lbctl context list
 lbctl context show production
 lbctl context check --all
@@ -145,7 +143,7 @@ Connection settings follow this precedence, with validation of the selected targ
 | Key | `--api-key-stdin` → `LANGBOT_API_KEY` → context credential (`--api-key-env` reference or automatic local deployment) |
 | Timeout | `--timeout` → `LANGBOT_TIMEOUT` → context configuration → 30s |
 
-Use `--api-key-stdin` for a single invocation and `--file -` separately for request-body input. Temporary endpoints support controlled reads; resource writes use a saved, Workspace-bound context.
+Use `--api-key-stdin` for a single invocation and `--file -` separately for request-body input. `--endpoint` together with `LANGBOT_API_KEY` or `--api-key-stdin` also works for one-off reads and writes; a key saved for another URL is never reused. Without a selection, lbctl uses the only saved context or the only installed local instance. If a saved context later receives a key for another Workspace, the command stops with `target_mismatch`.
 
 Credential stdin must be closed after the key is provided. Its wait budget uses the resolved `--timeout` / `LANGBOT_TIMEOUT` / context timeout (30s by default), separately from each HTTP request; a timeout returns `network` with `reason: stdin_timeout` and exit code 7 without sending an authenticated request.
 
@@ -352,7 +350,7 @@ lbctl kb document version <kb-id> <file-id> 1
 lbctl kb document restore <kb-id> <file-id> 1 --expected-version 2 --yes
 ```
 
-Use `save` with `--file faq.md --expected-version <current> --yes` for a full replacement. The file can be `-` for stdin. Writes require a saved Workspace context. A conflict exits with code 6. Read the latest version, reconcile the text and choose a unique passage before retrying. Restoring appends a revision. The CLI's 1 MiB JSON request and response limits apply.
+Use `save` with `--file faq.md --expected-version <current> --yes` for a full replacement. The file can be `-` for stdin. A conflict exits with code 6. Read the latest version, reconcile the text and choose a unique passage before retrying. Restoring appends a revision. The CLI's 1 MiB JSON request and response limits apply.
 
 Upload a document, submit ingestion, and wait for completion:
 
@@ -667,7 +665,7 @@ mcp_resource_agent_read_enabled: false
 
 Empty arrays with `enable_all_*: false` leave that extension type unbound; `true` enables all available extensions of that type. Plugin entries use `{author: author, name: plugin}`; MCP Server entries use `uuid` from `available_mcp_servers`; Skill entries use `name` from `available_skills`. An MCP Resource entry looks like `{server_uuid: SERVER_UUID, uri: "docs://guide"}`. `mcp_resource_agent_read_enabled` controls Agent resource listing, reading, and inclusion of bound resources in context.
 
-Updates require a saved, Workspace-bound context, `resource.manage` and `resource.view` permissions, and the corresponding Core capability.
+Updates require `resource.manage` and `resource.view` permissions, and the corresponding Core capability.
 
 ## Single-turn Chat test runs
 
@@ -675,7 +673,7 @@ Updates require a saved, Workspace-bound context, `resource.manage` and `resourc
 lbctl pipeline run PIPELINE_UUID --message 'Answer this question using the knowledge base' --timeout 2m -o json
 ```
 
-Test runs use a saved, Workspace-bound context and require `runtime.operate` and `resource.view`. They call the configured models and tools. Each run creates a fresh session. Results include the reply, session ID, query ID, and available message IDs; failures return a nonzero exit code.
+Test runs require `runtime.operate` and `resource.view`. They call the configured models and tools. Each run creates a fresh session. Results include the reply, session ID, query ID, and available message IDs; failures return a nonzero exit code.
 
 Core waits up to 60 seconds. The CLI allows two minutes for the run response by default. Set `--timeout`, `LANGBOT_TIMEOUT`, or the saved context timeout to change that wait. A failed run with a recorded message ID can be inspected with `lbctl monitoring message MESSAGE_ID`. When Core returns a session ID after a timeout, use `lbctl monitoring messages --pipeline PIPELINE_UUID --session SESSION_ID`. An empty result leaves the execution status unknown. If the connection ends before a receipt arrives, search by Chat and time in monitoring before considering another run.
 
@@ -745,7 +743,7 @@ Platform sandboxes only support `check`. A successful `test` requires actual exe
 
 `reset --yes` clears the Workspace backend, E2B credentials, and resource-limit overrides so new tasks inherit deployment defaults. It reads the configuration back to verify the reset. `reset --dry-run` checks prerequisites.
 
-Queries require `workspace.view`. Updates, resets, checks, and tests require `workspace.update` and a saved, Workspace-bound context. Updates and resets also require `workspace.view` and the get capability for independent readback verification. Hidden key values remain unverified; only their configured status is visible. Saved settings apply to new tasks; existing tasks and MCP connections retain their configuration snapshots.
+Queries require `workspace.view`. Updates, resets, checks, and tests require `workspace.update`. Updates and resets also require `workspace.view` and the get capability for independent readback verification. Hidden key values remain unverified; only their configured status is visible. Saved settings apply to new tasks; existing tasks and MCP connections retain their configuration snapshots.
 
 Limits include `timeout_sec`, `idle_ttl_sec`, `max_sessions`, `cpus`, `memory_mb`, `pids_limit`, and `workspace_quota_mb`. Inspect `limit_caps`, per-backend `limit_capabilities`, and deployment policy with `config get`. The CLI checks advertised support and upper bounds while Core remains authoritative for configuration semantics. `--dry-run` neither saves nor creates a test sandbox and does not guarantee full server-side validation. These commands require matching Core routes and Box SDK/Runtime support; older versions return capability or compatibility errors.
 
@@ -809,7 +807,7 @@ Start with `lbctl -o json bot get <id>`. Copy the complete `data.bot.message_pol
 - `lbctl bot upgrade list` shows the current items and offered actions. Use `bot upgrade action <item_id> <action> --yes`, `bot upgrade confirm <item_id> --yes` or `bot upgrade confirm-all --yes`.
 - `lbctl monitoring executions` returns the handling category (`ai`, `command`, `plugin` or `policy`). Inspect the policy layer/item, command kind/name, permission denial or hook on each row.
 
-`op call` accepts an optional JSON/YAML object via `--file path` or `--file -`, defaulting to `{}`; `op stream` requires `--file`. Generic calls obtain risk and execution mode from `op describe`; catalog-hidden IDs already registered by this CLI use their built-in contracts. Unknown hidden IDs remain unavailable. Writes and high/dangerous-risk operations require interactive confirmation or `--yes`. Friendly commands use their registered operation contracts and the same confirmation rule. Writes require a saved, Workspace-bound context. Stdin cannot simultaneously supply a request body, an API key, or a confirmation answer. Streams emit each event immediately in the selected format, then a completion result; errors or disconnection before `done` fail without retrying.
+`op call` accepts an optional JSON/YAML object via `--file path` or `--file -`, defaulting to `{}`; `op stream` requires `--file`. Generic calls obtain risk and execution mode from `op describe`; catalog-hidden IDs already registered by this CLI use their built-in contracts. Unknown hidden IDs remain unavailable. Writes and high/dangerous-risk operations require interactive confirmation or `--yes`. Friendly commands use their registered operation contracts and the same confirmation rule. Stdin cannot simultaneously supply a request body, an API key, or a confirmation answer. Streams emit each event immediately in the selected format, then a completion result; errors or disconnection before `done` fail without retrying.
 
 Friendly positionals populate Core input fields; remaining fields go in `--file`. Bodies are **operation inputs**, not legacy HTTP payloads: agent creation uses `{"agent_data":{...}}`, debug uses `{"payload":{...}}`, and `monitoring execution <id>` needs `{"source":"agent"}` or another Core execution source. Conflicting positional/body IDs fail locally. `--help` lists input field names; `op describe` supplies schemas for catalog-visible operations. All commands support concise output and `-o json|yaml`. Every Core request carries the canonical `X-LangBot-Client-Command` name.
 
@@ -915,7 +913,7 @@ lbctl --context team --as-member whoami
 
 Replace `<uuid>` with the ID of the desired Workspace, especially when names are identical. Listing uses the member session even if the context also has an API key. Bind the context once to select that Workspace for subsequent member commands. The final `whoami` checks the identity returned by Core. API keys use their server-assigned Workspace.
 
-Login requires a saved context. Password and TOTP/recovery-code prompts hide input; `--totp` completes Core's challenge, including when the password comes from stdin and a controlling terminal is available. Tokens are stored as the optional `user_token` field in the current context's credential-bearing configuration file, atomically written with mode `0600`. API keys remain references to environment variables or private local deployment files. `LANGBOT_USER_TOKEN` overrides the saved token. Tokens are masked in output; never pass passwords or tokens as command-line arguments.
+The first login saves the URL: `lbctl auth login --endpoint http://<host>:5300 --email you@example.com`. Later commands use that login when the context has no API key. The only Workspace of the account is selected automatically; an account with several selects one once as shown above. Password and TOTP/recovery-code prompts hide input; `--totp` completes Core's challenge, including when the password comes from stdin and a controlling terminal is available. Tokens are stored as the optional `user_token` field in the current context's credential-bearing configuration file, atomically written with mode `0600`. API keys remain references to environment variables or private local deployment files. `LANGBOT_USER_TOKEN` overrides the saved token. Tokens are masked in output; never pass passwords or tokens as command-line arguments.
 
 Cloud disables password login (`password_login_disabled`). Sign into the target Workspace's WebUI, open browser developer tools → Application/Storage → Local Storage for that origin, and copy the `token` value. Paste it into `lbctl auth set-token --stdin` (finish stdin with EOF), or supply it through a protected stdin pipe. Treat it as a password and do not share it in logs or screenshots. The CLI does not refresh sessions: when the token expires or Core rejects a member request with 401/403, the error is `requires_member_session` (exit 3); log in again or import a fresh WebUI token. Missing tokens fail before any network request. `auth logout` removes the saved token; also unset `LANGBOT_USER_TOKEN` if exported. It does not revoke other browser sessions. Member permissions and Workspace binding are checked against `/api/v1/workspaces/current`; API-key-only system discovery endpoints are not used for member operation calls.
 

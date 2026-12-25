@@ -246,6 +246,9 @@ func (s *Service) ContextAdd(name, endpoint, apiKeyEnv, expectedWorkspace, timeo
 			ctx.Credential = &config.Credential{Type: "env", Name: apiKeyEnv}
 		}
 		file.Contexts[name] = ctx
+		if len(file.Contexts) == 1 {
+			file.CurrentContext = name
+		}
 		saved = ctx
 		current = file.CurrentContext
 		return nil
@@ -2792,7 +2795,7 @@ func (s *Service) connectionWithIdentity(ctx context.Context, options CheckOptio
 	return conn, identity, nil
 }
 
-// WritePreflight 只允许已保存且绑定 Workspace 的命名 context 执行写操作。
+// WritePreflight 校验写操作的目标和身份；首次写入时自动绑定 Key 对应的 Workspace。
 func (s *Service) WritePreflight(ctx context.Context, operation string, options CheckOptions) (WritePreflight, error) {
 	return s.writePreflight(ctx, operation, "resource.manage", options)
 }
@@ -2824,9 +2827,6 @@ func (s *Service) writePreflight(ctx context.Context, operation, permission stri
 }
 
 func (s *Service) boundWriteAccess(ctx context.Context, permission, readPermission string, options CheckOptions) (WritePreflight, error) {
-	if options.EndpointSet {
-		return WritePreflight{}, result.New("precondition", i18n.T("Writes cannot use a temporary endpoint"))
-	}
 	file, err := s.load()
 	if err != nil {
 		return WritePreflight{}, err
@@ -2836,22 +2836,22 @@ func (s *Service) boundWriteAccess(ctx context.Context, permission, readPermissi
 		ContextSet: options.ContextSet, EndpointSet: options.EndpointSet, TimeoutSet: options.TimeoutSet,
 		APIKeyStdin: options.APIKeyStdin,
 	}
-	contextName, err := writeContextName(file, options, s.deps.LookupEnv)
-	if err != nil {
-		return WritePreflight{}, err
-	}
-	if _, ok := file.Contexts[contextName]; !ok {
-		return WritePreflight{}, result.New("precondition", i18n.T("Writes require a saved context"))
+	_, endpointFromEnv := s.deps.LookupEnv("LANGBOT_ENDPOINT")
+	if !options.EndpointSet && !endpointFromEnv {
+		contextName, err := writeContextName(file, options, s.deps.LookupEnv)
+		if err != nil {
+			return WritePreflight{}, err
+		}
+		if _, ok := file.Contexts[contextName]; !ok {
+			return WritePreflight{}, result.New("precondition", i18n.T("Writes require a saved context"))
+		}
 	}
 	conn, err := config.Resolve(file, configOptions, s.deps.LookupEnv)
 	if err != nil {
 		return WritePreflight{Connection: conn}, err
 	}
-	if conn.Temporary {
-		return WritePreflight{Connection: conn}, result.New("precondition", i18n.T("Writes cannot use a temporary connection"))
-	}
-	if strings.TrimSpace(conn.ExpectedWorkspaceUUID) == "" {
-		return WritePreflight{Connection: conn}, workspaceUnboundError()
+	if err := writeTargetError(conn, options); err != nil {
+		return WritePreflight{Connection: conn}, err
 	}
 	conn, err = s.withCredential(ctx, conn, configOptions)
 	if err != nil {
@@ -2869,6 +2869,10 @@ func (s *Service) boundWriteAccess(ctx context.Context, permission, readPermissi
 	}
 	if readPermission != "" && !hasPermission(identity, readPermission) {
 		return WritePreflight{Connection: conn, Identity: identity}, missingPermission(conn, readPermission, true)
+	}
+	conn, err = s.bindWorkspace(ctx, conn, identity)
+	if err != nil {
+		return WritePreflight{Connection: conn, Identity: identity}, err
 	}
 	capabilities, err := s.capabilities(ctx, conn)
 	if err != nil {
@@ -3214,6 +3218,9 @@ func (s *Service) load() (config.File, error) {
 		}
 		return config.File{}, err
 	}
+	if file.CurrentContext == "" {
+		file.CurrentContext = defaultContext(file)
+	}
 	return file, nil
 }
 
@@ -3261,7 +3268,7 @@ func identityView(identity api.Context) map[string]any {
 }
 
 func workspaceUnboundError() error {
-	err := result.New("precondition", i18n.T("Writes require a Workspace-bound context"))
+	err := result.New("precondition", i18n.T("Select a Workspace before writing; this account can access several"))
 	err.Reason = "workspace_unbound"
 	return err
 }

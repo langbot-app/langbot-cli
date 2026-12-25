@@ -96,13 +96,12 @@ LANGBOT_API_KEY="$LANGBOT_PRODUCTION_API_KEY" \
   lbctl --endpoint https://bot.example.com/langbot whoami
 ```
 
-반환된 `workspace_uuid`를 context에 연결합니다:
+대상을 한 번 저장합니다. 첫 쓰기 때 Key의 Workspace가 자동으로 선택되고 저장됩니다:
 
 ```sh
 lbctl context add production \
   --endpoint https://bot.example.com/langbot \
   --api-key-env LANGBOT_PRODUCTION_API_KEY \
-  --expect-workspace '<workspace_uuid>' \
   --timeout 15s
 
 lbctl context use production
@@ -115,8 +114,7 @@ lbctl capabilities
 
 ```sh
 lbctl context add dev --endpoint http://localhost:5300 \
-  --api-key-env LANGBOT_DEV_API_KEY \
-  --expect-workspace '<workspace_uuid>'
+  --api-key-env LANGBOT_DEV_API_KEY
 lbctl context list
 lbctl context show production
 lbctl context check --all
@@ -134,7 +132,7 @@ lbctl context remove dev --yes
 | Key | `--api-key-stdin` → `LANGBOT_API_KEY` → context의 환경 변수 참조 |
 | 시간 제한 | `--timeout` → `LANGBOT_TIMEOUT` → context 설정 → 30s |
 
-`--api-key-stdin`은 일회성 호출에 사용하고 요청 본문 입력인 `--file -`와는 별도로 사용합니다. 임시 endpoint는 제어된 읽기를 지원하며 리소스 쓰기는 저장된 Workspace 연결 context를 사용합니다.
+`--api-key-stdin`은 일회성 호출에 사용하고 요청 본문 입력인 `--file -`와는 별도로 사용합니다. `--endpoint`와 명시적으로 제공한 Key를 함께 쓰면 읽기와 쓰기를 모두 실행할 수 있습니다.
 
 Key를 제공한 후 stdin을 닫아야 합니다. 입력 대기는 해석된 `--timeout` / `LANGBOT_TIMEOUT` / context 제한 시간(기본 30s)을 사용하며 각 HTTP 요청과 별도로 계산됩니다. 시간 초과 시 인증 요청 없이 `network`, `reason: stdin_timeout`, 종료 코드 7을 반환합니다.
 
