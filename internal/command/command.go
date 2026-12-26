@@ -275,7 +275,7 @@ func newRoot(deps Dependencies, flags *globalFlags, service *app.Service) *cobra
 		}
 		return nil
 	}
-	root.AddCommand(newRuntimeCommand(deps, flags), newRunCommand(deps, flags))
+	root.AddCommand(newRuntimeCommand(service, deps, flags), newRunCommand(deps, flags))
 	root.AddCommand(newContextCommand(service, deps, flags))
 	root.AddCommand(newAuthCommand(service, deps, flags))
 	addImageDownload(root, service, deps, flags)
@@ -2042,7 +2042,7 @@ func applyListView(value app.Result, options listViewOptions) (app.Result, error
 }
 
 func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err error) app.Result {
-	if strings.HasPrefix(flags.commandPath, "run.") || flags.commandPath == "run" || flags.commandPath == "runtime" || flags.commandPath == "runtime.trust" || flags.commandPath == "schema" || flags.commandPath == "version" || strings.HasPrefix(flags.commandPath, "completion") {
+	if strings.HasPrefix(flags.commandPath, "run.") || flags.commandPath == "run" || flags.commandPath == "runtime" || strings.HasPrefix(flags.commandPath, "runtime.") || flags.commandPath == "schema" || flags.commandPath == "version" || strings.HasPrefix(flags.commandPath, "completion") {
 		return value
 	}
 	meta := map[string]any{}

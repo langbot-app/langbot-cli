@@ -498,6 +498,12 @@ func NativeServe(ctx context.Context, dir string) error {
 		return err
 	}
 	defer os.Remove(pidPath)
+	runtimeDone := make(chan struct{})
+	go func() {
+		defer close(runtimeDone)
+		superviseLocal(ctx, dir, record.Port, log, 2*time.Second)
+	}()
+	defer func() { cancel(); <-runtimeDone }()
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -642,7 +648,7 @@ func openNativeLog(path string) (*os.File, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	file, err := openNativeLogFile(path)
+	file, err := openNativeFileNoFollow(path)
 	if os.IsNotExist(err) {
 		return nil, nil, nil
 	}
