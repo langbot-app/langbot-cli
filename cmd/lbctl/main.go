@@ -19,6 +19,11 @@ var (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	if command.RunEnvironment(os.LookupEnv) {
+		code := command.ExecuteRun(ctx, os.Args[1:], command.Dependencies{In: os.Stdin, Out: os.Stdout, Err: os.Stderr, LookupEnv: os.LookupEnv, Version: version, Commit: commit, BuildDate: buildDate})
+		stop()
+		os.Exit(code)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "_update-check" {
 		_ = deploy.RefreshUpdateCache(ctx)
 		stop()
