@@ -147,6 +147,56 @@ Use `--api-key-stdin` for a single invocation and `--file -` separately for requ
 
 Credential stdin must be closed after the key is provided. Its wait budget uses the resolved `--timeout` / `LANGBOT_TIMEOUT` / context timeout (30s by default), separately from each HTTP request; a timeout returns `network` with `reason: stdin_timeout` and exit code 7 without sending an authenticated request.
 
+## Run a Coding Agent on this machine
+
+Use a Core build with the runtime gateway. The execution machine opens the connection to Core. Only loopback endpoints may use HTTP. A reverse proxy must support WebSocket upgrades at `/api/v1/runtimes/ws` and binary HTTP requests at `/api/v1/runtimes/runs/`.
+
+Install the agent locally. Create a private working directory and put a local `policy.json` outside it. For OpenCode, replace these paths with existing absolute paths on your machine.
+
+```json
+{"root":"/srv/langbot-projects","executables":{"opencode":"/opt/bin/opencode"}}
+```
+
+Inspect the launch arguments and executable before saving trust. Pipe the Workspace API key from your secret store or redirect an owner-only file as below. Never include the key on the command line. Select the connected `runtime:desk/opencode` runner in Core.
+
+```sh
+lbctl runtime trust opencode --policy policy.json -o json
+lbctl runtime trust opencode --policy policy.json --yes
+lbctl runtime --runtime-id desk --policy policy.json --endpoint https://core.example --api-key-stdin < /private/workspace.key
+```
+
+Use `--workspace UUID` to pin the Workspace or `--once` to exit after one run. Restart the daemon after editing its policy. Disconnection cancels local tasks. The daemon reconnects without replaying the previous work. The working directory and session state are scoped to the Core, Workspace, agent and conversation. By default the isolated agent home and ACP state live under `.lbctl-sessions` next to the policy. Override `session_dir` or supply a separate `agent_home` with the agent's login. Keep both private. The execution process has its local OS account's permissions. Use a dedicated account or sandbox when isolation matters.
+
+Built-in ACP profiles map `codex` to `codex-acp`, `claude-code` to `claude-agent-acp`, `opencode` to `opencode acp`, `gemini` to `gemini --acp`, and `kimi` to `kimi acp`. Map the command name to a local executable. Pass `--spec manifest.json` to inspect a custom manifest. A minimal example is `{"id":"example","protocol":"acp-v1","command":"example","args":[]}`. A changed unsigned spec requires fresh approval. For signed profiles, configure `public_keys` by key ID with base64 Ed25519 public keys and advertise additional IDs in `harnesses`. Signature verification covers the compact UTF-8 JSON fields in the order shown. Only local `local_mcp` entries can start stdio servers. Core may supply HTTP or SSE MCP descriptors. The optional `line-v1` protocol handles text only.
+
+An untrusted manifest fails before attachments or a child process are created. An invalid signature cannot fall back to an unsigned approval. A nonzero child exit, ACP error or expired run fails that run. The daemon accepts subsequent work. In `--once` mode an unsuccessful run exits nonzero.
+
+### Commands inside a run
+
+The child receives a short-lived token and a local `SKILL.md`. With run markers present, lbctl exposes only run operations, their schema and help. The child never needs a Workspace key. Files are relative to `LBCTL_RUN_DIR`. Initial attachments arrive automatically in a disposable inbox. Keep project output outside that inbox. Skill downloads verify the ordered `sha256-tree-v1` manifest and expose a read-only tree in that same inbox. The daemon removes this tree on completion, failure or cancellation. Copies made by the agent and files exported elsewhere remain under local control. Core authorizes each request.
+
+```sh
+lbctl run resources list
+lbctl run history list --json '{"limit":10}'
+lbctl run knowledge list
+lbctl run knowledge search --json '{"kb_id":"KB","query":"question","top_k":5}'
+lbctl run knowledge read --json '{"kb_id":"KB","chunk_id":"CHUNK","window":1}'
+lbctl run knowledge read --json '{"kb_id":"KB","document_id":"DOC","offset":0,"limit":5}'
+lbctl run knowledge edit --json '{"kb_id":"KB","arguments":{"file_id":"FILE","expected_version":2,"old_text":"before","new_text":"after"}}'
+lbctl run skill list
+lbctl run skill read NAME
+lbctl run input read att-1 --dest original.txt
+lbctl run output upload report.pdf --upload-id report-v1
+lbctl run reply files FILE_ID
+lbctl run interaction request --json '{"question":"Proceed?","options":[{"id":"yes","label":"Allow"},{"id":"no","label":"Deny"}]}'
+lbctl run tool call --json '{"name":"TOOL","arguments":{}}'
+lbctl run workspace call --json '{"operation_id":"OPERATION","arguments":{}}'
+```
+
+Only edit documents with explicit authorization. Read the current version first. The old text must occur exactly once. A successful edit publishes the change and reindexes the file. Read the file again after a conflict. Search accepts `top_k` from 1 to 100. Choose one `document_id` or `chunk_id` per read.
+
+Use `--json -` to read a JSON object on stdin. Uploads are limited to 10 MiB per file. Pass the returned `data.file.id` to `reply files`. Pipeline replies queue files for the completed message. Reuse the same upload ID only with identical name, MIME type and bytes. Check the original conversation before retrying an uncertain delivery.
+
 <a id="deployment"></a>
 
 ## Local deployment and upgrades

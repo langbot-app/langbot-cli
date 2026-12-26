@@ -1,0 +1,96 @@
+package integration_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestRunBoundHTTPCommands(t *testing.T) {
+	dir := t.TempDir()
+	payload := bytes.Repeat([]byte("a"), (1<<20)+12)
+	var calls atomic.Int32
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer run-test" || r.Header.Get("X-API-Key") != "" {
+			t.Error("expected only the run credential")
+		}
+		switch r.URL.Path {
+		case "/core/api/v1/runtimes/runs/run-1/input.read":
+			var req struct {
+				Ref            string
+				Offset, Length int
+			}
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Ref != "att-1" || req.Length < 1 || req.Offset > len(payload) {
+				t.Error("invalid chunk request")
+				return
+			}
+			w.Header().Set("X-File-Size", fmt.Sprint(len(payload)))
+			_, _ = w.Write(payload[req.Offset:min(req.Offset+req.Length, len(payload))])
+		case "/core/api/v1/runtimes/runs/run-1/output.upload":
+			body, _ := io.ReadAll(r.Body)
+			if !bytes.Equal(payload, body) || r.URL.Query().Get("filename") != "report.bin" || r.URL.Query().Get("upload_id") != "stable" {
+				t.Error("output changed")
+			}
+			fmt.Fprint(w, `{"file":{"id":"file-1"}}`)
+		case "/core/api/v1/runtimes/runs/run-1/reply.files":
+			body, _ := io.ReadAll(r.Body)
+			if string(body) != `{"file_ids":["file-1"]}` {
+				t.Error("reply IDs changed")
+			}
+			fmt.Fprint(w, `{"accepted":true}`)
+		case "/core/api/v1/runtimes/runs/run-1/knowledge.search":
+			body, _ := io.ReadAll(r.Body)
+			if string(body) != `{"query":"问"}` {
+				t.Error("input changed")
+			}
+			fmt.Fprint(w, `{"items":["answer"]}`)
+		case "/core/api/v1/runtimes/runs/run-1/resources.list":
+			http.Error(w, "run-test", http.StatusForbidden)
+		case "/core/api/v1/runtimes/runs/run-1/skill.list":
+			http.Redirect(w, r, "/api/v1/system/context", http.StatusTemporaryRedirect)
+		default:
+			t.Errorf("access outside run: %s", r.URL.Path)
+		}
+	}))
+	defer core.Close()
+	env := map[string]string{"LBCTL_RUN_TOKEN": "run-test", "LBCTL_RUN_ID": "run-1", "LBCTL_RUN_URL": core.URL + "/core", "LBCTL_RUN_DIR": dir, "LANGBOT_API_KEY": "management-test"}
+	invoke := func(stdin string, args ...string) execution {
+		return run(t, "", env, stdin, append([]string{"run"}, args...)...)
+	}
+	requireSuccess(t, invoke("", "input", "read", "att-1", "--dest", "report.bin"))
+	body, err := os.ReadFile(filepath.Join(dir, "report.bin"))
+	if err != nil || !bytes.Equal(payload, body) {
+		t.Fatal("incomplete input")
+	}
+	if invoke("", "input", "read", "att-1", "--dest", "report.bin").code == 0 {
+		t.Fatal("overwrote file")
+	}
+	if invoke("", "output", "upload", "../other").code == 0 {
+		t.Fatal("path escaped run")
+	}
+	report := invoke("", "output", "upload", "report.bin", "--upload-id", "stable")
+	requireSuccess(t, report)
+	if !strings.Contains(report.out, "file-1") {
+		t.Fatalf("missing handle: %s", report.out)
+	}
+	requireSuccess(t, invoke("", "reply", "files", "file-1"))
+	requireSuccess(t, invoke(`{"query":"问"}`, "knowledge", "search", "--json", "-"))
+	if got := invoke("", "resources", "list"); got.code != 4 || strings.Contains(got.out, "run-test") {
+		t.Fatalf("authorization: %s", got.out)
+	}
+	if got := invoke("", "skill", "list"); got.code == 0 {
+		t.Fatal("followed redirect")
+	}
+	if got := calls.Load(); got != 7 {
+		t.Fatalf("got %d requests", got)
+	}
+}
