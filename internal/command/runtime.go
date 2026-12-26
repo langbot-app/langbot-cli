@@ -99,7 +99,7 @@ func newRuntimeCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 	runtime.Flags().StringVar(&id, "runtime-id", "", "Runtime name in this Workspace")
 	runtime.Flags().StringVar(&workspace, "workspace", "", "Require this Workspace UUID")
 	runtime.Flags().BoolVar(&once, "once", false, "Exit after one run or connection failure")
-	trust := &cobra.Command{Use: "trust <id>", Short: "Inspect a local harness definition and pin its digest with --yes", Args: cobra.ExactArgs(1),
+	trust := &cobra.Command{Use: "trust <id>", Short: "Review a harness and confirm its publisher or unsigned digest with --yes", Args: cobra.ExactArgs(1),
 		Example: "lbctl runtime trust opencode --policy policy.json\nlbctl runtime trust my-agent --spec spec.json --policy policy.json --yes",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if flags.apiKeyStdin || flags.contextSet || flags.endpointSet || flags.asMember || flags.configSet {
@@ -110,7 +110,7 @@ func newRuntimeCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 		}}
 	trust.Flags().StringVar(&policy, "policy", "", "Local JSON policy to preview or update")
 	trust.Flags().StringVar(&spec, "spec", "", "Local JSON manifest, optional for codex, claude-code, opencode, gemini and kimi")
-	trust.Flags().BoolVar(&yes, "yes", false, "Save this exact digest to the local policy")
+	trust.Flags().BoolVar(&yes, "yes", false, "Save local trust for this exact unsigned spec or require a signed spec")
 	runtime.AddCommand(trust)
 	return runtime
 }

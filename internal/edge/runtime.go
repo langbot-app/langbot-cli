@@ -55,7 +55,7 @@ func (r Runtime) Serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(r.ID) > 64 || !idPattern.MatchString(r.ID) || r.Workspace != "" && !idPattern.MatchString(r.Workspace) || r.Key == "" || strings.ContainsAny(r.Key, " \r\n\t") {
+	if len(r.ID) > 63 || !idPattern.MatchString(r.ID) || r.Workspace != "" && !idPattern.MatchString(r.Workspace) || r.Key == "" || strings.ContainsAny(r.Key, " \r\n\t") {
 		return result.New("input", "Expected runtime ID and Workspace API key on stdin")
 	}
 	ids := r.Policy.ids()
@@ -63,7 +63,7 @@ func (r Runtime) Serve(ctx context.Context) error {
 		return result.New("permission", "Review an approved harness with lbctl runtime trust before starting")
 	}
 	for _, id := range ids {
-		if len(ids) > 64 || len(id) > 64 || !idPattern.MatchString(id) {
+		if len(ids) > 64 || len(id) > 63 || !idPattern.MatchString(id) {
 			return result.New("input", "Invalid harness ID")
 		}
 	}
@@ -109,9 +109,17 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 	}
 	ws.MaxPayloadBytes = 512 << 10
 	ctx, cancel := context.WithCancel(parent)
-	interrupt := context.AfterFunc(ctx, func() { _ = ws.SetDeadline(time.Now()) })
+	// Interrupt the reader immediately, but let Close write its WebSocket
+	// frame and TLS close notification within a bounded grace period.
+	interrupt := context.AfterFunc(ctx, func() { _ = ws.SetReadDeadline(time.Now()) })
 	var wg sync.WaitGroup
-	defer func() { cancel(); _ = ws.SetDeadline(time.Now()); _ = ws.Close(); wg.Wait(); interrupt() }()
+	defer func() {
+		cancel()
+		_ = ws.SetWriteDeadline(time.Now().Add(time.Second))
+		_ = ws.Close()
+		wg.Wait()
+		interrupt()
+	}()
 	var lock sync.Mutex
 	send := func(value any) error {
 		lock.Lock()

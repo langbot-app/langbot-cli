@@ -89,10 +89,19 @@ func Trust(path, id, specFile string, yes bool) (any, error) {
 	if err != nil || spec.ID != id {
 		return nil, result.New("input", "Supply a matching local --spec or a built-in harness ID")
 	}
-	if p.Trusted == nil {
-		p.Trusted = map[string]string{}
+	if spec.Signature == nil {
+		if p.Trusted == nil {
+			p.Trusted = map[string]string{}
+		}
+		p.Trusted[id] = digest
+	} else {
+		// Opting into a publisher must not also approve unsigned copies.
+		// Validate the signature below before replacing any persisted pin.
+		delete(p.Trusted, id)
+		if !slices.Contains(p.ids(), id) {
+			p.Harnesses = append(p.Harnesses, id)
+		}
 	}
-	p.Trusted[id] = digest
 	if err = harness.Validate(p.Policy, spec, p.Root); err != nil {
 		return nil, result.New("permission", "Check the policy root, executable and harness signature")
 	}
