@@ -366,6 +366,18 @@ func TestACPShutdownBoundedAfterEndTurn(t *testing.T) {
 	}
 }
 
+func TestACPShutdownLeavesTimeForDelivery(t *testing.T) {
+	cfg := fixture(t, "hang")
+	ctx, cancel := context.WithTimeout(t.Context(), 1800*time.Millisecond)
+	defer cancel()
+	if err := Run(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("shutdown consumed the run deadline")
+	}
+}
+
 func TestSplitToken(t *testing.T) {
 	cfg := fixture(t, "split")
 	var text string

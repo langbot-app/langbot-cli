@@ -289,7 +289,16 @@ func run(ctx context.Context, cfg Config) error {
 	// The final ACP response can precede the agent's session checkpoint.
 	// Close input and let it flush on EOF before reaping its process tree.
 	_ = stdin.Close()
-	grace, finish := context.WithTimeout(ctx, 2*time.Second)
+	budget := 2 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		// Core rounds the wire deadline up to whole seconds. Keep that
+		// rounding margin and time to report completion on the socket.
+		budget = min(budget, time.Until(deadline)-time.Second-100*time.Millisecond)
+		if budget <= 0 {
+			return ctx.Err()
+		}
+	}
+	grace, finish := context.WithTimeout(ctx, budget)
 	defer finish()
 	interrupt := context.AfterFunc(grace, stop)
 	defer interrupt()
