@@ -3,8 +3,13 @@ package command
 import (
 	"bytes"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/langbot-app/langbot-cli/internal/deploy"
 )
 
 func TestRunCredentialsNeverSelectManagement(t *testing.T) {
@@ -37,7 +42,7 @@ func TestRunCredentialsNeverSelectManagement(t *testing.T) {
 }
 
 func TestRuntimeOfflineSchema(t *testing.T) {
-	for _, name := range []string{"runtime", "runtime.trust", "run.input.read", "run.output.upload", "run.skill.read", "run.knowledge.search"} {
+	for _, name := range []string{"runtime", "runtime.local", "runtime.trust", "runtime.revoke", "run.input.read", "run.output.upload", "run.skill.read", "run.knowledge.search"} {
 		got := executeSchemaForTest(t, "schema", "--command", name)
 		if got.code != 0 {
 			t.Fatalf("schema %s: %v", name, got)
@@ -76,5 +81,53 @@ func TestRuntimeHelpIsolation(t *testing.T) {
 				t.Fatalf("unexpected credentials: %s", &out)
 			}
 		}
+	}
+}
+
+func TestNativeRuntimeCLI(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "instance")
+	if err := (deploy.Store{Dir: dir}).Write(t.Context(), deploy.Record{Driver: deploy.DriverNative}); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	name := "kimi"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("preview only"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	run := func(ok bool, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		deps := Dependencies{Out: &out, Err: &out, In: &panicReader{}, Transport: panicRoundTripper{}, LocalDir: dir, DefaultConfigPath: func() (string, error) { panic("local runtime read management context") }}
+		code := Execute(t.Context(), append([]string{"runtime", "-o", "json"}, args...), deps)
+		if (code == 0) != ok {
+			t.Fatalf("%v code %d %s", args, code, &out)
+		}
+		return strings.ReplaceAll(out.String(), " ", "")
+	}
+	for _, args := range [][]string{
+		{"local", "--endpoint", "http://localhost"},
+		{"local", "--name", "foo", "--dir", dir},
+		{"trust", "kimi", "--api-key-stdin"},
+		{"trust", "kimi", "--spec", "custom.json", "--yes"},
+		{"trust", "kimi", "--policy", "", "--yes"},
+		{"trust", "kimi", "--policy", "file", "--dir", dir, "--yes"},
+		{"revoke", "kimi", "--yes"},
+	} {
+		run(false, args...)
+	}
+	if s := run(true, "trust", "kimi", "--dir", dir); !strings.Contains(s, `"saved":false`) {
+		t.Fatal(s)
+	}
+	run(true, "trust", "kimi", "--yes")
+	if s := run(true, "local"); !strings.Contains(s, `"approved":true`) {
+		t.Fatal(s)
+	}
+	run(true, "revoke", "kimi", "--yes")
+	if s := run(true, "local", "--dir", dir); strings.Contains(s, `"approved":true`) {
+		t.Fatal(s)
 	}
 }

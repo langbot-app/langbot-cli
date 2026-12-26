@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-func openNativeLogFile(path string) (*os.File, error) {
+func openNativeFileNoFollow(path string) (*os.File, error) {
 	// A rotating path could become a link or FIFO after the regular-file check.
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }

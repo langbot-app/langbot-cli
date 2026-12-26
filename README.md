@@ -149,6 +149,24 @@ Credential stdin must be closed after the key is provided. Its wait budget uses 
 
 ## Run a Coding Agent on this machine
 
+### Native All-in-One
+
+When Core and your Coding Agent run on the same machine, an instance installed with `lbctl install --driver native` supervises its own `local` Runtime. Install the ACP program locally. You do not need a LangBot Runner plugin. With a compatible Core and lbctl, run these commands as the owner of the instance.
+
+```sh
+lbctl runtime local -o json
+lbctl runtime trust opencode
+lbctl runtime trust opencode --yes
+```
+
+The first command looks for the five built-in programs on your PATH without starting them. Check the path and arguments in the preview before approving. The instance remembers the resolved executable and the exact launch spec. Only approved programs that are still available are advertised. Select `runtime:local/opencode` in the Agent or Chat pipeline. Use `--name` or `--dir` to target another native instance.
+
+The supervisor connects to the instance's loopback port with its existing local API key and stops with Core. No separate daemon or key entry is needed. The Agent runs under the service account and gets a separate home at `runtime-home` in the instance directory. Configure the provider there if needed. Keep that account and directory private. The child receives only a short-lived run credential from LangBot.
+
+Use `lbctl runtime revoke opencode --yes` to remove access. Changing the approved set reconnects the local node and interrupts its active runs. Finish pending work first. A CLI upgrade may require one instance restart to load the new supervisor. For a signed catalog, custom spec, Docker or a separate execution machine, follow the explicit policy steps below.
+
+### Separate execution machine or explicit policy
+
 Use a Core build with the runtime gateway. The execution machine opens the connection to Core. Only loopback endpoints may use HTTP. A reverse proxy must support WebSocket upgrades at `/api/v1/runtimes/ws` and binary HTTP requests at `/api/v1/runtimes/runs/`.
 
 Install the agent locally. Create a private working directory and put a local `policy.json` outside it. For OpenCode, replace these paths with existing absolute paths on your machine.

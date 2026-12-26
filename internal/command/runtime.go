@@ -65,14 +65,14 @@ func runtimeFlagAllowed(path, flag string) bool {
 	switch {
 	case path == "runtime":
 		return flag == "timeout" || flag == "endpoint" || flag == "api-key-stdin"
-	case path == "runtime.trust" || path == "run" || strings.HasPrefix(path, "run."):
+	case strings.HasPrefix(path, "runtime.") || path == "run" || strings.HasPrefix(path, "run."):
 		return false
 	default:
 		return true
 	}
 }
 
-func newRuntimeCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
+func newRuntimeCommand(service *app.Service, deps Dependencies, flags *globalFlags) *cobra.Command {
 	var policy, id, workspace, spec string
 	var once, yes bool
 	runtime := &cobra.Command{Use: "runtime", Short: "Connect a locally trusted Coding Agent to Core", Args: cobra.NoArgs,
@@ -99,19 +99,49 @@ func newRuntimeCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 	runtime.Flags().StringVar(&id, "runtime-id", "", "Runtime name in this Workspace")
 	runtime.Flags().StringVar(&workspace, "workspace", "", "Require this Workspace UUID")
 	runtime.Flags().BoolVar(&once, "once", false, "Exit after one run or connection failure")
-	trust := &cobra.Command{Use: "trust <id>", Short: "Review a harness and confirm its publisher or unsigned digest with --yes", Args: cobra.ExactArgs(1),
-		Example: "lbctl runtime trust opencode --policy policy.json\nlbctl runtime trust my-agent --spec spec.json --policy policy.json --yes",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if flags.apiKeyStdin || flags.contextSet || flags.endpointSet || flags.asMember || flags.configSet {
-				return result.New("input", "Runtime trust only accepts local policy files")
-			}
-			data, err := edge.Trust(policy, args[0], spec, yes)
-			return emitCommand(deps, flags, app.Result{Data: data}, err)
-		}}
-	trust.Flags().StringVar(&policy, "policy", "", "Local JSON policy to preview or update")
-	trust.Flags().StringVar(&spec, "spec", "", "Local JSON manifest, optional for codex, claude-code, opencode, gemini and kimi")
-	trust.Flags().BoolVar(&yes, "yes", false, "Save local trust for this exact unsigned spec or require a signed spec")
-	runtime.AddCommand(trust)
+	for _, action := range []string{"local", "trust", "revoke"} {
+		var name, dir string
+		sub := &cobra.Command{Use: action + " <id>", Args: cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if flags.apiKeyStdin || flags.contextSet || flags.endpointSet || flags.asMember || flags.configSet || flags.timeoutSet {
+					return result.New("input", "Local Runtime commands reject connection flags")
+				}
+				if action == "trust" && (cmd.Flags().Changed("policy") || cmd.Flags().Changed("spec")) {
+					if policy == "" || cmd.Flags().Changed("name") || cmd.Flags().Changed("dir") {
+						return result.New("input", "Use --policy for an explicit file or --name/--dir for native trust")
+					}
+					data, err := edge.Trust(policy, args[0], spec, yes)
+					return emitCommand(deps, flags, app.Result{Data: data}, err)
+				}
+				id := ""
+				if len(args) > 0 {
+					id = args[0]
+				}
+				value, err := service.LocalRuntime(cmd.Context(), name, dir, action, id, yes)
+				return emitCommand(deps, flags, value, err)
+			}}
+		sub.Flags().StringVar(&name, "name", "", "Native instance name")
+		sub.Flags().StringVar(&dir, "dir", "", "Native instance directory")
+		if action != "local" {
+			sub.Flags().BoolVar(&yes, "yes", false, "Apply the change after reviewing the preview")
+		}
+		switch action {
+		case "local":
+			sub.Use = "local"
+			sub.Args = cobra.NoArgs
+			sub.Short = "Show locally detected programs and approvals for a native instance"
+			sub.Example = "lbctl runtime local -o json"
+		case "trust":
+			sub.Short = "Review a built-in on a native instance or approve a spec in an explicit policy"
+			sub.Example = "lbctl runtime trust opencode\nlbctl runtime trust opencode --yes\nlbctl runtime trust my-agent --spec spec.json --policy policy.json --yes"
+			sub.Flags().StringVar(&policy, "policy", "", "Explicit JSON policy instead of the native instance")
+			sub.Flags().StringVar(&spec, "spec", "", "Local manifest, requires --policy")
+		case "revoke":
+			sub.Short = "Remove approval for a built-in on a native instance"
+			sub.Example = "lbctl runtime revoke opencode --yes"
+		}
+		runtime.AddCommand(sub)
+	}
 	return runtime
 }
 
@@ -137,7 +167,9 @@ var runCommands = []struct {
 
 func init() {
 	schemaMetaByName["runtime"] = schemaCommandMeta{Mutating: true, RequiresConnection: true, RequiredFlags: map[string]bool{"runtime-id": true, "policy": true, "api-key-stdin": true, "endpoint": true}}
-	schemaMetaByName["runtime.trust"] = schemaCommandMeta{Mutating: true, RequiredFlags: map[string]bool{"policy": true}}
+	schemaMetaByName["runtime.trust"] = schemaCommandMeta{Mutating: true}
+	schemaMetaByName["runtime.local"] = schemaCommandMeta{}
+	schemaMetaByName["runtime.revoke"] = schemaCommandMeta{Mutating: true}
 	for _, op := range runCommands {
 		meta := schemaCommandMeta{Mutating: op.mutates, RequiresConnection: true}
 		if op.group == "reply" {
