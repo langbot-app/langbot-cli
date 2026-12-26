@@ -3025,6 +3025,26 @@ func (s *Service) withCredential(ctx context.Context, conn config.Connection, op
 	return conn, nil
 }
 
+// RuntimeCredential reads only the explicit daemon input, without loading a saved context.
+func RuntimeCredential(ctx context.Context, reader io.Reader, timeout string) (string, error) {
+	budget := 30 * time.Second
+	if timeout != "" {
+		var err error
+		budget, err = time.ParseDuration(timeout)
+		if err != nil || budget <= 0 {
+			return "", result.New("input", i18n.T("Invalid timeout"))
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	raw, err := readCredential(ctx, reader)
+	if err != nil {
+		return "", err
+	}
+	conn, err := (config.Connection{}).WithCredential(config.Options{APIKeyStdin: true}, nil, strings.NewReader(raw))
+	return conn.APIKey, err
+}
+
 func readCredential(ctx context.Context, reader io.Reader) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()

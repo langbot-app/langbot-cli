@@ -93,6 +93,9 @@ func Execute(ctx context.Context, args []string, deps Dependencies) int {
 	root := newRoot(deps, flags, service)
 	root.AddCommand(newUpdateCommand(deps, flags))
 	selected, remaining, _ := root.Find(args)
+	if (selected == nil || commandPath(selected) != "schema") && RunEnvironment(deps.LookupEnv) {
+		return ExecuteRun(ctx, args, deps)
+	}
 	var parseErr error
 	var errorOutput string
 	var privateOutput bool
@@ -272,6 +275,7 @@ func newRoot(deps Dependencies, flags *globalFlags, service *app.Service) *cobra
 		}
 		return nil
 	}
+	root.AddCommand(newRuntimeCommand(deps, flags), newRunCommand(deps, flags))
 	root.AddCommand(newContextCommand(service, deps, flags))
 	root.AddCommand(newAuthCommand(service, deps, flags))
 	addImageDownload(root, service, deps, flags)
@@ -1860,7 +1864,7 @@ func newIdentityCommand(service *app.Service, deps Dependencies, flags *globalFl
 // offlineCommand reports commands that must not read saved contexts to pick a session.
 func offlineCommand(path string) bool {
 	group, _, _ := strings.Cut(path, ".")
-	return slices.Contains([]string{"lbctl", "schema", "version", "completion", "help", "context", "auth", "__complete", "__completeNoDesc"}, group)
+	return slices.Contains([]string{"lbctl", "run", "runtime", "schema", "version", "completion", "help", "context", "auth", "__complete", "__completeNoDesc"}, group)
 }
 
 func emitCommand(deps Dependencies, flags *globalFlags, value app.Result, err error) error {
@@ -2038,7 +2042,7 @@ func applyListView(value app.Result, options listViewOptions) (app.Result, error
 }
 
 func enrichResult(deps Dependencies, flags *globalFlags, value app.Result, err error) app.Result {
-	if flags.commandPath == "schema" || flags.commandPath == "version" || strings.HasPrefix(flags.commandPath, "completion") {
+	if strings.HasPrefix(flags.commandPath, "run.") || flags.commandPath == "run" || flags.commandPath == "runtime" || flags.commandPath == "runtime.trust" || flags.commandPath == "schema" || flags.commandPath == "version" || strings.HasPrefix(flags.commandPath, "completion") {
 		return value
 	}
 	meta := map[string]any{}

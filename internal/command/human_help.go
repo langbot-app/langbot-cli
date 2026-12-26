@@ -206,7 +206,7 @@ var helpGroups = []struct {
 	{i18n.Source("Resources and content"), []string{"bot", "pipeline", "agent", "workflow", "schedule", "provider", "model", "knowledge-base", "knowledge-engine", "knowledge-parser", "plugin", "skill", "mcp-server"}},
 	{i18n.Source("Operations and troubleshooting"), []string{"monitoring", "sandbox", "task", "logs"}},
 	{i18n.Source("Local deployment"), []string{"list", "install", "adopt", "start", "stop", "restart", "sysconfig", "upgrade", "uninstall", "update"}},
-	{i18n.Source("Tools and automation"), []string{"schema", "api", "raw", "completion", "version", "help"}},
+	{i18n.Source("Tools and automation"), []string{"runtime", "run", "schema", "api", "raw", "completion", "version", "help"}},
 }
 
 func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFlags) {
@@ -323,7 +323,7 @@ func humanFlags(cmd *cobra.Command, inherited bool) string {
 	meta := schemaMetaByName[commandPath(cmd)]
 	view := pflag.NewFlagSet("help", pflag.ContinueOnError)
 	set.VisitAll(func(flag *pflag.Flag) {
-		if flag.Hidden || meta.FlagApplicability[flag.Name].Status == "rejected" {
+		if flag.Hidden || meta.FlagApplicability[flag.Name].Status == "rejected" || (inherited && !runtimeFlagAllowed(commandPath(cmd), flag.Name)) {
 			return
 		}
 		copy := *flag
