@@ -281,7 +281,32 @@ func run(ctx context.Context, cfg Config) error {
 			}
 		}
 	}()
-	return client.run(ctx, checkpoint, servers)
+	if err := client.run(ctx, checkpoint, servers); err != nil {
+		return err
+	}
+	client.session = "" // The prompt completed. Cancellation now only affects shutdown.
+
+	// The final ACP response can precede the agent's session checkpoint.
+	// Close input and let it flush on EOF before reaping its process tree.
+	_ = stdin.Close()
+	grace, finish := context.WithTimeout(ctx, 2*time.Second)
+	defer finish()
+	interrupt := context.AfterFunc(grace, stop)
+	defer interrupt()
+	for {
+		select {
+		case f := <-frames:
+			if f.err != nil {
+				// end_turn already established the result. Do not replay it
+				// or turn an exit status during shutdown into a failed turn.
+				waited = true
+				_ = cmd.Wait()
+				return ctx.Err()
+			}
+		case <-grace.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 type frame struct {

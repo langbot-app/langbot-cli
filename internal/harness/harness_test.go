@@ -271,6 +271,17 @@ func TestHarnessChild(t *testing.T) {
 	for {
 		var msg map[string]any
 		if dec.Decode(&msg) != nil {
+			switch mode {
+			case "flush":
+				// Some real clients persist their turn only after stdin closes.
+				_ = os.Stdout.Close()
+				time.Sleep(40 * time.Millisecond)
+				if os.WriteFile("saved-turn", []byte(text), 0600) != nil {
+					os.Exit(9)
+				}
+			case "hang":
+				time.Sleep(time.Minute)
+			}
 			os.Exit(0)
 		}
 		params, _ := msg["params"].(map[string]any)
@@ -329,6 +340,29 @@ func TestHarnessChild(t *testing.T) {
 		default:
 			os.Exit(8)
 		}
+	}
+}
+
+func TestACPFlushBeforeReaping(t *testing.T) {
+	cfg := fixture(t, "flush")
+	for _, prompt := range []string{"first", "next"} {
+		cfg.Prompt = prompt
+		if err := Run(withDeadline(t), cfg); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(cfg.Dir, "saved-turn"))
+		if err != nil || string(data) != prompt {
+			t.Fatalf("agent did not persist %q on EOF: %q, %v", prompt, data, err)
+		}
+	}
+}
+
+func TestACPShutdownBoundedAfterEndTurn(t *testing.T) {
+	cfg := fixture(t, "hang")
+	// The child ignores EOF. A completed prompt should still succeed before
+	// the caller's longer deadline, with no lingering process or second Wait.
+	if err := Run(withDeadline(t), cfg); err != nil {
+		t.Fatal(err)
 	}
 }
 
