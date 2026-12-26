@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,34 @@ type activeRun struct {
 	cancel  context.CancelFunc
 	steer   chan harness.Steer
 	session string
+	ready   chan struct{}
+}
+
+// Only the connection loop mutates the queues. A cancelled waiter can leave
+// immediately without releasing the session still owned by an earlier turn.
+type sessionQueues map[string][]chan struct{}
+
+func (q sessionQueues) enqueue(session string) chan struct{} {
+	ready := make(chan struct{})
+	q[session] = append(q[session], ready)
+	if len(q[session]) == 1 {
+		close(ready)
+	}
+	return ready
+}
+
+func (q sessionQueues) finish(run activeRun) {
+	queue := q[run.session]
+	i := slices.Index(queue, run.ready)
+	queue = slices.Delete(queue, i, i+1)
+	if len(queue) == 0 {
+		delete(q, run.session)
+		return
+	}
+	q[run.session] = queue
+	if i == 0 {
+		close(queue[0])
+	}
 }
 
 func (r Runtime) Serve(ctx context.Context) error {
@@ -164,6 +193,7 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 		}
 	})
 	runs := make(map[string]activeRun)
+	queues := make(sessionQueues)
 	type completion struct {
 		id  string
 		err error
@@ -183,7 +213,8 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 				return disconnected
 			}
 		case done := <-finished:
-			runs[done.id].cancel()
+			run := runs[done.id]
+			run.cancel()
 			delete(runs, done.id)
 			if done.err == context.Canceled {
 				_ = send(map[string]any{"type": "run.cancelled", "run_id": done.id, "cleanup_confirmed": true})
@@ -199,6 +230,7 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 			} else if send(map[string]string{"type": "run.completed", "run_id": done.id}) != nil {
 				return disconnected
 			}
+			queues.finish(run)
 			if r.Once {
 				return done.err
 			}
@@ -238,19 +270,22 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 				}
 				key, _ := json.Marshal([]string{r.URL, r.ID, f.Workspace, f.Agent, f.Harness.ID, f.Session})
 				session := fmt.Sprintf("%x", sha256.Sum256(key))
-				busy := len(runs) >= 8 || r.Once && len(runs) != 0
-				for _, other := range runs {
-					busy = busy || other.session == session
-				}
-				if busy {
-					fail(f.RunID, "Runtime or session is busy")
+				if len(runs) >= 8 || r.Once && len(runs) != 0 {
+					fail(f.RunID, "Runtime is busy")
 					continue
 				}
 				runCtx, end := context.WithDeadline(ctx, time.Unix(f.Expires, 0))
 				steer := make(chan harness.Steer, 8)
-				runs[f.RunID] = activeRun{end, steer, session}
+				ready := queues.enqueue(session)
+				runs[f.RunID] = activeRun{end, steer, session, ready}
 				wg.Go(func() {
-					err := r.execute(runCtx, f, session, steer, send)
+					var err error
+					select {
+					case <-runCtx.Done():
+						err = runCtx.Err()
+					case <-ready:
+						err = r.execute(runCtx, f, session, steer, send)
+					}
 					if runCtx.Err() != nil && (err == nil || result.AsError(err).Kind != "recovery_required") {
 						err = runCtx.Err()
 					}

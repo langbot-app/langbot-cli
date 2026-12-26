@@ -152,6 +152,8 @@ lbctl runtime --runtime-id desk --policy policy.json --endpoint https://core.exa
 
 可用 `--workspace UUID` 指定工作区，`--once` 只处理一轮。修改策略后重启守护进程。断连会取消本机任务，重连后不重放。工作目录按 Core、工作区、Agent 和会话隔离。默认在策略文件旁的 `.lbctl-sessions` 中保存会话和独立 HOME。可用 `session_dir` 指定私有状态目录，或用 `agent_home` 指向只保存 Coding Agent 登录信息的独立目录。子进程具有本机账户权限，需要系统级隔离时请使用专用账户或沙箱。
 
+每个连接最多接收 8 个运行，含排队中的请求。同一会话按接收顺序执行，不同会话可以并行。排队时仍可取消，截止时间不顺延。
+
 内置 ACP 配置包括 `codex` 对应的 `codex-acp`、`claude-code` 对应的 `claude-agent-acp`，以及 `opencode acp`、`gemini --acp`、`kimi acp`。在 `executables` 中按命令名配置程序路径。自定义配置可通过 `--spec manifest.json` 核对，例如 `{"id":"example","protocol":"acp-v1","command":"example","args":[]}`。未签名的启动参数有变动时需重新授权。签名模式通过 `public_keys` 按密钥 ID 配置 Base64 编码的 Ed25519 公钥，额外的配置 ID 写入 `harnesses`。签名覆盖示例字段顺序的紧凑 UTF-8 JSON。stdio MCP 只允许执行机在 `local_mcp` 中配置，Core 可传入 HTTP 或 SSE 服务。可选的 `line-v1` 协议仅处理文本。 可用 `lbctl runtime trust ID --spec ID.json --policy policy.json` 核对签名声明。加 `--yes` 后同一 ID 原有的未签名授权会被替换。请通过独立可信的发行渠道核实公钥。
 
 签名模式信任本机策略列出的发行方。需要区分信任范围时请使用独立策略。Linux 上使用私有 CA 时，请将 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 设为仅含公有证书的绝对路径。守护进程会把这些路径传给子进程。若 Agent 过滤执行环境，请为 `lbctl run` 保留这些变量。macOS 和 Windows 请配置系统证书库。
