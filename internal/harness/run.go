@@ -105,7 +105,9 @@ func (cfg Config) environment(home, executable string) ([]string, error) {
 		}
 	}
 	env := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + strings.Join(path, string(os.PathListSeparator)), "LBCTL_BIN=" + bin}
-	for _, k := range []string{"SystemRoot", "WINDIR", "LANG", "LC_ALL", "TMP", "TMPDIR", "TEMP"} {
+	// A private Core CA must also be available to nested lbctl run callbacks.
+	// Forward only public trust paths, never client credentials or proxy settings.
+	for _, k := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "SystemRoot", "WINDIR", "LANG", "LC_ALL", "TMP", "TMPDIR", "TEMP"} {
 		if v := os.Getenv(k); v != "" {
 			env = append(env, k+"="+v)
 		}

@@ -2,6 +2,8 @@ package edge
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/langbot-app/langbot-cli/internal/harness"
+	"github.com/langbot-app/langbot-cli/internal/result"
 	"golang.org/x/net/websocket"
 )
 
@@ -294,5 +297,69 @@ func TestIncompleteDownloadRemovesPartial(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "partial")); !os.IsNotExist(err) {
 		t.Fatal("left partial file")
+	}
+}
+
+func TestTrustSignedSpecDoesNotGrantUnsignedCopy(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := os.Executable()
+	key, secret, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "policy.json")
+	specPath := filepath.Join(dir, "sample.json")
+	spec := harness.Spec{ID: "sample", Command: "sample-acp", Protocol: "acp-v1", Args: []string{"--stdio"}}
+	digest, err := harness.Digest(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, v any) {
+		body, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(path, Policy{Policy: harness.Policy{Root: dir, Executables: map[string]string{spec.Command: bin}, Trusted: map[string]string{spec.ID: digest}, PublicKeys: map[string]string{"release": base64.StdEncoding.EncodeToString(key)}}})
+	canonical, _ := harness.Canonical(spec)
+	spec.Signature = &harness.Signature{KeyID: "release", Value: base64.StdEncoding.EncodeToString(ed25519.Sign(secret, canonical))}
+	write(specPath, spec)
+	if _, err := Trust(path, spec.ID, specPath, false); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := LoadPolicy(path)
+	if p.Trusted[spec.ID] != digest {
+		t.Fatal("preview mutated policy")
+	}
+	if _, err := Trust(path, spec.ID, specPath, true); err != nil {
+		t.Fatal(err)
+	}
+	p, err = LoadPolicy(path)
+	if err != nil || len(p.ids()) != 1 || p.ids()[0] != spec.ID || harness.Validate(p.Policy, spec, dir) != nil {
+		t.Fatal("signed declaration not available")
+	}
+	spec.Args = []string{"--changed"}
+	write(specPath, spec)
+	if _, err := Trust(path, spec.ID, specPath, true); err == nil {
+		t.Fatal("accepted modified signed spec")
+	}
+	spec.Args = []string{"--stdio"}
+	spec.Signature = nil
+	p, _ = LoadPolicy(path)
+	if harness.Validate(p.Policy, spec, dir) == nil {
+		t.Fatal("accepted unsigned copy after signed authorization")
+	}
+}
+
+func TestRuntimeNamesMatchTheCoreRegistrationLimit(t *testing.T) {
+	tooLong := strings.Repeat("a", 64)
+	for _, pair := range [][2]string{{tooLong, "codex"}, {"desk", tooLong}} {
+		runtime := Runtime{URL: "https://core.invalid", ID: pair[0], Key: "test", Policy: Policy{Harnesses: []string{pair[1]}}, Once: true}
+		if err := runtime.Serve(t.Context()); err == nil || result.AsError(err).Kind != "input" {
+			t.Fatalf("expected rejection before connecting for %v, got %v", pair, err)
+		}
 	}
 }

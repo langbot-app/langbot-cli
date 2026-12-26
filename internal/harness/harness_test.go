@@ -382,3 +382,25 @@ func TestExplicitRejectionCancelsPermission(t *testing.T) {
 		t.Fatalf("rejection outcome %q err=%v", text, err)
 	}
 }
+
+func TestChildInheritsPublicCAPathsOnly(t *testing.T) {
+	cfg := fixture(t, "stream")
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	t.Setenv("SSL_CERT_FILE", ca)
+	t.Setenv("SSL_CERT_DIR", dir)
+	t.Setenv("LBCTL_API_KEY", "management-fixture")
+	t.Setenv("SSL_CLIENT_KEY", "private-fixture")
+	env, err := cfg.environment(t.TempDir(), cfg.Policy.Executables[cfg.Spec.Command])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(env, "SSL_CERT_FILE="+ca) || !slices.Contains(env, "SSL_CERT_DIR="+dir) {
+		t.Fatal("missing private CA trust")
+	}
+	for _, value := range env {
+		if strings.HasPrefix(value, "LBCTL_API_KEY=") || strings.HasPrefix(value, "SSL_CLIENT_KEY=") {
+			t.Fatal("leaked private credentials")
+		}
+	}
+}
