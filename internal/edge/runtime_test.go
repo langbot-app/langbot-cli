@@ -363,3 +363,38 @@ func TestRuntimeNamesMatchTheCoreRegistrationLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionQueueOrderAndCancellation(t *testing.T) {
+	q := make(sessionQueues)
+	turn := func(key string) activeRun { return activeRun{session: key, ready: q.enqueue(key)} }
+	check := func(run activeRun, want bool) {
+		t.Helper()
+		select {
+		case <-run.ready:
+			if !want {
+				t.Fatal("overlapping turns in one session")
+			}
+		default:
+			if want {
+				t.Fatal("ready turn was blocked")
+			}
+		}
+	}
+	first, cancelled, next, last := turn("a"), turn("a"), turn("a"), turn("a")
+	other := turn("b")
+	check(first, true)
+	check(other, true)
+	check(cancelled, false)
+	q.finish(cancelled)
+	q.finish(other)
+	check(next, false)
+	q.finish(first)
+	check(next, true)
+	check(last, false)
+	q.finish(next)
+	check(last, true)
+	q.finish(last)
+	if len(q) != 0 {
+		t.Fatal("retained idle session")
+	}
+}
