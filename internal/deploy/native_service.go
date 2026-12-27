@@ -193,6 +193,70 @@ func nativeStartManager(record Record) string {
 	return record.ServiceManager
 }
 
+// launchd delays a respawn by up to 10 seconds, and macOS scans a new binary
+// before its first run, so the supervisor needs longer than on other systems.
+const launchdReadyTimeout = 30 * time.Second
+
+func launchdTarget(record Record) (domain, target string, err error) {
+	current, err := user.Current()
+	if err != nil {
+		return "", "", err
+	}
+	domain = "gui/" + current.Uid
+	return domain, domain + "/" + nativeServiceName(record), nil
+}
+
+// startLaunchd avoids "launchctl load", which exits 0 without starting anything
+// when the job is already loaded or disabled.
+func startLaunchd(ctx context.Context, record Record) (bool, error) {
+	path, err := nativeServicePath(record)
+	if err != nil {
+		return false, err
+	}
+	domain, target, err := launchdTarget(record)
+	if err != nil {
+		return false, err
+	}
+	command := exec.CommandContext(ctx, "launchctl", "kickstart", target)
+	if _, err := exec.CommandContext(ctx, "launchctl", "print", target).Output(); err != nil {
+		// A disabled label cannot be bootstrapped; an explicit start enables it.
+		_, _ = exec.CommandContext(ctx, "launchctl", "enable", target).Output()
+		command = exec.CommandContext(ctx, "launchctl", "bootstrap", domain, path)
+	}
+	_, err = runNativeCommand(ctx, command, nil)
+	return command.Process != nil, err
+}
+
+// launchdState summarizes why launchd has not started the job.
+func launchdState(ctx context.Context, record Record) string {
+	_, target, err := launchdTarget(record)
+	if err != nil {
+		return ""
+	}
+	output, err := exec.CommandContext(ctx, "launchctl", "print", target).Output()
+	if err != nil {
+		return "not loaded"
+	}
+	return parseLaunchdState(string(output))
+}
+
+func parseLaunchdState(output string) string {
+	var fields []string
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(output, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), " = ")
+		if !ok || seen[key] {
+			continue
+		}
+		switch key {
+		case "state", "runs", "last exit code", "last terminating signal":
+			seen[key] = true
+			fields = append(fields, key+" = "+value)
+		}
+	}
+	return strings.Join(fields, ", ")
+}
+
 func NativeStart(ctx context.Context, dir string, record Record) error {
 	_, err := NativeStartWithDispatch(ctx, dir, record)
 	return err
@@ -221,15 +285,13 @@ func NativeStartWithDispatch(ctx context.Context, dir string, record Record) (bo
 	var err error
 	var dispatched bool
 	var controller *exec.Cmd
+	readyTimeout := 10 * time.Second
 	switch record.ServiceManager {
 	case "systemd", "systemd-user":
 		controller = nativeSystemctlCommand(ctx, record, "start", nativeServiceName(record))
 	case "launchd":
-		path, pathErr := nativeServicePath(record)
-		if pathErr != nil {
-			return false, pathErr
-		}
-		controller = exec.CommandContext(ctx, "launchctl", "load", path)
+		dispatched, err = startLaunchd(ctx, record)
+		readyTimeout = launchdReadyTimeout
 	case "schtasks":
 		controller = exec.CommandContext(ctx, "schtasks.exe", "/Run", "/TN", nativeServiceName(record))
 	case "process", "windows-run":
@@ -254,7 +316,7 @@ func NativeStartWithDispatch(ctx context.Context, dir string, record Record) (bo
 	if err != nil {
 		return dispatched, err
 	}
-	ready := time.NewTimer(10 * time.Second)
+	ready := time.NewTimer(readyTimeout)
 	defer ready.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -263,7 +325,13 @@ func NativeStartWithDispatch(ctx context.Context, dir string, record Record) (bo
 		case <-ctx.Done():
 			return true, ctx.Err()
 		case <-ready.C:
-			return true, fmt.Errorf(i18n.T("native supervisor did not start; inspect %s"), filepath.Join(dir, "logs", "langbot.log"))
+			err := fmt.Errorf(i18n.T("native supervisor did not start; inspect %s"), filepath.Join(dir, "logs", "langbot.log"))
+			if record.ServiceManager == "launchd" {
+				if state := launchdState(ctx, record); state != "" {
+					err = fmt.Errorf("%w (launchd: %s)", err, state)
+				}
+			}
+			return true, err
 		case <-ticker.C:
 		}
 	}
@@ -334,17 +402,18 @@ func NativeStop(ctx context.Context, dir string, record Record) error {
 			}
 		}
 	case "launchd":
-		current, err := user.Current()
+		_, target, err := launchdTarget(record)
 		if err != nil {
 			return err
 		}
-		if NativeRunning(dir) {
-			target := "gui/" + current.Uid + "/" + nativeServiceName(record)
-			if _, err := runNativeCommand(ctx, exec.CommandContext(ctx, "launchctl", "print", target), nil); err == nil {
-				if _, err := runNativeCommand(ctx, exec.CommandContext(ctx, "launchctl", "bootout", target), nil); err != nil {
-					return err
-				}
-			} else if err := writeAtomic(filepath.Join(dir, "native.stop"), []byte("stop"), 0o600); err != nil {
+		// A loaded job that is not running still has to be removed: launchd would
+		// keep respawning a failing supervisor after lbctl reported it stopped.
+		if _, err := exec.CommandContext(ctx, "launchctl", "print", target).Output(); err == nil {
+			if _, err := runNativeCommand(ctx, exec.CommandContext(ctx, "launchctl", "bootout", target), nil); err != nil {
+				return err
+			}
+		} else if NativeRunning(dir) {
+			if err := writeAtomic(filepath.Join(dir, "native.stop"), []byte("stop"), 0o600); err != nil {
 				return err
 			}
 		}
