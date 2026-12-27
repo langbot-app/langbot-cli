@@ -133,6 +133,7 @@ func TestOlderCoreSkipsLocalAuthWithoutFailingLifecycle(t *testing.T) {
 						} else {
 							response, err = service.runLifecycle(ctx, action, LifecycleOptions{CheckOptions: CheckOptions{LocalDir: dir}})
 						}
+						display.Finish(err == nil)
 						if err != nil || !runner.isRunning() {
 							t.Fatalf("%s failed: %v", action, err)
 						}
