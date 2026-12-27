@@ -537,7 +537,7 @@ func (log *rotatingLog) Write(data []byte) (int, error) {
 	return count, err
 }
 
-func NativeServe(ctx context.Context, dir string) error {
+func NativeServe(ctx context.Context, dir, version string) error {
 	if err := releaseNativeConsole(); err != nil {
 		return err
 	}
@@ -591,7 +591,7 @@ func NativeServe(ctx context.Context, dir string) error {
 	runtimeDone := make(chan struct{})
 	go func() {
 		defer close(runtimeDone)
-		superviseLocal(ctx, dir, record.Port, log, 2*time.Second)
+		superviseLocal(ctx, dir, record.Port, version, log, 2*time.Second)
 	}()
 	defer func() { cancel(); <-runtimeDone }()
 	done := make(chan error, 1)

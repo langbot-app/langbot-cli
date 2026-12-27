@@ -144,11 +144,36 @@ lbctl runtime trust opencode
 lbctl runtime trust opencode --yes
 ```
 
-第一条命令只在当前 PATH 中查找五种内置程序，不会启动它们。核对第二条命令显示的程序路径和参数后，用第三条命令批准。实例记录解析后的程序路径和启动规格摘要，只上报已授权且仍可用的程序。在 Agent 或聊天流水线中选择 `runtime:local/opencode`。有多个实例时可用 `--name` 或 `--dir` 指定目标。
+第一条命令只在当前 PATH 中查找五种内置程序，不会启动它们。核对第二条命令显示的程序路径和参数后，用第三条命令批准。实例记录解析后的程序路径和启动规格摘要，WebUI 可查看已检测到的程序，只有已授权且仍可用的程序允许执行。在 Agent 或聊天流水线中选择 `runtime:local/opencode`。有多个实例时可用 `--name` 或 `--dir` 指定目标。
 
 托管进程使用实例已有的本地 API Key 连接本机回环端口，随 Core 启停。无需单独启动守护进程或手动输入密钥。Agent 使用服务账户运行，独立的主目录为实例目录下的 `runtime-home`。需要时在此配置模型服务。请保护好该账户和目录。LangBot 只向子进程传递短期运行凭证。
 
-用 `lbctl runtime revoke opencode --yes` 撤销授权。改变授权集合会重连本地节点并中断其运行中的任务，请先等待任务结束。升级 CLI 后，已运行的实例可能需要重启一次以加载新功能。签名清单、自定义规格、Docker 或异机执行请按下文显式配置。
+用 `lbctl runtime revoke opencode --yes` 撤销授权。改变授权集合会重连本地节点并中断其运行中的任务，请先等待任务结束。升级 CLI 后，已运行的实例可能需要重启一次以加载新功能。签名清单和自定义规格请按下文显式配置。
+
+### 在 WebUI 中配对另一台机器
+
+在工作区的「运行时」页面添加执行机，复制一次性命令。在目标机器安装兼容的 lbctl，核对 Core 的 HTTPS 地址后，用机主账号执行。配对码在使用或过期前需保密。
+
+```sh
+lbctl runtime pair --endpoint https://core.example --code ONE_TIME_CODE
+```
+
+lbctl 只查找 PATH 中的程序，不会启动它们。核对本机路径和参数后输入要批准的程序 ID，多个 ID 用英文逗号分隔。直接回车可仅配对，尚未安装或批准任何程序时也可在 WebUI 看到机器。Codex 需要 `codex-acp`，Claude Code 需要 `claude-agent-acp`。执行机上报程序 ID 和可用状态，程序路径与设备凭据保留在本机。创建 Agent 时选择这台机器上已批准的程序。消息、定时任务等事件仍由原有 Agent 处理。
+
+配对命令在前台保持连接。按 Ctrl+C 断开，配对记录仍然保留。用同一账号打开另一个终端，查看程序并管理授权。变更授权或程序检测结果会触发重连并中断活动任务，请先等任务结束。断开后可用最后一条命令重连。
+
+```sh
+lbctl runtime paired -o json
+lbctl runtime trust codex --profile default
+lbctl runtime trust codex --profile default --yes
+lbctl runtime revoke codex --profile default --yes
+lbctl runtime connect
+```
+
+管理多个连接时，在每条命令中指定 `--profile NAME`。`trust` 和 `revoke` 不带 `--profile` 时管理原生实例。lbctl 主目录下的私有目录 `paired/NAME` 存放连接文件 `connection.json`、会话、工作文件和用于配置模型服务的 `runtime-home`。程序以当前系统账号的权限执行，不互信的工作应使用独立账号。
+
+脚本可用 `--code-stdin` 代替 `--code`，写入后关闭标准输入，避免配对码出现在命令历史或进程参数中。非交互配对默认不授予执行权限。明确批准多个程序可用 `--approve codex,opencode`。交换配对码时若发生断连，请先到 Core 确认配对状态。解除配对时，先在 WebUI 撤销，再执行 `lbctl runtime unpair --yes` 清除本机连接和授权。工作文件和模型服务配置将保留。
+
 
 ### 异机接入或显式配置
 

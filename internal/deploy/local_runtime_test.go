@@ -52,8 +52,8 @@ func TestNativeRuntimeApproval(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, localApprovals)); !os.IsNotExist(err) {
 		t.Fatal("preview wrote approvals")
 	}
-	if r, err := nativeEdge(dir, 5300); err != nil || r != nil {
-		t.Fatal("no approvals must stay idle")
+	if r, err := nativeEdge(dir, 5300); err == nil || r != nil {
+		t.Fatal("inventory requires the local credential")
 	}
 	if _, err := LocalRuntime(t.Context(), dir, "trust", "bogus", true); err == nil {
 		t.Fatal("accepted unknown profile")
@@ -83,12 +83,12 @@ func TestNativeRuntimeApproval(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := nativeEdge(dir, 15300); r != nil || err == nil {
+	if r, err := nativeEdge(dir, 15300); r == nil || err != nil || len(r.Policy.Trusted) != 0 || len(r.Detected) != 0 {
 		t.Fatal("advertised missing program")
 	}
 	call("revoke", false)
 	call("revoke", true)
-	if r, err := nativeEdge(dir, 5300); err != nil || r != nil {
+	if r, err := nativeEdge(dir, 5300); err != nil || r == nil || len(r.Policy.Trusted) != 0 {
 		t.Fatal("revoked approval was retained")
 	}
 	if _, err := LocalRuntime(t.Context(), dir, "revoke", "opencode", true); err == nil {
@@ -144,18 +144,20 @@ func TestNativeRuntimeLifecycle(t *testing.T) {
 	server := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
 		defer ws.Close()
 		var hello struct {
-			ID        string   `json:"runtime_id"`
+			ID        string `json:"runtime_id"`
+			Detected  []string
+			Version   string   `json:"lbctl_version"`
 			Harnesses []string `json:"harnesses"`
 		}
 		if ws.Request().URL.Path != "/api/v1/runtimes/ws" || websocket.JSON.Receive(ws, &hello) != nil ||
-			hello.ID != "local" || strings.Join(hello.Harnesses, ",") != "opencode" {
+			hello.ID != "local" || hello.Harnesses == nil || strings.Join(hello.Detected, ",") != "opencode" || hello.Version != "cli-test" {
 			events <- "bad registration"
 			return
 		}
 		if websocket.JSON.Send(ws, map[string]any{"type": "runtime.ready", "version": 1}) != nil {
 			return
 		}
-		events <- ws.Request().Header.Get("Authorization")
+		events <- ws.Request().Header.Get("Authorization") + "/" + strings.Join(hello.Harnesses, ",")
 		var msg string
 		_ = websocket.Message.Receive(ws, &msg)
 		events <- "closed"
@@ -166,7 +168,7 @@ func TestNativeRuntimeLifecycle(t *testing.T) {
 	defer cancel()
 	var log bytes.Buffer
 	stopped := make(chan struct{})
-	go func() { defer close(stopped); superviseLocal(ctx, dir, port, &log, 15*time.Millisecond) }()
+	go func() { defer close(stopped); superviseLocal(ctx, dir, port, "cli-test", &log, 15*time.Millisecond) }()
 	update := func(action string) {
 		t.Helper()
 		if _, err := LocalRuntime(ctx, dir, action, "opencode", true); err != nil {
@@ -191,15 +193,19 @@ func TestNativeRuntimeLifecycle(t *testing.T) {
 		}
 	}
 	key("test-key-one")
+	want("Bearer test-key-one/")
 	update("trust")
-	want("Bearer test-key-one")
+	want("closed")
+	want("Bearer test-key-one/opencode")
 	key("test-key-two")
 	want("closed")
-	want("Bearer test-key-two")
+	want("Bearer test-key-two/opencode")
 	update("revoke")
 	want("closed")
+	want("Bearer test-key-two/")
 	update("trust")
-	want("Bearer test-key-two")
+	want("closed")
+	want("Bearer test-key-two/opencode")
 	cancel()
 	want("closed")
 	select {

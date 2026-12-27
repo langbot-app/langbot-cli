@@ -64,8 +64,8 @@ func readGrants(dir string) (map[string]nativeGrant, error) {
 	return grants, nil
 }
 
-// Discovery runs only in the owner's interactive CLI. Never resolve commands
-// against the PATH of a service manager or execute a program during preview.
+// Discovery inspects PATH without starting any programs. Only the owner's
+// interactive CLI can persist a newly resolved executable as a grant.
 func discover(spec harness.Spec, dir string) (nativeGrant, error) {
 	path, err := exec.LookPath(spec.Command)
 	if err != nil || !filepath.IsAbs(path) {
@@ -117,12 +117,7 @@ func LocalRuntime(ctx context.Context, dir, action, id string, yes bool) (any, e
 	}
 	path := filepath.Join(dir, localApprovals)
 	if action == "local" {
-		rows := []map[string]any{}
-		for _, s := range harness.Builtins() {
-			candidate, _ := discover(s, dir)
-			g := grants[s.ID]
-			rows = append(rows, map[string]any{"id": s.ID, "command": s.Command, "detected": candidate.Executable, "pinned": g.Executable, "approved": g.valid(s, dir)})
-		}
+		rows := pairedPrograms(dir, grants)
 		return map[string]any{"runtime_id": "local", "instance": dir, "native_running": NativeRunning(dir), "harnesses": rows}, nil
 	}
 	var spec harness.Spec
@@ -162,46 +157,26 @@ func LocalRuntime(ctx context.Context, dir, action, id string, yes bool) (any, e
 
 func nativeEdge(dir string, port int) (*edge.Runtime, error) {
 	grants, err := readGrants(dir)
-	if err != nil || len(grants) == 0 {
+	if err != nil {
 		return nil, err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
 		return nil, errors.New("the instance directory must not be writable by other users")
 	}
-	p := harness.Policy{
-		Root:        filepath.Join(dir, "runtime-work"),
-		SessionDir:  filepath.Join(dir, "runtime-sessions"),
-		AgentHome:   filepath.Join(dir, "runtime-home"),
-		Trusted:     map[string]string{},
-		Executables: map[string]string{},
-	}
-	for _, spec := range harness.Builtins() {
-		if g, ok := grants[spec.ID]; ok && g.valid(spec, dir) {
-			p.Trusted[spec.ID] = g.Digest
-			p.Executables[spec.Command] = g.Executable
-		}
-	}
-	if len(p.Trusted) == 0 {
-		return nil, errors.New("no approved program is available")
-	}
+
 	key, err := privateFile(LocalKeyPath(dir), 4096)
 	if err != nil || len(key) == 0 {
 		return nil, errors.New("local API authentication unavailable")
 	}
-	for _, path := range []string{p.Root, p.SessionDir, p.AgentHome} {
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			if err = os.Mkdir(path, 0700); err != nil {
-				return nil, errors.New("cannot prepare Runtime directories")
-			}
-			info, err = os.Lstat(path)
-		}
-		if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
-			return nil, errors.New("expected private Runtime directories")
+	r := managedRuntime(dir, grants)
+	if len(r.Policy.Trusted) > 0 {
+		if err := prepareRuntimeDirs(r.Policy.Policy); err != nil {
+			return nil, err
 		}
 	}
-	return &edge.Runtime{ID: "local", URL: fmt.Sprintf("http://127.0.0.1:%d", port), Key: string(key), Policy: edge.Policy{Policy: p}}, nil
+	r.ID, r.URL, r.Key = "local", fmt.Sprintf("http://127.0.0.1:%d", port), string(key)
+	return &r, nil
 }
 
 func serveNativeEdge(ctx context.Context, r *edge.Runtime) (context.CancelFunc, <-chan struct{}) {
@@ -215,8 +190,8 @@ func serveNativeEdge(ctx context.Context, r *edge.Runtime) (context.CancelFunc, 
 }
 
 // Exactly one edge connection lives under the native instance lock. An empty
-// grant set is the normal idle state. Losing a grant cancels ongoing work.
-func superviseLocal(ctx context.Context, dir string, port int, log io.Writer, interval time.Duration) {
+// grant set reports installation status only. Losing a grant cancels ongoing work.
+func superviseLocal(ctx context.Context, dir string, port int, version string, log io.Writer, interval time.Duration) {
 	var current *edge.Runtime
 	var done <-chan struct{}
 	var cancel context.CancelFunc
@@ -234,6 +209,9 @@ func superviseLocal(ctx context.Context, dir string, port int, log io.Writer, in
 	var retry time.Time
 	for ctx.Err() == nil {
 		next, err := nativeEdge(dir, port)
+		if next != nil {
+			next.Version = version
+		}
 		message := ""
 		if err != nil {
 			message = err.Error()
@@ -263,4 +241,47 @@ func superviseLocal(ctx context.Context, dir string, port int, log io.Writer, in
 			}
 		}
 	}
+}
+
+func managedRuntime(dir string, grants map[string]nativeGrant) edge.Runtime {
+	r := edge.Runtime{Detected: []string{}, MissingAdapters: []string{}}
+	p := harness.Policy{
+		Root:       filepath.Join(dir, "runtime-work"),
+		SessionDir: filepath.Join(dir, "runtime-sessions"),
+		AgentHome:  filepath.Join(dir, "runtime-home"),
+		Trusted:    map[string]string{}, Executables: map[string]string{},
+	}
+	for _, program := range pairedPrograms(dir, grants) {
+		if program.Approved {
+			p.Trusted[program.ID] = grants[program.ID].Digest
+			p.Executables[program.Command] = program.Pinned
+		}
+		if program.Approved || program.Detected != "" {
+			r.Detected = append(r.Detected, program.ID)
+		} else if program.MissingAdapter {
+			r.MissingAdapters = append(r.MissingAdapters, program.ID)
+		}
+	}
+	r.Policy = edge.Policy{Policy: p}
+	return r
+}
+
+func prepareRuntimeDirs(p harness.Policy) error {
+	for _, path := range []string{p.Root, p.SessionDir, p.AgentHome} {
+		if err := privateDir(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func privateDir(path string) error {
+	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return errors.New("cannot prepare Runtime directories")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+		return errors.New("expected private Runtime directories")
+	}
+	return nil
 }

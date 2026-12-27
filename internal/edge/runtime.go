@@ -20,6 +20,10 @@ type Runtime struct {
 	URL, ID, Workspace, Key string
 	Policy                  Policy
 	Once                    bool
+	// A non-nil inventory denotes a paired or native runtime, including detection-only mode.
+	Detected, MissingAdapters []string
+	Version                   string
+	OnReady                   func()
 }
 
 type frame struct {
@@ -88,7 +92,7 @@ func (r Runtime) Serve(ctx context.Context) error {
 		return result.New("input", "Expected runtime ID and Workspace API key on stdin")
 	}
 	ids := r.Policy.ids()
-	if len(ids) == 0 {
+	if len(ids) == 0 && r.Detected == nil {
 		return result.New("permission", "Review an approved harness with lbctl runtime trust before starting")
 	}
 	for _, id := range ids {
@@ -96,6 +100,20 @@ func (r Runtime) Serve(ctx context.Context) error {
 			return result.New("input", "Invalid harness ID")
 		}
 	}
+	if r.Detected != nil {
+		if r.ID != "local" && (!deviceKey.MatchString(r.Key) || r.Workspace == "") {
+			return result.New("auth", "Missing paired runtime credentials")
+		}
+		for _, id := range r.Detected {
+			if !slices.ContainsFunc(harness.Builtins(), func(spec harness.Spec) bool { return spec.ID == id }) {
+				return result.New("input", "Expected a built-in runtime program")
+			}
+		}
+		if ids == nil {
+			ids = []string{}
+		}
+	}
+	rejections := 0
 	delay := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
@@ -108,6 +126,16 @@ func (r Runtime) Serve(ctx context.Context) error {
 		}
 		if time.Since(start) > time.Minute {
 			delay = time.Second
+		}
+		// Retry network outages. A repeated HTTP rejection can mean that
+		// the device was revoked while disconnected (no WebSocket frame).
+		if result.AsError(err).Reason == "upgrade_rejected" {
+			rejections++
+			if rejections >= 4 {
+				return result.New("network", "Core repeatedly rejected the paired connection. Check availability and device access before reconnecting")
+			}
+		} else {
+			rejections = 0
 		}
 		select {
 		case <-ctx.Done():
@@ -134,7 +162,11 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 	ws, err := config.DialContext(dialCtx)
 	stop()
 	if err != nil {
-		return result.New("network", "Runtime handshake failed. Check Core availability and Workspace access")
+		failure := result.New("network", "Runtime handshake failed. Check Core availability and Workspace access")
+		if dial, ok := err.(*websocket.DialError); ok && dial.Err == websocket.ErrBadStatus && r.Detected != nil && r.ID != "local" {
+			failure.Reason = "upgrade_rejected"
+		}
+		return failure
 	}
 	ws.MaxPayloadBytes = 512 << 10
 	ctx, cancel := context.WithCancel(parent)
@@ -168,13 +200,26 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 		return nil
 	}
 	disconnected := result.New("network", "Runtime disconnected. Active runs were cancelled")
-	if err = send(map[string]any{"type": "runtime.hello", "version": 1, "runtime_id": r.ID, "harnesses": ids}); err != nil {
+	hello := map[string]any{"type": "runtime.hello", "version": 1, "runtime_id": r.ID, "harnesses": ids}
+	if r.Detected != nil {
+		hello["detected"] = r.Detected
+		hello["missing_adapters"] = r.MissingAdapters
+		hello["lbctl_version"] = r.Version
+	}
+	if err = send(hello); err != nil {
 		return disconnected
 	}
 	_ = ws.SetReadDeadline(time.Now().Add(15 * time.Second))
 	var ready frame
-	if websocket.JSON.Receive(ws, &ready) != nil || ready.Type != "runtime.ready" || ready.Version != 1 {
+	err = websocket.JSON.Receive(ws, &ready)
+	if ready.Type == "runtime.revoked" {
+		return revoked()
+	}
+	if err != nil || ready.Type != "runtime.ready" || ready.Version != 1 {
 		return result.New("incompatible", "Core did not accept runtime protocol v1 or the supplied credentials")
+	}
+	if r.OnReady != nil {
+		r.OnReady()
 	}
 	frames := make(chan frame)
 	wg.Go(func() {
@@ -239,6 +284,8 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 				return disconnected
 			}
 			switch f.Type {
+			case "runtime.revoked":
+				return revoked()
 			case "runtime.pong":
 				continue
 			case "run.cancel", "run.steer":
@@ -299,4 +346,8 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 			}
 		}
 	}
+}
+
+func revoked() error {
+	return result.New("auth", "Core revoked this runtime. Remove the local connection and pair again with a new code")
 }

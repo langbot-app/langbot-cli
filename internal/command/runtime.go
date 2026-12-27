@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/langbot-app/langbot-cli/internal/app"
+	"github.com/langbot-app/langbot-cli/internal/deploy"
 	"github.com/langbot-app/langbot-cli/internal/edge"
 	"github.com/langbot-app/langbot-cli/internal/output"
 	"github.com/langbot-app/langbot-cli/internal/result"
@@ -63,6 +64,8 @@ func runtimeFlagAllowed(path, flag string) bool {
 		return true
 	}
 	switch {
+	case path == "runtime.pair":
+		return flag == "endpoint"
 	case path == "runtime":
 		return flag == "timeout" || flag == "endpoint" || flag == "api-key-stdin"
 	case strings.HasPrefix(path, "runtime.") || path == "run" || strings.HasPrefix(path, "run."):
@@ -100,11 +103,18 @@ func newRuntimeCommand(service *app.Service, deps Dependencies, flags *globalFla
 	runtime.Flags().StringVar(&workspace, "workspace", "", "Require this Workspace UUID")
 	runtime.Flags().BoolVar(&once, "once", false, "Exit after one run or connection failure")
 	for _, action := range []string{"local", "trust", "revoke"} {
-		var name, dir string
+		var name, dir, profile string
 		sub := &cobra.Command{Use: action + " <id>", Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				if flags.apiKeyStdin || flags.contextSet || flags.endpointSet || flags.asMember || flags.configSet || flags.timeoutSet {
 					return result.New("input", "Local Runtime commands reject connection flags")
+				}
+				if action != "local" && cmd.Flags().Changed("profile") {
+					if cmd.Flags().Changed("name") || cmd.Flags().Changed("dir") || cmd.Flags().Changed("policy") || cmd.Flags().Changed("spec") {
+						return result.New("input", "Select a paired --profile, a native instance or an explicit policy separately")
+					}
+					data, err := deploy.PairedRuntime(cmd.Context(), deploy.PairOptions{Action: action, Profile: profile, ID: args[0], Yes: yes})
+					return emitCommand(deps, flags, app.Result{Data: data}, err)
 				}
 				if action == "trust" && (cmd.Flags().Changed("policy") || cmd.Flags().Changed("spec")) {
 					if policy == "" || cmd.Flags().Changed("name") || cmd.Flags().Changed("dir") {
@@ -123,6 +133,7 @@ func newRuntimeCommand(service *app.Service, deps Dependencies, flags *globalFla
 		sub.Flags().StringVar(&name, "name", "", "Native instance name")
 		sub.Flags().StringVar(&dir, "dir", "", "Native instance directory")
 		if action != "local" {
+			sub.Flags().StringVar(&profile, "profile", "", "Paired profile instead of the native instance, e.g. default")
 			sub.Flags().BoolVar(&yes, "yes", false, "Apply the change after reviewing the preview")
 		}
 		switch action {
@@ -132,16 +143,17 @@ func newRuntimeCommand(service *app.Service, deps Dependencies, flags *globalFla
 			sub.Short = "Show locally detected programs and approvals for a native instance"
 			sub.Example = "lbctl runtime local -o json"
 		case "trust":
-			sub.Short = "Review a built-in on a native instance or approve a spec in an explicit policy"
-			sub.Example = "lbctl runtime trust opencode\nlbctl runtime trust opencode --yes\nlbctl runtime trust my-agent --spec spec.json --policy policy.json --yes"
+			sub.Short = "Review a built-in on a native instance or paired profile, or approve a spec in an explicit policy"
+			sub.Example = "lbctl runtime trust opencode\nlbctl runtime trust opencode --yes\nlbctl runtime trust opencode --profile default --yes\nlbctl runtime trust my-agent --spec spec.json --policy policy.json --yes"
 			sub.Flags().StringVar(&policy, "policy", "", "Explicit JSON policy instead of the native instance")
 			sub.Flags().StringVar(&spec, "spec", "", "Local manifest, requires --policy")
 		case "revoke":
-			sub.Short = "Remove approval for a built-in on a native instance"
-			sub.Example = "lbctl runtime revoke opencode --yes"
+			sub.Short = "Remove approval for a built-in on a native instance or paired profile"
+			sub.Example = "lbctl runtime revoke opencode --yes\nlbctl runtime revoke opencode --profile default --yes"
 		}
 		runtime.AddCommand(sub)
 	}
+	addPairingCommands(runtime, deps, flags)
 	return runtime
 }
 
@@ -168,6 +180,10 @@ var runCommands = []struct {
 func init() {
 	schemaMetaByName["runtime"] = schemaCommandMeta{Mutating: true, RequiresConnection: true, RequiredFlags: map[string]bool{"runtime-id": true, "policy": true, "api-key-stdin": true, "endpoint": true}}
 	schemaMetaByName["runtime.trust"] = schemaCommandMeta{Mutating: true}
+	schemaMetaByName["runtime.pair"] = schemaCommandMeta{Mutating: true, RequiresConnection: true, RequiredFlags: map[string]bool{"endpoint": true}}
+	schemaMetaByName["runtime.connect"] = schemaCommandMeta{Mutating: true, RequiresConnection: true}
+	schemaMetaByName["runtime.paired"] = schemaCommandMeta{}
+	schemaMetaByName["runtime.unpair"] = schemaCommandMeta{Mutating: true}
 	schemaMetaByName["runtime.local"] = schemaCommandMeta{}
 	schemaMetaByName["runtime.revoke"] = schemaCommandMeta{Mutating: true}
 	for _, op := range runCommands {

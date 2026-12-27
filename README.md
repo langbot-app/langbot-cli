@@ -159,11 +159,36 @@ lbctl runtime trust opencode
 lbctl runtime trust opencode --yes
 ```
 
-The first command looks for the five built-in programs on your PATH without starting them. Check the path and arguments in the preview before approving. The instance remembers the resolved executable and the exact launch spec. Only approved programs that are still available are advertised. Select `runtime:local/opencode` in the Agent or Chat pipeline. Use `--name` or `--dir` to target another native instance.
+The first command looks for the five built-in programs on your PATH without starting them. Check the path and arguments in the preview before approving. The instance remembers the resolved executable and the exact launch spec. The WebUI shows detected programs before approval. Only approved, available programs can run. Select `runtime:local/opencode` in the Agent or Chat pipeline. Use `--name` or `--dir` to target another native instance.
 
 The supervisor connects to the instance's loopback port with its existing local API key and stops with Core. No separate daemon or key entry is needed. The Agent runs under the service account and gets a separate home at `runtime-home` in the instance directory. Configure the provider there if needed. Keep that account and directory private. The child receives only a short-lived run credential from LangBot.
 
-Use `lbctl runtime revoke opencode --yes` to remove access. Changing the approved set reconnects the local node and interrupts its active runs. Finish pending work first. A CLI upgrade may require one instance restart to load the new supervisor. For a signed catalog, custom spec, Docker or a separate execution machine, follow the explicit policy steps below.
+Use `lbctl runtime revoke opencode --yes` to remove access. Changing the approved set reconnects the local node and interrupts its active runs. Finish pending work first. A CLI upgrade may require one instance restart to load the new supervisor. For a signed catalog or custom spec, follow the explicit policy steps below.
+
+### Pair another machine from the WebUI
+
+In the Workspace's Runtimes page, add a machine and copy the one-time command. Run it as the machine owner with a compatible lbctl. Check the Core HTTPS address first. The code is sensitive until used or expired.
+
+```sh
+lbctl runtime pair --endpoint https://core.example --code ONE_TIME_CODE
+```
+
+The command searches the local PATH without starting programs. Review the paths and arguments, then type the IDs to approve, separated by commas. Press Enter to pair without granting execution. A machine with no approved programs still appears in the WebUI. Codex requires `codex-acp` and Claude Code requires `claude-agent-acp`. The machine reports program IDs and availability, keeping executable paths and the device credential local. Select an available program on that machine when creating an Agent. Messages and scheduled events still reach the same Agent.
+
+Keep the command running in the foreground. Ctrl+C disconnects without forgetting the profile. Use a second terminal under the same account to review and change approvals. Finish active work first because changes to approvals or detected programs reconnect the machine and interrupt active runs.
+
+```sh
+lbctl runtime paired -o json
+lbctl runtime trust codex --profile default
+lbctl runtime trust codex --profile default --yes
+lbctl runtime revoke codex --profile default --yes
+lbctl runtime connect
+```
+
+Use `--profile NAME` on all commands for additional connections. On `trust` and `revoke`, omitting `--profile` selects the native instance. The private directory under the lbctl home is `paired/NAME`. It holds `connection.json`, the session files, the workspace and `runtime-home` for provider configuration. Programs run with the owner's OS permissions. Use a separate account for untrusted work.
+
+For automation, use `--code-stdin` instead of `--code` and close stdin after writing the code. This keeps it out of shell history and process arguments. Noninteractive pairing grants no execution unless you explicitly specify, for example, `--approve codex,opencode`. If the exchange is interrupted, check the device in Core before requesting a new code. To remove access, revoke the device in the WebUI, then run `lbctl runtime unpair --yes` locally. This deletes the local connection and approvals, retaining files and provider settings.
+
 
 ### Separate execution machine or explicit policy
 
