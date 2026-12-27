@@ -62,6 +62,9 @@ jobs:
         run: go test -v ./internal/deploy -run '^TestProbeNativePortRejectsListeningSockets$'
       - run: go test -race ./...
       - run: go build ./cmd/lbctl
+      - name: Start and stop through the real launchd
+        if: runner.os == 'macOS'
+        run: LBCTL_LAUNCHD_BINARY="$PWD/lbctl" go test -v ./internal/deploy -run '^TestLaunchdStart$' -count=1
       - name: Verify uv proxy inheritance and desktop opt-out
         run: |
           python -m pip install uv==0.9.11
