@@ -43,8 +43,9 @@ func init() {
 		"LangBot is not installed in this instance's Python environment (the installation was probably interrupted); rerun the same lbctl install command to resume":                "实例的 Python 环境中没有安装 LangBot（安装过程可能被中断）；请重新运行同一条 lbctl install 命令继续安装",
 		"%s could not be built from source; retrying with a prebuilt wheel":                                                                                                         "%s 无法从源码构建，正在改用预编译 wheel 重试",
 		"%s has no prebuilt wheel for this system and building it from source failed (it may need a Rust or C compiler). Install the build tools and rerun, or use --driver docker": "%s 没有适用于本系统的预编译 wheel，且从源码构建失败（可能需要 Rust 或 C 编译器）。请安装构建工具后重试，或改用 --driver docker",
-		"Files were temporarily locked; retrying":                          "文件被临时占用（可能是杀毒软件扫描），正在重试",
-		"Run loginctl enable-linger to keep LangBot running after logout.": "运行 loginctl enable-linger 可在退出登录后继续运行 LangBot。",
+		"Files were temporarily locked; retrying": "文件被临时占用（可能是杀毒软件扫描），正在重试",
+		"macOS refused to register the startup service (%v). Starting LangBot directly; it will not start at login. Check System Settings > General > Login Items.":        "macOS 拒绝注册启动服务（%v）。将直接启动 LangBot，登录后不会自动启动。请检查“系统设置 > 通用 > 登录项”。",
+		"Run loginctl enable-linger to keep LangBot running after logout.":                                                                                                 "运行 loginctl enable-linger 可在退出登录后继续运行 LangBot。",
 		"Windows temporarily removes the startup entry while an instance is stopped. If startup is enabled in the deployment settings, starting the instance restores it.": "Windows 在实例停止期间会暂时移除启动项。如果部署设置中已开启自启，启动实例时会恢复启动项。",
 		"log_path": "安装日志", "runtime_log_path": "运行日志", "dir": "实例目录",
 	} {

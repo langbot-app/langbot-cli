@@ -217,14 +217,39 @@ func startLaunchd(ctx context.Context, record Record) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	command := exec.CommandContext(ctx, "launchctl", "kickstart", target)
-	if _, err := exec.CommandContext(ctx, "launchctl", "print", target).Output(); err != nil {
-		// A disabled label cannot be bootstrapped; an explicit start enables it.
-		_, _ = exec.CommandContext(ctx, "launchctl", "enable", target).Output()
-		command = exec.CommandContext(ctx, "launchctl", "bootstrap", domain, path)
+	loaded := func() bool {
+		_, err := exec.CommandContext(ctx, "launchctl", "print", target).Output()
+		return err == nil
 	}
-	_, err = runNativeCommand(ctx, command, nil)
+	if loaded() {
+		command := exec.CommandContext(ctx, "launchctl", "kickstart", target)
+		_, err = runNativeCommand(ctx, command, nil)
+		return command.Process != nil, err
+	}
+	// A disabled label cannot be bootstrapped; an explicit start enables it.
+	_, _ = exec.CommandContext(ctx, "launchctl", "enable", target).Output()
+	command := exec.CommandContext(ctx, "launchctl", "bootstrap", domain, path)
+	if _, err = runNativeCommand(ctx, command, nil); err != nil && ctx.Err() == nil && !loaded() {
+		return false, fmt.Errorf("%w: %w", errLaunchdRefused, err)
+	}
 	return command.Process != nil, err
+}
+
+// errLaunchdRefused means launchd did not take the job, so nothing of it can be running.
+var errLaunchdRefused = errors.New("launchd refused the service")
+
+// startDetached runs the supervisor without a platform service manager.
+func startDetached(dir string) (bool, error) {
+	binary, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	command := exec.Command(binary, "_native-run", dir)
+	detachNative(command)
+	if err := command.Start(); err != nil {
+		return false, err
+	}
+	return true, command.Process.Release()
 }
 
 // launchdState summarizes why launchd has not started the job.
@@ -292,19 +317,15 @@ func NativeStartWithDispatch(ctx context.Context, dir string, record Record) (bo
 	case "launchd":
 		dispatched, err = startLaunchd(ctx, record)
 		readyTimeout = launchdReadyTimeout
+		if errors.Is(err, errLaunchdRefused) {
+			// The service can still run now; only starting it at login is lost.
+			fmt.Fprintf(os.Stderr, i18n.T("macOS refused to register the startup service (%v). Starting LangBot directly; it will not start at login. Check System Settings > General > Login Items.")+"\n", err)
+			dispatched, err = startDetached(dir)
+		}
 	case "schtasks":
 		controller = exec.CommandContext(ctx, "schtasks.exe", "/Run", "/TN", nativeServiceName(record))
 	case "process", "windows-run":
-		binary, binaryErr := os.Executable()
-		if binaryErr != nil {
-			return false, binaryErr
-		}
-		command := exec.Command(binary, "_native-run", dir)
-		detachNative(command)
-		if err = command.Start(); err == nil {
-			dispatched = true
-			err = command.Process.Release()
-		}
+		dispatched, err = startDetached(dir)
 	default:
 		return false, errors.New(i18n.T("unknown native service manager"))
 	}
