@@ -543,7 +543,11 @@ func addOperationCommand(parent *cobra.Command, spec operationCommand, service *
 			}
 			if file != "" {
 				var err error
-				body, err = loadRequestBody(cmd.Context(), file, flags.apiKeyStdin, deps.In)
+				if api.KnowledgeDocumentWrite(identifier) {
+					body, err = loadDocumentRequest(cmd.Context(), file, flags, deps)
+				} else {
+					body, err = loadRequestBody(cmd.Context(), file, flags.apiKeyStdin, deps.In)
+				}
 				if err != nil {
 					return app.Result{}, err
 				}

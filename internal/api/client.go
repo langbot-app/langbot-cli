@@ -57,11 +57,12 @@ const (
 
 // Target 是一次请求使用的不可变连接快照。
 type Target struct {
-	WorkspaceUUID string        `json:"-" yaml:"-"`
-	UserToken     string        `json:"-" yaml:"-"`
-	Endpoint      string        `json:"endpoint" yaml:"endpoint"`
-	APIKey        string        `json:"-" yaml:"-"`
-	Timeout       time.Duration `json:"timeout" yaml:"timeout"`
+	WorkspaceUUID    string        `json:"-" yaml:"-"`
+	UserToken        string        `json:"-" yaml:"-"`
+	Endpoint         string        `json:"endpoint" yaml:"endpoint"`
+	APIKey           string        `json:"-" yaml:"-"`
+	Timeout          time.Duration `json:"timeout" yaml:"timeout"`
+	TimeoutIsDefault bool          `json:"-" yaml:"-"`
 }
 
 func (t Target) authenticate(request *http.Request) {
@@ -2499,12 +2500,16 @@ func parseContextData(data map[string]any) (Context, bool) {
 }
 
 func readLimited(body io.Reader) ([]byte, bool, error) {
-	limited := io.LimitReader(body, maxResponseBytes+1)
+	return readLimitedBytes(body, maxResponseBytes)
+}
+
+func readLimitedBytes(body io.Reader, limit int) ([]byte, bool, error) {
+	limited := io.LimitReader(body, int64(limit)+1)
 	data, err := io.ReadAll(limited)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(data) > maxResponseBytes {
+	if len(data) > limit {
 		return nil, true, nil
 	}
 	return data, false, nil

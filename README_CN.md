@@ -323,7 +323,9 @@ lbctl kb document version <kb-id> <file-id> 1
 lbctl kb document restore <kb-id> <file-id> 1 --expected-version 2 --yes
 ```
 
-需要替换全文时，使用 `save` 并指定 `--file faq.md --expected-version <当前版本号> --yes`。文件路径可用 `-` 从标准输入读取。冲突时 CLI 返回退出码 6，请重读最新版本，合并变更并确认原文唯一匹配后再提交。恢复历史版本会追加一个新版本。CLI 的 JSON 请求和响应大小上限均为 1 MiB。
+需要替换全文时，使用 `save` 并指定 `--file faq.md --expected-version <当前版本号> --yes`。文件路径可用 `-` 从标准输入读取。冲突时 CLI 返回退出码 6，请重读最新版本，合并变更并确认原文唯一匹配后再提交。恢复历史版本会追加一个新版本。创建或保存文档时，UTF-8 Markdown 最多 4 MiB。包含转义字符和其他字段的完整 JSON 请求最多 10 MiB。正文和写入回执的响应上限为 25 MiB，以容纳 JSON 转义。
+
+创建、保存、编辑和恢复文档时，Core 会同步更新索引。CLI 默认等待 21 分钟，可以通过 `--timeout`、`LANGBOT_TIMEOUT` 或上下文配置指定时长。如果未收到写入回执，请先用 `lbctl kb document versions <kb-id> <file-id>` 核对版本，避免重复写入。
 
 上传文档、提交入库并等待任务结束：
 

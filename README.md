@@ -350,7 +350,9 @@ lbctl kb document version <kb-id> <file-id> 1
 lbctl kb document restore <kb-id> <file-id> 1 --expected-version 2 --yes
 ```
 
-Use `save` with `--file faq.md --expected-version <current> --yes` for a full replacement. The file can be `-` for stdin. A conflict exits with code 6. Read the latest version, reconcile the text and choose a unique passage before retrying. Restoring appends a revision. The CLI's 1 MiB JSON request and response limits apply.
+Use `save` with `--file faq.md --expected-version <current> --yes` for a full replacement. The file can be `-` for stdin. A conflict exits with code 6. Read the latest version, reconcile the text and choose a unique passage before retrying. Restoring appends a revision. Creating or saving accepts up to 4 MiB of UTF-8 Markdown. The complete JSON request must fit in 10 MiB, including escapes and other fields. The CLI allows up to 25 MiB for document responses and write receipts to accommodate JSON escaping.
+
+Core updates the index synchronously on create, save, edit and restore. These requests default to a 21-minute timeout. An explicit `--timeout`, `LANGBOT_TIMEOUT` or context timeout takes precedence. If the reply is lost, check `lbctl kb document versions <kb-id> <file-id>` before retrying.
 
 Upload a document, submit ingestion, and wait for completion:
 

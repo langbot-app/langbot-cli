@@ -120,6 +120,17 @@ func newKnowledgeDocumentCommand(service *app.Service, deps Dependencies, flags 
 	return root
 }
 
+func loadDocumentRequest(ctx context.Context, file string, flags *globalFlags, deps Dependencies) (map[string]any, error) {
+	if err := requestbody.ValidateSources(file, flags.apiKeyStdin); err != nil {
+		return nil, err
+	}
+	data, err := requestbody.LoadTextLimit(ctx, file, deps.In, api.MaxKnowledgeRequestBytes)
+	if err != nil {
+		return nil, err
+	}
+	return requestbody.Parse(file, []byte(data))
+}
+
 type documentOptions struct {
 	file, name  string
 	expected    int
@@ -161,7 +172,7 @@ func (opts documentOptions) input(ctx context.Context, action string, args []str
 		if err := requestbody.ValidateSources(opts.file, flags.apiKeyStdin); err != nil {
 			return nil, err
 		}
-		markdown, err := requestbody.LoadText(ctx, opts.file, deps.In)
+		markdown, err := requestbody.LoadTextLimit(ctx, opts.file, deps.In, api.MaxKnowledgeMarkdownBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +181,7 @@ func (opts documentOptions) input(ctx context.Context, action string, args []str
 		}
 		body["markdown"] = markdown
 	case "edit":
-		change, err := loadRequestBody(ctx, opts.file, flags.apiKeyStdin, deps.In)
+		change, err := loadDocumentRequest(ctx, opts.file, flags, deps)
 		if err != nil {
 			return nil, err
 		}
