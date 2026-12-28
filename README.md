@@ -240,6 +240,8 @@ lbctl run tool call --json '{"name":"TOOL","arguments":{}}'
 lbctl run workspace call --json '{"operation_id":"OPERATION","arguments":{}}'
 ```
 
+Use `lbctl run output commit FILE_ID` only when explicitly asked to publish a result and `run resources list` reports `output_commit`. Core fixes the recipient and rechecks their authorization. Uploading or replying alone does not publish a result.
+
 Only edit documents with explicit authorization. Read the current version first. The old text must occur exactly once. A successful edit publishes the change and reindexes the file. Read the file again after a conflict. Search accepts `top_k` from 1 to 100. Choose one `document_id` or `chunk_id` per read.
 
 Use `--json -` to read a JSON object on stdin. Uploads are limited to 10 MiB per file. Pass the returned `data.file.id` to `reply files`. Pipeline replies queue files for the completed message. Reuse the same upload ID only with identical name, MIME type and bytes. Check the original conversation before retrying an uncertain delivery.

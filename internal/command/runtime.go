@@ -175,6 +175,7 @@ var runCommands = []struct {
 	{"skill", "read", "Verify and materialize a Skill revision under LBCTL_RUN_DIR", true},
 	{"input", "read", "Download an attachment to a new file under LBCTL_RUN_DIR", true},
 	{"output", "upload", "Register a file under LBCTL_RUN_DIR as a run output", true},
+	{"output", "commit", "Publish selected outputs to the recipient authorized by Core", true},
 }
 
 func init() {
@@ -188,7 +189,7 @@ func init() {
 	schemaMetaByName["runtime.revoke"] = schemaCommandMeta{Mutating: true}
 	for _, op := range runCommands {
 		meta := schemaCommandMeta{Mutating: op.mutates, RequiresConnection: true}
-		if op.group == "reply" {
+		if op.group == "reply" || op.action == "commit" {
 			maxFiles := 100
 			meta.ArgumentMax = &maxFiles
 		}
@@ -231,7 +232,7 @@ func newRunCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 				}
 			case "output.upload":
 				value, err = client.Upload(ctx, args[0], uploadID, mime)
-			case "reply.files":
+			case "reply.files", "output.commit":
 				value, err = client.Call(ctx, name, map[string]any{"file_ids": args})
 			case "skill.read":
 				value, err = client.Skill(ctx, args[0], get("SKILL"))
@@ -265,7 +266,7 @@ func newRunCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 			child.Args = cobra.ExactArgs(1)
 			child.Flags().StringVar(&uploadID, "upload-id", "", "Stable idempotency key, reuse it only with identical bytes")
 			child.Flags().StringVar(&mime, "mime-type", "", "Override the inferred MIME type")
-		case "reply.files":
+		case "reply.files", "output.commit":
 			child.Use += " <file-id> [file-id...]"
 			child.Args = cobra.RangeArgs(1, 100)
 		case "skill.read":
@@ -293,4 +294,5 @@ lbctl run knowledge read --json '{"kb_id":"KB","document_id":"DOC","offset":0,"l
 	"input.read":          "lbctl run input read att-1 --dest original.txt",
 	"output.upload":       "lbctl run output upload report.pdf --upload-id report-v1",
 	"reply.files":         "lbctl run reply files FILE_ID",
+	"output.commit":       "lbctl run output commit FILE_ID",
 }

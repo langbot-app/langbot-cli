@@ -118,7 +118,7 @@ func decode(data []byte) (any, error) {
 
 func (c *Client) Call(ctx context.Context, op string, args map[string]any) (any, error) {
 	switch op {
-	case "knowledge.list", "knowledge.search", "knowledge.read", "knowledge.edit", "history.list", "tool.call", "workspace.call", "resources.list", "interaction.request", "reply.files", "skill.list":
+	case "knowledge.list", "knowledge.search", "knowledge.read", "knowledge.edit", "history.list", "tool.call", "workspace.call", "resources.list", "interaction.request", "reply.files", "output.commit", "skill.list":
 	default:
 		return nil, result.New("input", "Unknown run operation")
 	}

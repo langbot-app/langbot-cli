@@ -41,6 +41,12 @@ func TestRunBoundHTTPCommands(t *testing.T) {
 				t.Error("output changed")
 			}
 			fmt.Fprint(w, `{"file":{"id":"file-1"}}`)
+		case "/core/api/v1/runtimes/runs/run-1/output.commit":
+			body, _ := io.ReadAll(r.Body)
+			if string(body) != `{"file_ids":["file-1","file-2"]}` {
+				t.Error("unexpected output selection")
+			}
+			fmt.Fprint(w, `{"items":[{"artifact_id":"art_a"},{"artifact_id":"art_b"}]}`)
 		case "/core/api/v1/runtimes/runs/run-1/reply.files":
 			body, _ := io.ReadAll(r.Body)
 			if string(body) != `{"file_ids":["file-1"]}` {
@@ -82,6 +88,14 @@ func TestRunBoundHTTPCommands(t *testing.T) {
 	if !strings.Contains(report.out, "file-1") {
 		t.Fatalf("missing handle: %s", report.out)
 	}
+	if invoke("", "output", "commit").code == 0 {
+		t.Fatal("publication needs explicit file IDs")
+	}
+	published := invoke("", "output", "commit", "file-1", "file-2")
+	requireSuccess(t, published)
+	if !strings.Contains(published.out, "art_b") {
+		t.Fatal("missing publication receipt")
+	}
 	requireSuccess(t, invoke("", "reply", "files", "file-1"))
 	requireSuccess(t, invoke(`{"query":"问"}`, "knowledge", "search", "--json", "-"))
 	if got := invoke("", "resources", "list"); got.code != 4 || strings.Contains(got.out, "run-test") {
@@ -90,7 +104,7 @@ func TestRunBoundHTTPCommands(t *testing.T) {
 	if got := invoke("", "skill", "list"); got.code == 0 {
 		t.Fatal("followed redirect")
 	}
-	if got := calls.Load(); got != 7 {
+	if got := calls.Load(); got != 8 {
 		t.Fatalf("got %d requests", got)
 	}
 }

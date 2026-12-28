@@ -225,6 +225,8 @@ lbctl run tool call --json '{"name":"TOOL","arguments":{}}'
 lbctl run workspace call --json '{"operation_id":"OPERATION","arguments":{}}'
 ```
 
+仅在明确要求发布结果且 `run resources list` 返回 `output_commit` 时，使用 `lbctl run output commit FILE_ID`。接收人由 Core 的发布策略指定，提交时会再次检查授权。上传和回复文件都不会自动发布结果。
+
 编辑文档需要明确授权。先读当前版本，确认 `old_text` 仅出现一次。写入成功后会立即发布并重建索引，版本冲突时需重新读取。检索的 `top_k` 范围为 1 至 100。分段读取每次指定 `document_id` 或 `chunk_id` 之一。
 
 用 `--json -` 可从标准输入读取 JSON 对象。单个输出文件上限为 10 MiB。将上传回执中的 `data.file.id` 传入 `reply files`。流水线会把文件加入本轮最终消息。重试上传时，同一上传 ID 对应的文件名、类型和字节必须一致。消息投递结果不明时先核对原会话。
