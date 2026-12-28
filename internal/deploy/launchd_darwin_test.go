@@ -45,6 +45,16 @@ func TestLaunchdStart(t *testing.T) {
 			waitStopped(t, dir)
 		},
 		"disabled": func(_ *testing.T, _, target string) { launchctl("disable", target) },
+		// bootstrap fails with "5: Input/output error", as it does when macOS blocks the login item.
+		"refused": func(t *testing.T, _, target string) {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(home, "Library", "LaunchAgents", filepath.Base(target)+".plist")); err != nil {
+				t.Fatal(err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

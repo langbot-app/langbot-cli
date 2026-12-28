@@ -247,7 +247,8 @@ func (s *Service) installNative(ctx context.Context, options InstallOptions) (Re
 				return err
 			}
 			telemetry.SetStep(ctx, "install_service")
-			if err := deploy.InstallNativeService(ctx, dir, record); err != nil {
+			// Without access to LaunchAgents the service still starts below, just not at login.
+			if err := deploy.InstallNativeService(ctx, dir, record); err != nil && !(record.ServiceManager == "launchd" && errors.Is(err, os.ErrPermission)) {
 				return err
 			}
 			telemetry.SetStep(ctx, "start_service")
