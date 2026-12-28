@@ -109,3 +109,69 @@ func TestKnowledgeDocumentLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestKnowledgeDocumentLargeRevisions(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	// Go's default JSON encoder expands each '<' to six bytes. A legal 4 MiB
+	// document must fit Core's 10 MiB request limit even with lots of HTML.
+	large := strings.Repeat("<", 4<<20)
+	edit := strings.Repeat("字", 400000)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/system/context":
+			fmt.Fprint(w, "{\"code\":0,\"data\":{\"instance_uuid\":\"instance-a\",\"workspace_uuid\":\"workspace-a\",\"api_key_id\":\"key-a\",\"permissions\":[\"resource.manage\",\"resource.view\"]}}")
+			return
+		case "/api/v1/system/capabilities":
+			fmt.Fprint(w, capabilitiesJSON("operation.invoke"))
+			return
+		}
+		var request map[string]any
+		if r.ContentLength > 10<<20 || json.NewDecoder(r.Body).Decode(&request) != nil {
+			t.Error("invalid document request")
+			w.WriteHeader(400)
+			return
+		}
+		revision := map[string]any{"file_id": "f", "version": 2}
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		switch strings.TrimPrefix(r.URL.Path, "/api/v1/operations/knowledge.document.") {
+		case "create", "save":
+			if request["markdown"] != large {
+				t.Error("incorrect Markdown payload")
+			}
+			if request["expected_version"] == nil {
+				revision["version"] = 1
+			}
+			revision["markdown"] = large
+		case "get", "version":
+			revision["markdown"] = edit
+		case "edit":
+			if request["new_text"] != edit {
+				t.Error("incorrect replacement text")
+			}
+		case "restore":
+			enc.SetEscapeHTML(true)
+			revision["markdown"] = large
+		default:
+			t.Errorf("unexpected operation: %s", r.URL.Path)
+		}
+		_ = enc.Encode(map[string]any{"code": 0, "data": revision})
+	}))
+	defer server.Close()
+	configureWriteContext(t, config, server.URL, "FEATURE_KEY")
+	for _, tc := range []struct{ args, input, wantMD string }{
+		{"create kb --name large.md --file - --yes", large, ""},
+		{"save kb f --expected-version 1 --file - --yes", large, ""},
+		{"get kb f", "", edit},
+		{"version kb f 2", "", edit},
+		{"edit kb f --expected-version 1 --file - --yes", "{\"old_text\":\"old\",\"new_text\":\"" + edit + "\"}", ""},
+		{"restore kb f 1 --expected-version 1 --yes", "", ""},
+	} {
+		got := run(t, config, map[string]string{"FEATURE_KEY": "connection-secret"}, tc.input, strings.Fields("kb document "+tc.args)...)
+		data, _ := got.data["data"].(map[string]any)
+		md, _ := data["markdown"].(string)
+		if got.code != 0 || md != tc.wantMD {
+			t.Errorf("%s: exit %d, markdown bytes %d", tc.args, got.code, len(md))
+		}
+	}
+}

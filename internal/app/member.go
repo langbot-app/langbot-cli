@@ -12,7 +12,10 @@ import (
 )
 
 func connectionTarget(conn config.Connection) api.Target {
-	target := api.Target{Endpoint: conn.Endpoint, Timeout: conn.Timeout, APIKey: conn.APIKey, UserToken: conn.UserToken}
+	target := api.Target{
+		Endpoint: conn.Endpoint, Timeout: conn.Timeout, TimeoutIsDefault: conn.TimeoutIsDefault,
+		APIKey: conn.APIKey, UserToken: conn.UserToken,
+	}
 	if conn.UserToken != "" && !conn.Temporary {
 		target.WorkspaceUUID = conn.ExpectedWorkspaceUUID
 	}

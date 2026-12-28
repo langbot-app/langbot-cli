@@ -297,3 +297,36 @@ func TestOperationRejectsRedirectsAndInvalidIDs(t *testing.T) {
 		t.Fatal("redirect followed")
 	}
 }
+
+func TestKnowledgeDocumentWireLimits(t *testing.T) {
+	target := Target{Endpoint: "https://core.invalid"}
+	calls := 0
+	reply := strings.NewReader("")
+	client := Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(reply)}, nil
+	})}
+	oversized := map[string]any{"text": strings.Repeat("a", 1<<20)}
+	for _, id := range []string{"bot.update", "knowledge.document.save_extra", "knowledge.base.create"} {
+		_, err := client.OperationCall(t.Context(), target, id, oversized)
+		if err == nil || result.AsError(err).Kind != "input" {
+			t.Fatalf("unbounded request: %s: %v", id, err)
+		}
+	}
+	// Control characters still require JSON escaping and may exceed Core's
+	// request budget even when the Markdown alone fits.
+	_, err := client.OperationCall(t.Context(), target, "knowledge.document.save", map[string]any{"markdown": strings.Repeat("\x01", 2<<20)})
+	if err == nil || result.AsError(err).Kind != "input" || calls != 0 {
+		t.Fatalf("oversized body reached Core: calls=%d err=%v", calls, err)
+	}
+	reply = strings.NewReader(strings.Repeat("x", maxResponseBytes+1))
+	_, err = client.OperationCall(t.Context(), target, "bot.get", nil)
+	if err == nil || result.AsError(err).Kind != "network" {
+		t.Fatalf("ordinary response budget changed: %v", err)
+	}
+	reply = strings.NewReader(strings.Repeat("x", maxKnowledgeResponseBytes+1))
+	_, err = client.OperationCall(t.Context(), target, "knowledge.document.restore", nil)
+	if err == nil || result.AsError(err).Type != "result_unknown" || calls != 2 {
+		t.Fatalf("lost receipt: calls=%d err=%v", calls, err)
+	}
+}

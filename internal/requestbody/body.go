@@ -39,6 +39,11 @@ func Load(ctx context.Context, name string, stdin io.Reader) (map[string]any, er
 
 // LoadText 从文件或 stdin 读取受大小限制的文本。
 func LoadText(ctx context.Context, name string, stdin io.Reader) (string, error) {
+	return LoadTextLimit(ctx, name, stdin, maxBytes)
+}
+
+// LoadTextLimit reads a text file or stdin under a command-specific byte limit.
+func LoadTextLimit(ctx context.Context, name string, stdin io.Reader, limit int) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -58,7 +63,7 @@ func LoadText(ctx context.Context, name string, stdin io.Reader) (string, error)
 	if reader == nil {
 		return "", result.New("input", i18n.T("Unable to read request body"))
 	}
-	data, err := read(ctx, reader)
+	data, err := read(ctx, reader, limit)
 	if err != nil {
 		return "", err
 	}
@@ -85,15 +90,15 @@ func Parse(name string, data []byte) (map[string]any, error) {
 	}
 }
 
-func read(ctx context.Context, reader io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(contextReader{ctx: ctx, reader: reader}, maxBytes+1))
+func read(ctx context.Context, reader io.Reader, limit int) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(contextReader{ctx: ctx, reader: reader}, int64(limit)+1))
 	if ctx.Err() != nil {
 		return nil, result.New("network", i18n.T("Request cancelled"))
 	}
 	if err != nil {
 		return nil, result.New("input", i18n.T("Failed to read request body"))
 	}
-	if len(data) > maxBytes {
+	if len(data) > limit {
 		return nil, result.New("input", i18n.T("Request body is too large"))
 	}
 	return data, nil

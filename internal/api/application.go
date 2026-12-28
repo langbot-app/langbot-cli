@@ -15,6 +15,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/langbot-app/langbot-cli/internal/clientidentity"
 	"github.com/langbot-app/langbot-cli/internal/endpoint"
@@ -23,6 +24,16 @@ import (
 )
 
 const operationsPath = "/api/v1/operations"
+
+const (
+	// Core bounds the UTF-8 Markdown and the encoded HTTP request separately.
+	MaxKnowledgeMarkdownBytes = 4 << 20
+	MaxKnowledgeRequestBytes  = 10 << 20
+	// A control byte can become six JSON bytes. Leave room for the receipt.
+	maxKnowledgeResponseBytes = 6*MaxKnowledgeMarkdownBytes + maxResponseBytes
+	// Core can spend 20 minutes on synchronous indexing before publication.
+	knowledgeWriteTimeout = 21 * time.Minute
+)
 
 // MaxArtifactBytes matches Core's authenticated Artifact read limit.
 const MaxArtifactBytes int64 = 10 << 20
@@ -65,24 +76,42 @@ func (c Client) applicationRequest(ctx context.Context, target Target, method, p
 }
 
 func applicationBody(body map[string]any) (io.Reader, error) {
-	encoded, err := json.Marshal(bodyOrEmpty(body))
-	if err != nil || len(encoded) > maxRequestBytes {
-		return nil, result.New("input", i18n.T("Operation request body is invalid or too large"))
-	}
-	return bytes.NewReader(encoded), nil
+	return encodeApplicationBody(body, false)
 }
 
-type applicationReplyOptions struct {
+func encodeApplicationBody(body map[string]any, document bool) (io.Reader, error) {
+	limit := maxRequestBytes
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	if document {
+		limit = MaxKnowledgeRequestBytes
+		// The payload goes to an HTTP JSON endpoint, not an HTML script tag.
+		encoder.SetEscapeHTML(false)
+	}
+	if err := encoder.Encode(bodyOrEmpty(body)); err != nil || encoded.Len()-1 > limit {
+		return nil, result.New("input", i18n.T("Operation request body is invalid or too large"))
+	}
+	// Drop the encoder's trailing newline before measuring the request on the wire.
+	encoded.Truncate(encoded.Len() - 1)
+	return &encoded, nil
+}
+
+type applicationOptions struct {
+	document     bool
 	bare         bool
 	setupChoices bool
 }
 
 func applicationResponse(response *http.Response, target Target, bare bool) (any, error) {
-	return decodeApplicationResponse(response, target, applicationReplyOptions{bare: bare})
+	return decodeApplicationResponse(response, target, applicationOptions{bare: bare})
 }
 
-func decodeApplicationResponse(response *http.Response, target Target, options applicationReplyOptions) (any, error) {
-	data, tooLarge, err := readLimited(response.Body)
+func decodeApplicationResponse(response *http.Response, target Target, options applicationOptions) (any, error) {
+	limit := maxResponseBytes
+	if options.document && response.StatusCode >= 200 && response.StatusCode < 300 {
+		limit = maxKnowledgeResponseBytes
+	}
+	data, tooLarge, err := readLimitedBytes(response.Body, limit)
 	if err != nil || tooLarge {
 		return nil, result.New("network", i18n.T("Failed to read operation response, or response too large"))
 	}
@@ -142,11 +171,30 @@ func (c Client) OperationDescribe(ctx context.Context, target Target, identifier
 	return description, nil
 }
 
+// KnowledgeDocumentWrite identifies the operations that synchronously rebuild a document's index.
+func KnowledgeDocumentWrite(identifier string) bool {
+	switch identifier {
+	case "knowledge.document.create", "knowledge.document.save", "knowledge.document.edit", "knowledge.document.restore":
+		return true
+	}
+	return false
+}
+
 func (c Client) OperationCall(ctx context.Context, target Target, identifier string, body map[string]any) (any, error) {
 	if err := ValidateOperationID(identifier); err != nil {
 		return nil, err
 	}
-	return c.applicationJSON(ctx, target, http.MethodPost, operationsPath+"/"+identifier, body, false)
+	write := KnowledgeDocumentWrite(identifier)
+	if write && (target.TimeoutIsDefault || target.Timeout <= 0) {
+		target.Timeout = knowledgeWriteTimeout
+	}
+	opts := applicationOptions{document: write || identifier == "knowledge.document.get" || identifier == "knowledge.document.version"}
+	value, err := c.readApplicationJSON(ctx, target, http.MethodPost, operationsPath+"/"+identifier, body, opts)
+	if write && err != nil && result.AsError(err).Kind == "network" {
+		// A lost reply can follow a committed version. Never retry the write.
+		return nil, writeUnknown(result.AsError(err))
+	}
+	return value, err
 }
 
 // AssistantSetupChoices submits one decision on an existing member conversation.
@@ -159,7 +207,7 @@ func (c Client) AssistantSetupChoices(ctx context.Context, target Target, id str
 		return nil, err
 	}
 	body := map[string]any{"revision": revision, "choices": choices}
-	value, err := c.readApplicationJSON(ctx, target, http.MethodPost, path+"/turn", body, applicationReplyOptions{setupChoices: true})
+	value, err := c.readApplicationJSON(ctx, target, http.MethodPost, path+"/turn", body, applicationOptions{setupChoices: true})
 	if err != nil {
 		if failure := result.AsError(err); failure.HTTPStatus == http.StatusConflict && failure.ServerCode == "stale_turn" {
 			failure.Kind, failure.Type = "precondition", "precondition"
@@ -431,14 +479,14 @@ func (p *SkillPackageFile) WriteTo(w io.Writer) (int64, error) {
 }
 
 func (c Client) applicationJSON(ctx context.Context, target Target, method, path string, body map[string]any, bare bool) (any, error) {
-	return c.readApplicationJSON(ctx, target, method, path, body, applicationReplyOptions{bare: bare})
+	return c.readApplicationJSON(ctx, target, method, path, body, applicationOptions{bare: bare})
 }
 
-func (c Client) readApplicationJSON(ctx context.Context, target Target, method, path string, body map[string]any, options applicationReplyOptions) (any, error) {
+func (c Client) readApplicationJSON(ctx context.Context, target Target, method, path string, body map[string]any, options applicationOptions) (any, error) {
 	var reader io.Reader
 	if method != http.MethodGet {
 		var err error
-		reader, err = applicationBody(body)
+		reader, err = encodeApplicationBody(body, options.document)
 		if err != nil {
 			return nil, err
 		}
