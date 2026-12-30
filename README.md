@@ -149,6 +149,8 @@ Credential stdin must be closed after the key is provided. Its wait budget uses 
 
 ## Run a Coding Agent on this machine
 
+Use an lbctl Runtime for new Coding Agents. The plugin SDK path for launching local coding tools through `CodexAgent`, `ClaudeCodeAgent` and `ACPAgentRunner` is **deprecated** and will receive no new features. Existing plugin bindings, including SSH and daemon configurations, continue to work without pairing. Connecting a Runtime leaves those bindings unchanged. To try it alongside a plugin, create a separate Agent and select a program on the connected machine.
+
 ### Native All-in-One
 
 When Core and your Coding Agent run on the same machine, an instance installed with `lbctl install --driver native` supervises its own `local` Runtime. Install the ACP program locally. You do not need a LangBot Runner plugin. With a compatible Core and lbctl, run these commands as the owner of the instance.

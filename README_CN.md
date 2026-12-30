@@ -134,6 +134,8 @@ lbctl context remove dev --yes
 
 ## 在本机运行 Coding Agent
 
+新建 Coding Agent 推荐使用 lbctl Runtime。`CodexAgent`、`ClaudeCodeAgent` 和 `ACPAgentRunner` 通过插件 SDK 调用本地编程工具的方式**已弃用**，后续不再新增功能。已有插件绑定及 SSH、Daemon 配置可以继续使用，无需配对。接入 Runtime 会保留原有绑定。如需并行试用，可另建一个 Agent，选择已接入执行机上的程序。
+
 ### 本机一体化部署（All-in-One）
 
 Core 和 Coding Agent 在同一台机器上时，用 `lbctl install --driver native` 安装的实例会自动托管名为 `local` 的 Runtime。安装对应的 ACP 程序即可，无需安装 LangBot Runner 插件。使用支持此功能的 Core 和 lbctl，切换到实例所属的系统账户，依次执行以下命令。
