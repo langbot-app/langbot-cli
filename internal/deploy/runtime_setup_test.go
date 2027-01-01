@@ -20,6 +20,24 @@ import (
 	"golang.org/x/net/websocket"
 )
 
+func TestDefaultRuntimeName(t *testing.T) {
+	for host, want := range map[string]string{
+		"":                 "Runtime",
+		"bad\nlabel":       "Runtime",
+		"  studio.local  ": "studio.local",
+		"build-mac." + strings.Repeat("long.", 12) + "example": "build-mac",
+		strings.Repeat("台", 65):                                strings.Repeat("台", 64),
+	} {
+		if got := defaultRuntimeName(host); got != want {
+			t.Errorf("defaultRuntimeName(%q) = %q, want %q", host, got, want)
+		}
+	}
+	_, err := SetupRuntime(t.Context(), PairOptions{Endpoint: "https://core.example"}, SetupOptions{Name: strings.Repeat("a", 65)})
+	if err == nil || !strings.Contains(err.Error(), "64") {
+		t.Fatalf("expected an explicit oversized name to be rejected, got %v", err)
+	}
+}
+
 func TestSetupReconnectAndGrant(t *testing.T) {
 	home, bin := t.TempDir(), t.TempDir()
 	t.Setenv("LANGBOT_HOME", home)

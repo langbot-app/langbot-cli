@@ -24,16 +24,29 @@ type SetupOptions struct {
 	Fallback              func()
 }
 
+// A system hostname may include a long DNS suffix. Only shorten the
+// suggested label. The runtime identity is assigned independently by Core.
+func defaultRuntimeName(host string) string {
+	host = strings.TrimSpace(host)
+	if utf8.RuneCountInString(host) > 64 {
+		label, _, _ := strings.Cut(host, ".")
+		name := []rune(label)
+		host = strings.TrimSpace(string(name[:min(len(name), 64)]))
+	}
+	if host == "" || !utf8.ValidString(host) || strings.IndexFunc(host, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return "Runtime"
+	}
+	return host
+}
+
 func SetupRuntime(ctx context.Context, o PairOptions, setup SetupOptions) (any, error) {
 	endpoint, err := edge.RuntimeEndpoint(o.Endpoint)
 	if err != nil {
 		return nil, err
 	}
 	if setup.Name == "" {
-		setup.Name, _ = os.Hostname()
-		if setup.Name == "" {
-			setup.Name = "Runtime"
-		}
+		host, _ := os.Hostname()
+		setup.Name = defaultRuntimeName(host)
 	}
 	setup.Name = strings.TrimSpace(setup.Name)
 	if setup.Name == "" || utf8.RuneCountInString(setup.Name) > 64 || strings.IndexFunc(setup.Name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
