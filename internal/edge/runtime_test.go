@@ -402,3 +402,35 @@ func TestSessionQueueOrderAndCancellation(t *testing.T) {
 		t.Fatal("retained idle session")
 	}
 }
+
+func TestRuntimeAnswersCoreProbe(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	server := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
+		defer ws.Close()
+		_ = ws.SetDeadline(time.Now().Add(5 * time.Second))
+		var hello map[string]any
+		if websocket.JSON.Receive(ws, &hello) != nil || hello["runtime_probe"] != true || hello["version"] != float64(1) {
+			t.Error("missing runtime probe negotiation")
+			return
+		}
+		_ = websocket.JSON.Send(ws, map[string]any{"type": "runtime.ready", "version": 1})
+		for _, challenge := range []string{"", strings.ToUpper(id), id + "0", id} {
+			if err := websocket.JSON.Send(ws, map[string]string{"type": "runtime.ping", "request_id": challenge}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+		var reply map[string]string
+		if err := websocket.JSON.Receive(ws, &reply); err != nil || len(reply) != 2 || reply["type"] != "runtime.pong" || reply["request_id"] != id {
+			t.Errorf("unexpected probe reply: %v, %v", reply, err)
+		}
+		_ = websocket.JSON.Send(ws, map[string]string{"type": "runtime.revoked"})
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	rt := Runtime{URL: server.URL, ID: "local", Key: "fixture", Detected: []string{}, Once: true}
+	if err := rt.Serve(ctx); err == nil || result.AsError(err).Kind != "auth" {
+		t.Fatalf("expected revocation after probe, got %v", err)
+	}
+}

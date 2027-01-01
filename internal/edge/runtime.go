@@ -210,7 +210,10 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 		return nil
 	}
 	disconnected := result.New("network", "Runtime disconnected. Active runs were cancelled")
-	hello := map[string]any{"type": "runtime.hello", "version": 1, "runtime_id": r.ID, "harnesses": ids, "runtime_options": true}
+	hello := map[string]any{
+		"type": "runtime.hello", "version": 1, "runtime_id": r.ID, "harnesses": ids,
+		"runtime_options": true, "runtime_probe": true,
+	}
 	if r.Detected != nil {
 		hello["detected"] = r.Detected
 		hello["missing_adapters"] = r.MissingAdapters
@@ -303,6 +306,12 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 			switch f.Type {
 			case "runtime.revoked":
 				return revoked()
+			case "runtime.ping":
+				// A second connection with our identity triggered a Core
+				// liveness check. Only echo a bounded challenge ID.
+				if probeID.MatchString(f.RequestID) && send(map[string]string{"type": "runtime.pong", "request_id": f.RequestID}) != nil {
+					return disconnected
+				}
 			case "runtime.pong":
 				continue
 			case "runtime.options":
