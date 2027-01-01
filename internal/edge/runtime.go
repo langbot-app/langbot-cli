@@ -31,18 +31,22 @@ type Runtime struct {
 }
 
 type frame struct {
-	Type        string       `json:"type"`
-	Version     int          `json:"version"`
-	RunID       string       `json:"run_id"`
-	Token       string       `json:"run_token"`
-	Expires     int64        `json:"expires_at"`
-	Harness     harness.Spec `json:"harness"`
-	Prompt      string       `json:"prompt"`
-	DeliveryID  string       `json:"delivery_id"`
-	Text        string       `json:"text"`
-	Session     string       `json:"session_id"`
-	Workspace   string       `json:"workspace_id"`
-	Agent       string       `json:"agent_id"`
+	Type        string            `json:"type"`
+	RequestID   string            `json:"request_id"`
+	Provider    string            `json:"provider"`
+	Model       string            `json:"model"`
+	Selection   harness.Selection `json:"runtime_options"`
+	Version     int               `json:"version"`
+	RunID       string            `json:"run_id"`
+	Token       string            `json:"run_token"`
+	Expires     int64             `json:"expires_at"`
+	Harness     harness.Spec      `json:"harness"`
+	Prompt      string            `json:"prompt"`
+	DeliveryID  string            `json:"delivery_id"`
+	Text        string            `json:"text"`
+	Session     string            `json:"session_id"`
+	Workspace   string            `json:"workspace_id"`
+	Agent       string            `json:"agent_id"`
 	Attachments []struct {
 		Ref  string `json:"ref"`
 		Name string `json:"name"`
@@ -206,7 +210,7 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 		return nil
 	}
 	disconnected := result.New("network", "Runtime disconnected. Active runs were cancelled")
-	hello := map[string]any{"type": "runtime.hello", "version": 1, "runtime_id": r.ID, "harnesses": ids}
+	hello := map[string]any{"type": "runtime.hello", "version": 1, "runtime_id": r.ID, "harnesses": ids, "runtime_options": true}
 	if r.Detected != nil {
 		hello["detected"] = r.Detected
 		hello["missing_adapters"] = r.MissingAdapters
@@ -243,6 +247,7 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 			}
 		}
 	})
+	probes := make(chan struct{}, 2)
 	runs := make(map[string]activeRun)
 	queues := make(sessionQueues)
 	type completion struct {
@@ -300,6 +305,21 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 				return revoked()
 			case "runtime.pong":
 				continue
+			case "runtime.options":
+				// Keep startup I/O out of the control loop. Disconnect cancels pending
+				// probes together with their children, without blocking unrelated runs.
+				if !probeID.MatchString(f.RequestID) {
+					continue
+				}
+				select {
+				case probes <- struct{}{}:
+					wg.Go(func() {
+						defer func() { <-probes }()
+						_ = send(r.options(ctx, f))
+					})
+				default:
+					_ = send(unavailable(f.RequestID))
+				}
 			case "run.cancel", "run.steer":
 				run, exists := runs[f.RunID]
 				if !exists {

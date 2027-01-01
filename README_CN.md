@@ -160,6 +160,8 @@ CLI 会自动发现支持的程序，包括连接后新装的程序。Linux 和 
 
 默认尝试通过用户级 systemd、launchd 或 Windows 任务计划程序设置登录自启。服务管理器不可用时请保持前台进程运行。添加 `--foreground` 可跳过自动注册，用 `--name` 修改首次接入时的显示名称，用 `--profile` 区分多个本地连接。用 `lbctl runtime paired` 查看当前配置。退出时先在 Core 撤销执行机，再运行 `lbctl runtime unpair --yes` 移除本机自启服务和凭据。如果使用了命名配置，请指定相同的 `--profile`。
 
+Agent 配置会自动显示程序为新会话选用的模型和思考强度，未返回的项目显示「无法读取」。刷新会保留手动选择，点击「取消指定」可恢复使用程序的设置。每个配对配置都有独立的 `LANGBOT_HOME/paired/<profile>/runtime-home`。在该目录的 `.codex/config.toml` 里配置 `[model_providers.<id>]` 便可选择 Codex 服务商。OpenCode 从模型列表中识别服务商。模型凭据留在执行机。
+
 ### 本机一体化部署（All-in-One）
 
 Core 和 Coding Agent 在同一台机器上时，用 `lbctl install --driver native` 安装的实例会自动托管名为 `local` 的 Runtime。安装对应的 ACP 程序即可，无需安装 LangBot Runner 插件。使用支持此功能的 Core 和 lbctl，切换到实例所属的系统账户，依次执行以下命令。
@@ -170,7 +172,7 @@ lbctl runtime trust opencode
 lbctl runtime trust opencode --yes
 ```
 
-第一条命令只在当前 PATH 中查找五种内置程序，不会启动它们。核对第二条命令显示的程序路径和参数后，用第三条命令批准。实例记录解析后的程序路径和启动规格摘要，WebUI 可查看已检测到的程序，只有已授权且仍可用的程序允许执行。在 Agent 或聊天流水线中选择 `runtime:local/opencode`。有多个实例时可用 `--name` 或 `--dir` 指定目标。
+第一条命令只在当前 PATH 中查找支持的程序，不会启动它们。使用 Antigravity 时，请安装支持 `agy acp` 的 `agy`，程序 ID 为 `antigravity`。核对第二条命令显示的程序路径和参数后，用第三条命令批准。实例记录解析后的程序路径和启动规格摘要，WebUI 可查看已检测到的程序，只有已授权且仍可用的程序允许执行。在 Agent 或聊天流水线中选择 `runtime:local/opencode`。有多个实例时可用 `--name` 或 `--dir` 指定目标。
 
 托管进程使用实例已有的本地 API Key 连接本机回环端口，随 Core 启停。无需单独启动守护进程或手动输入密钥。Agent 使用服务账户运行，独立的主目录为实例目录下的 `runtime-home`。需要时在此配置模型服务。请保护好该账户和目录。LangBot 只向子进程传递短期运行凭证。
 
@@ -223,7 +225,7 @@ lbctl runtime --runtime-id desk --policy policy.json --endpoint https://core.exa
 
 每个连接最多接收 8 个运行，含排队中的请求。同一会话按接收顺序执行，不同会话可以并行。排队时仍可取消，截止时间不顺延。
 
-内置 ACP 配置包括 `codex` 对应的 `codex-acp`、`claude-code` 对应的 `claude-agent-acp`，以及 `opencode acp`、`gemini --acp`、`kimi acp`。在 `executables` 中按命令名配置程序路径。自定义配置可通过 `--spec manifest.json` 核对，例如 `{"id":"example","protocol":"acp-v1","command":"example","args":[]}`。未签名的启动参数有变动时需重新授权。签名模式通过 `public_keys` 按密钥 ID 配置 Base64 编码的 Ed25519 公钥，额外的配置 ID 写入 `harnesses`。签名覆盖示例字段顺序的紧凑 UTF-8 JSON。stdio MCP 只允许执行机在 `local_mcp` 中配置，Core 可传入 HTTP 或 SSE 服务。可选的 `line-v1` 协议仅处理文本。 可用 `lbctl runtime trust ID --spec ID.json --policy policy.json` 核对签名声明。加 `--yes` 后同一 ID 原有的未签名授权会被替换。请通过独立可信的发行渠道核实公钥。
+内置 ACP 配置中，`codex` 使用 `codex-acp`，`claude-code` 使用 `claude-agent-acp`，`opencode` 使用 `opencode acp`，`gemini` 使用 `gemini --acp`，`kimi` 使用 `kimi acp`，`antigravity` 使用 `agy acp`。在 `executables` 中按命令名（如 `agy`）配置可执行文件的绝对路径。自定义配置可通过 `--spec manifest.json` 核对，例如 `{"id":"example","protocol":"acp-v1","command":"example","args":[]}`。未签名的启动参数有变动时需重新授权。签名模式通过 `public_keys` 按密钥 ID 配置 Base64 编码的 Ed25519 公钥，额外的配置 ID 写入 `harnesses`。签名覆盖示例字段顺序的紧凑 UTF-8 JSON。stdio MCP 只允许执行机在 `local_mcp` 中配置，Core 可传入 HTTP 或 SSE 服务。可选的 `line-v1` 协议仅处理文本。 可用 `lbctl runtime trust ID --spec ID.json --policy policy.json` 核对签名声明。加 `--yes` 后同一 ID 原有的未签名授权会被替换。请通过独立可信的发行渠道核实公钥。
 
 签名模式信任本机策略列出的发行方。需要区分信任范围时请使用独立策略。Linux 上使用私有 CA 时，请将 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 设为仅含公有证书的绝对路径。守护进程会把这些路径传给子进程。若 Agent 过滤执行环境，请为 `lbctl run` 保留这些变量。macOS 和 Windows 请配置系统证书库。
 

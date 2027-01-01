@@ -50,6 +50,7 @@ type Config struct {
 	Policy     Policy
 	Dir        string
 	SessionKey string
+	Selection  Selection
 	Prompt     string
 	MCPServers []map[string]any
 	Env        map[string]string
@@ -67,6 +68,7 @@ func Builtins() []Spec {
 		{ID: "opencode", Protocol: "acp-v1", Command: "opencode", Args: []string{"acp"}},
 		{ID: "gemini", Protocol: "acp-v1", Command: "gemini", Args: []string{"--acp"}},
 		{ID: "kimi", Protocol: "acp-v1", Command: "kimi", Args: []string{"acp"}},
+		{ID: "antigravity", Protocol: "acp-v1", Command: "agy", Args: []string{"acp"}},
 	}
 }
 

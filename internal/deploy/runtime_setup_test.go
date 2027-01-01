@@ -42,7 +42,7 @@ func TestSetupReconnectAndGrant(t *testing.T) {
 	home, bin := t.TempDir(), t.TempDir()
 	t.Setenv("LANGBOT_HOME", home)
 	t.Setenv("PATH", bin)
-	for _, file := range []string{"codex", "kimi"} {
+	for _, file := range []string{"codex", "kimi", "agy"} {
 		if runtime.GOOS == "windows" {
 			file += ".exe"
 		}
@@ -67,8 +67,9 @@ func TestSetupReconnectAndGrant(t *testing.T) {
 	mux.Handle("/api/v1/runtimes/ws", websocket.Handler(func(ws *websocket.Conn) {
 		defer ws.Close()
 		_ = ws.SetDeadline(time.Now().Add(15 * time.Second))
-		var hello struct{ Harnesses []string }
-		if websocket.JSON.Receive(ws, &hello) != nil || !slices.Equal(hello.Harnesses, []string{"kimi"}) || ws.Request().Header.Get("Authorization") != "Bearer "+key {
+		var hello struct{ Harnesses, Detected []string }
+		if websocket.JSON.Receive(ws, &hello) != nil || !slices.Equal(hello.Harnesses, []string{"antigravity", "kimi"}) ||
+			!slices.Contains(hello.Detected, "antigravity") || ws.Request().Header.Get("Authorization") != "Bearer "+key {
 			t.Error("wrong approvals or account")
 		}
 		_ = websocket.JSON.Send(ws, map[string]any{"type": "runtime.ready", "version": 1})
@@ -282,6 +283,10 @@ func TestSetupDiscoveryAndPersistentRevoke(t *testing.T) {
 	if _, err = SetupRuntime(ctx, PairOptions{Endpoint: host.URL, Profile: "auto"}, SetupOptions{Foreground: true, Prompt: func(string, string) { t.Error("unexpected new approval") }}); err != nil {
 		t.Fatal(err)
 	}
+	install("agy")
+	want("antigravity")
+	change("revoke", "antigravity")
+	want()
 	install("gemini")
 	want("gemini")
 	now, err := readPairing(path)
@@ -290,6 +295,8 @@ func TestSetupDiscoveryAndPersistentRevoke(t *testing.T) {
 	}
 	change("trust", "kimi")
 	want("gemini", "kimi")
+	change("trust", "antigravity")
+	want("antigravity", "gemini", "kimi")
 	cancel()
 	if err = <-done; err != nil {
 		t.Fatal(err)

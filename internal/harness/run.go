@@ -32,8 +32,14 @@ func (cfg Config) state(executable, dir string) (home, checkpoint string, releas
 		return "", "", nil, errors.New("invalid local session directory")
 	}
 	hash, _ := Digest(cfg.Spec)
-	identity, _ := json.Marshal([]string{cfg.SessionKey, dir, executable, hash})
-	key := digest(identity)
+	identity := []string{cfg.SessionKey, dir, executable, hash}
+	// Preserve old checkpoints for the inherited configuration. A changed
+	// selection must never resume a thread from a different provider/model.
+	if cfg.Selection != (Selection{}) {
+		identity = append(identity, cfg.Selection.Provider, cfg.Selection.Model, cfg.Selection.Effort)
+	}
+	encoded, _ := json.Marshal(identity)
+	key := digest(encoded)
 	lock := flock.New(filepath.Join(base, key+".lock"))
 	locked, e := lock.TryLock()
 	if e != nil || !locked {
@@ -117,7 +123,11 @@ func (cfg Config) environment(home, executable string) ([]string, error) {
 			env = append(env, k+"="+v)
 		}
 	}
-	return env, nil
+	extra, err := applyProvider(cfg, home)
+	if err != nil {
+		return nil, err
+	}
+	return append(env, extra...), nil
 }
 
 func (cfg Config) redact(s string) string {
@@ -162,18 +172,18 @@ func Run(ctx context.Context, cfg Config) error {
 			return emit(kind, data)
 		}
 	}
-	err := run(ctx, cfg)
+	err := run(ctx, cfg, nil)
 	if err == nil && pending != "" {
 		return emit("message.delta", map[string]any{"content": pending})
 	}
 	return err
 }
 
-func run(ctx context.Context, cfg Config) error {
+func run(ctx context.Context, cfg Config, probe *Options) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if cfg.Emit == nil || len(cfg.Prompt) > maxFrame {
+	if (probe == nil && cfg.Emit == nil) || len(cfg.Prompt) > maxFrame {
 		return errors.New("invalid harness configuration")
 	}
 	exe, dir, err := resolve(cfg.Policy, cfg.Spec, cfg.Dir)
@@ -181,6 +191,14 @@ func run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	cfg.Dir = dir
+	if cfg.Selection != (Selection{}) || probe != nil {
+		if err := cfg.validateSelection(probe != nil); err != nil {
+			return err
+		}
+	}
+	if probe != nil && cfg.Spec.ID == "codex" && cfg.Spec.Command == "codex-acp" {
+		probe.Providers = codexProviders(cfg.Policy.AgentHome)
+	}
 	servers, err := cfg.servers()
 	if err != nil {
 		return err
@@ -198,6 +216,10 @@ func run(ctx context.Context, cfg Config) error {
 	cmd.Env, err = cfg.environment(home, exe)
 	if err != nil {
 		return err
+	}
+	if probe != nil && cfg.Spec.ID == "opencode" {
+		// Avoid empty entries in the machine owner's OpenCode session list.
+		cmd.Env = append(cmd.Env, "OPENCODE_DB=:memory:")
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -232,7 +254,11 @@ func run(ctx context.Context, cfg Config) error {
 	readCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	frames := make(chan frame)
-	go readFrames(readCtx, stdout, frames)
+	var reader io.Reader = stdout
+	if probe != nil {
+		reader = io.LimitReader(stdout, 4<<20)
+	}
+	go readFrames(readCtx, reader, frames)
 	if cfg.Spec.Protocol == "line-v1" {
 		if err := write(ctx, stdin, append([]byte(cfg.Prompt), '\n')); err != nil {
 			return err
@@ -281,7 +307,7 @@ func run(ctx context.Context, cfg Config) error {
 			}
 		}
 	}()
-	if err := client.run(ctx, checkpoint, servers); err != nil {
+	if err := client.run(ctx, checkpoint, servers, probe); err != nil {
 		return err
 	}
 	client.session = "" // The prompt completed. Cancellation now only affects shutdown.

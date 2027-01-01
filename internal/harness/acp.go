@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+var errACPMethodNotFound = errors.New("ACP method not found")
+
 // ACP v1 has one active prompt per session. The daemon buffers steering
 // messages. Drain them at turn boundaries, never replay the original turn.
 type acp struct {
@@ -20,7 +22,7 @@ type acp struct {
 	session string
 }
 
-func (a *acp) run(ctx context.Context, checkpoint string, servers []map[string]any) error {
+func (a *acp) run(ctx context.Context, checkpoint string, servers []map[string]any, probe *Options) error {
 	initCtx, done := context.WithTimeout(ctx, 30*time.Second)
 	defer done()
 	init, err := a.request(initCtx, "initialize", map[string]any{
@@ -38,6 +40,23 @@ func (a *acp) run(ctx context.Context, checkpoint string, servers []map[string]a
 	sessionCaps, _ := caps["sessionCapabilities"].(map[string]any)
 	method := "session/new"
 	params := map[string]any{"cwd": a.cfg.Dir, "mcpServers": servers}
+	if probe != nil {
+		// Newer clients can read the default catalog without creating a thread.
+		// A model-specific level list still needs a disposable session.
+		if _, ok := sessionCaps["options"].(map[string]any); ok && a.cfg.Selection.Model == "" {
+			info, err := a.request(ctx, "session/options", map[string]any{"cwd": a.cfg.Dir})
+			if err == nil {
+				return a.configure(ctx, info, probe)
+			}
+			if !errors.Is(err, errACPMethodNotFound) {
+				return err
+			}
+		}
+		meta, _ := sessionCaps["_meta"].(map[string]any)
+		if _, ok := meta["ephemeral"].(map[string]any); ok && a.cfg.Spec.ID == "codex" {
+			params["_meta"] = map[string]any{"codex": map[string]any{"ephemeral": true}}
+		}
+	}
 	stored, err := loadSession(checkpoint)
 	if err != nil {
 		return err
@@ -62,6 +81,11 @@ func (a *acp) run(ctx context.Context, checkpoint string, servers []map[string]a
 	}
 	if strings.TrimSpace(a.session) == "" || len(a.session) > 1024 {
 		return errors.New("invalid ACP session ID")
+	}
+	if probe != nil || a.cfg.Selection != (Selection{}) {
+		if err := a.configure(ctx, created, probe); err != nil || probe != nil {
+			return err
+		}
 	}
 	if a.session != stored {
 		if err := saveSession(checkpoint, a.session); err != nil {
@@ -142,6 +166,9 @@ func (a *acp) request(ctx context.Context, method string, params map[string]any)
 				return nil, errors.New("unexpected ACP response ID")
 			}
 			if msg["error"] != nil {
+				if e, ok := msg["error"].(map[string]any); method == "session/options" && ok && e["code"] == float64(-32601) {
+					return nil, errACPMethodNotFound
+				}
 				return nil, fmt.Errorf("ACP %s failed", method)
 			}
 			result, ok := msg["result"].(map[string]any)

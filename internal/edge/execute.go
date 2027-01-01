@@ -114,7 +114,7 @@ func (r Runtime) execute(ctx context.Context, f frame, session string, steer <-c
 		return send(map[string]any{"type": "run.event", "run_id": f.RunID, "event": map[string]any{"type": kind, "data": data}})
 	}
 	err = harness.Run(ctx, harness.Config{
-		Spec: f.Harness, Policy: r.Policy.Policy, Dir: dir, SessionKey: session, Prompt: prompt, MCPServers: f.MCP,
+		Spec: f.Harness, Policy: r.Policy.Policy, Dir: dir, SessionKey: session, Prompt: prompt, MCPServers: f.MCP, Selection: f.Selection,
 		Env:   map[string]string{"LBCTL_RUN_ID": f.RunID, "LBCTL_RUN_URL": r.URL, "LBCTL_RUN_TOKEN": f.Token, "LBCTL_RUN_DIR": dir, "LBCTL_RUN_SKILL": skill},
 		Steer: steer, Emit: event, Permission: client.permission,
 	})
