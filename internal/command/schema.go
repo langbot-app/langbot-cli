@@ -619,7 +619,7 @@ func collectSchemaCommands(parent *cobra.Command, prefix []string, result *[]sch
 			Name:                  name,
 			Path:                  path,
 			Summary:               child.Short,
-			Executable:            len(child.Commands()) == 0,
+			Executable:            len(child.Commands()) == 0 || child.Runnable(),
 			Aliases:               append([]string(nil), child.Aliases...),
 			Arguments:             schemaArgumentsFor(child, meta),
 			Flags:                 schemaFlagsFor(child, meta),
@@ -650,7 +650,7 @@ func defaultOutputFor(command *cobra.Command) string {
 	if strings.HasPrefix(commandPath(command), "completion.") {
 		return "shell"
 	}
-	if commandPath(command) == "schema" {
+	if commandPath(command) == "schema" || strings.HasPrefix(commandPath(command), "run.") {
 		return "json"
 	}
 	return "default"
@@ -777,6 +777,9 @@ func schemaFlagsFor(command *cobra.Command, meta schemaCommandMeta) []schemaFlag
 	seen := make(map[string]bool)
 	appendFlags := func(set *pflag.FlagSet, scope string) {
 		set.VisitAll(func(flag *pflag.Flag) {
+			if scope == "inherited" && !runtimeFlagAllowed(commandPath(command), flag.Name) {
+				return
+			}
 			if flag.Hidden || seen[flag.Name] {
 				return
 			}

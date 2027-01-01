@@ -27,6 +27,14 @@ Write-Output (Get-Message "Website https://langbot.app $([char]0x00B7) Docs http
 
 try {
 
+$setup = ($args.Count -gt 0 -and $args[0] -eq "--setup")
+if ($setup) {
+    if ($args.Count -lt 3 -or $args[1] -ne "--endpoint" -or [string]::IsNullOrWhiteSpace($args[2])) {
+        throw "Usage: install.ps1 --setup --endpoint https://core.example [--no-browser] [--foreground]"
+    }
+    $setupArgs = $args[1..($args.Count - 1)]
+}
+
 $repository = "langbot-app/langbot-cli"
 $version = if ($env:LBCTL_VERSION) { $env:LBCTL_VERSION } else { "latest" }
 
@@ -83,31 +91,34 @@ try {
         throw (Get-Message "Checksum not found for $asset" "$([char]0x672A)$([char]0x627E)$([char]0x5230) $asset $([char]0x7684)$([char]0x6821)$([char]0x9A8C)$([char]0x548C)")
     }
 
-    $download = if ($checksums.ContainsKey("$asset.gz")) { "$asset.gz" } else { $asset }
-    $downloadPath = Join-Path $tempDir $download
-    Write-Output (Get-Message "[1/3] Downloading $download ..." "[1/3] $([char]0x4E0B)$([char]0x8F7D) $download ...")
-    Invoke-WebRequest -UseBasicParsing -Uri "$downloadBase/$download" -OutFile $downloadPath
-    Write-Output (Get-Message "[2/3] Verifying download ..." "[2/3] $([char]0x9A8C)$([char]0x8BC1)$([char]0x4E0B)$([char]0x8F7D) ...")
-    Assert-AssetChecksum $downloadPath $checksums[$download]
-    if ($download -ne $asset) {
-        $archive = $decoder = $binary = $null
-        try {
-            $archive = [System.IO.File]::OpenRead($downloadPath)
-            $decoder = [System.IO.Compression.GZipStream]::new($archive, [System.IO.Compression.CompressionMode]::Decompress, $true)
-            $binary = [System.IO.File]::Create($assetPath)
-            $decoder.CopyTo($binary)
-        } finally {
-            if ($binary) { $binary.Dispose() }
-            if ($decoder) { $decoder.Dispose() }
-            if ($archive) { $archive.Dispose() }
-        }
-        Assert-AssetChecksum $assetPath $checksums[$asset]
-    }
-
     $resolvedInstallDir = [System.IO.Path]::GetFullPath($installDir)
     New-Item -ItemType Directory -Force -Path $resolvedInstallDir | Out-Null
     $destination = Join-Path $resolvedInstallDir "lbctl.exe"
-    Copy-Item -Force -LiteralPath $assetPath -Destination $destination
+    if (-not (Test-Path -LiteralPath $destination -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine $checksums[$asset]) {
+        $download = if ($checksums.ContainsKey("$asset.gz")) { "$asset.gz" } else { $asset }
+        $downloadPath = Join-Path $tempDir $download
+        Write-Output (Get-Message "[1/3] Downloading $download ..." "[1/3] $([char]0x4E0B)$([char]0x8F7D) $download ...")
+        Invoke-WebRequest -UseBasicParsing -Uri "$downloadBase/$download" -OutFile $downloadPath
+        Write-Output (Get-Message "[2/3] Verifying download ..." "[2/3] $([char]0x9A8C)$([char]0x8BC1)$([char]0x4E0B)$([char]0x8F7D) ...")
+        Assert-AssetChecksum $downloadPath $checksums[$download]
+        if ($download -ne $asset) {
+            $archive = $decoder = $binary = $null
+            try {
+                $archive = [System.IO.File]::OpenRead($downloadPath)
+                $decoder = [System.IO.Compression.GZipStream]::new($archive, [System.IO.Compression.CompressionMode]::Decompress, $true)
+                $binary = [System.IO.File]::Create($assetPath)
+                $decoder.CopyTo($binary)
+            } finally {
+                if ($binary) { $binary.Dispose() }
+                if ($decoder) { $decoder.Dispose() }
+                if ($archive) { $archive.Dispose() }
+            }
+            Assert-AssetChecksum $assetPath $checksums[$asset]
+        }
+
+        Copy-Item -Force -LiteralPath $assetPath -Destination $destination
+    }
 
     $pathTrimCharacters = [char[]]"\/"
     $normalizedInstallDir = $resolvedInstallDir.TrimEnd($pathTrimCharacters)
@@ -138,6 +149,11 @@ try {
         Remove-Item -Recurse -Force -LiteralPath $tempDir
     }
 }
+    if ($setup) {
+        & $destination setup @setupArgs
+        $global:LASTEXITCODE = $LASTEXITCODE
+        return
+    }
     $global:LASTEXITCODE = 0
 } catch {
     [Console]::Error.WriteLine((Get-Message "[FAIL] Installation failed: $($_.Exception.Message)" "[$([char]0x5931)$([char]0x8D25)] $([char]0x5B89)$([char]0x88C5)$([char]0x5931)$([char]0x8D25)$([char]0xFF1A)$($_.Exception.Message)"))

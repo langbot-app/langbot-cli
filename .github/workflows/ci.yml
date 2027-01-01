@@ -38,6 +38,8 @@ jobs:
           go-version: '1.26.8'
           cache: true
       - run: make lint
+      - name: Verify the setup installer with a local release fixture
+        run: sh scripts/test-setup-installer.sh
       - name: Verify wildcard and loopback port conflicts
         run: go test -v ./internal/deploy -run '^TestProbeNativePortRejectsListeningSockets$'
       - run: go test -race ./...

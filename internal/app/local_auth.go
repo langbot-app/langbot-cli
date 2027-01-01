@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -198,4 +199,16 @@ func (s *Service) repairDockerInstall(ctx context.Context, dir string, record de
 		addInstallBoxResult(ctx, data, record)
 	}
 	return auth.result(Result{Data: data}), normalizeLocalMutationError(err)
+}
+
+func (s *Service) LocalRuntime(ctx context.Context, name, dir, action, id string, yes bool) (Result, error) {
+	dir, err := s.namedLocalDir(name, dir)
+	if err != nil {
+		return Result{}, err
+	}
+	data, err := deploy.LocalRuntime(ctx, dir, action, id, yes)
+	if errors.Is(err, deploy.ErrNotInstalled) || errors.Is(err, deploy.ErrNotManaged) {
+		return Result{}, result.New("precondition", "Select an lbctl native installation with --dir or --name")
+	}
+	return Result{Data: data}, err
 }

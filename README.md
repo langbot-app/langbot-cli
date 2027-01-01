@@ -147,6 +147,133 @@ Use `--api-key-stdin` for a single invocation and `--file -` separately for requ
 
 Credential stdin must be closed after the key is provided. Its wait budget uses the resolved `--timeout` / `LANGBOT_TIMEOUT` / context timeout (30s by default), separately from each HTTP request; a timeout returns `network` with `reason: stdin_timeout` and exit code 7 without sending an authenticated request.
 
+## Run a Coding Agent on this machine
+
+Use an lbctl Runtime for new Coding Agents. The plugin SDK path for launching local coding tools through `CodexAgent`, `ClaudeCodeAgent` and `ACPAgentRunner` is **deprecated** and will receive no new features. Existing plugin bindings, including SSH and daemon configurations, continue to work without pairing. Connecting a Runtime leaves those bindings unchanged. To try it alongside a plugin, create a separate Agent and select a program on the connected machine.
+
+### Connect an execution machine
+
+With a compatible Core, open the Runtimes page and copy the setup command. If lbctl is already installed, run this on the machine that will execute programs.
+
+```sh
+lbctl setup --endpoint https://core.example
+```
+
+Otherwise, these installers download and verify lbctl and start setup. Use a release that includes the setup command.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/langbot-app/langbot-cli/main/install.sh | sh -s -- --setup --endpoint https://core.example
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/langbot-app/langbot-cli/main/install.ps1))) --setup --endpoint https://core.example
+```
+
+Sign in, match the terminal code and connect the machine. Use `--no-browser` over SSH to open the private link on another device. The CLI only needs an outbound connection.
+
+Setup discovers supported programs, including tools installed later. On Linux and macOS with Node.js 22+ and npm, it prepares missing Codex and Claude Code adapters in your private profile. Windows requires native ACP executables. Programs run as your OS user. Use `lbctl runtime revoke codex --profile default --yes` to exclude Codex from automatic discovery. Explicit trust restores access.
+
+By default lbctl attempts to start the Runtime at user login through systemd, launchd or Windows Task Scheduler. If the service manager is unavailable, keep the terminal open. Use `--foreground` to skip registration, `--name` for a display name or `--profile` for another local connection. Use `lbctl runtime paired` to review the profile. Revoke the machine in Core and run `lbctl runtime unpair --yes` to remove the local service and credential. Supply the same `--profile` if you chose one.
+
+The Agent settings show the model and reasoning level the program reports for a new session. Missing values appear as **Unable to read**. Refreshing preserves manual selections. Choose **Clear override** to use the program’s setting again. Each pairing profile has its own `runtime-home` under `LANGBOT_HOME/paired/<profile>`. To offer Codex providers, configure the local `[model_providers.<id>]` entries in `runtime-home/.codex/config.toml`. OpenCode supplies provider names through its model catalog. Provider credentials stay local.
+
+### Native All-in-One
+
+When Core and your Coding Agent run on the same machine, an instance installed with `lbctl install --driver native` supervises its own `local` Runtime. Install the ACP program locally. You do not need a LangBot Runner plugin. With a compatible Core and lbctl, run these commands as the owner of the instance.
+
+```sh
+lbctl runtime local -o json
+lbctl runtime trust opencode
+lbctl runtime trust opencode --yes
+```
+
+The first command looks for supported programs on your PATH without starting them. For Antigravity, install a version of `agy` that supports `agy acp` and use `antigravity` as the program ID. Check the path and arguments in the preview before approving. The instance remembers the resolved executable and the exact launch spec. The WebUI shows detected programs before approval. Only approved, available programs can run. Select `runtime:local/opencode` in the Agent or Chat pipeline. Use `--name` or `--dir` to target another native instance.
+
+The supervisor connects to the instance's loopback port with its existing local API key and stops with Core. No separate daemon or key entry is needed. The Agent runs under the service account and gets a separate home at `runtime-home` in the instance directory. Configure the provider there if needed. Keep that account and directory private. The child receives only a short-lived run credential from LangBot.
+
+Use `lbctl runtime revoke opencode --yes` to remove access. Changing the approved set reconnects the local node and interrupts its active runs. Finish pending work first. A CLI upgrade may require one instance restart to load the new supervisor. For a signed catalog or custom spec, follow the explicit policy steps below.
+
+### Pair another machine from the WebUI
+
+In the Workspace's Runtimes page, add a machine and copy the one-time command. Run it as the machine owner with a compatible lbctl. Check the Core HTTPS address first. The code is sensitive until used or expired.
+
+```sh
+lbctl runtime pair --endpoint https://core.example --code ONE_TIME_CODE
+```
+
+The command searches the local PATH without starting programs. Review the paths and arguments, then type the IDs to approve, separated by commas. Press Enter to pair without granting execution. A machine with no approved programs still appears in the WebUI. Codex requires `codex-acp` and Claude Code requires `claude-agent-acp`. The machine reports program IDs and availability, keeping executable paths and the device credential local. Select an available program on that machine when creating an Agent. Messages and scheduled events still reach the same Agent.
+
+Keep the command running in the foreground. Ctrl+C disconnects without forgetting the profile. Use a second terminal under the same account to review and change approvals. Finish active work first because changes to approvals or detected programs reconnect the machine and interrupt active runs.
+
+```sh
+lbctl runtime paired -o json
+lbctl runtime trust codex --profile default
+lbctl runtime trust codex --profile default --yes
+lbctl runtime revoke codex --profile default --yes
+lbctl runtime connect
+```
+
+Use `--profile NAME` on all commands for additional connections. On `trust` and `revoke`, omitting `--profile` selects the native instance. The private directory under the lbctl home is `paired/NAME`. It holds `connection.json`, the session files, the workspace and `runtime-home` for provider configuration. Programs run with the owner's OS permissions. Use a separate account for untrusted work.
+
+For automation, use `--code-stdin` instead of `--code` and close stdin after writing the code. This keeps it out of shell history and process arguments. Noninteractive pairing grants no execution unless you explicitly specify, for example, `--approve codex,opencode`. If the exchange is interrupted, check the device in Core before requesting a new code. To remove access, revoke the device in the WebUI, then run `lbctl runtime unpair --yes` locally. This deletes the local connection and approvals, retaining files and provider settings.
+
+
+### Separate execution machine or explicit policy
+
+Use a Core build with the runtime gateway. The execution machine opens the connection to Core. Only loopback endpoints may use HTTP. A reverse proxy must support WebSocket upgrades at `/api/v1/runtimes/ws` and binary HTTP requests at `/api/v1/runtimes/runs/`.
+
+Install the agent locally. Create a private working directory and put a local `policy.json` outside it. For OpenCode, replace these paths with existing absolute paths on your machine.
+
+```json
+{"root":"/srv/langbot-projects","executables":{"opencode":"/opt/bin/opencode"}}
+```
+
+Inspect the launch arguments and executable before saving trust. Pipe the Workspace API key from your secret store or redirect an owner-only file as below. Never include the key on the command line. Select the connected `runtime:desk/opencode` runner in Core.
+
+```sh
+lbctl runtime trust opencode --policy policy.json -o json
+lbctl runtime trust opencode --policy policy.json --yes
+lbctl runtime --runtime-id desk --policy policy.json --endpoint https://core.example --api-key-stdin < /private/workspace.key
+```
+
+Use `--workspace UUID` to pin the Workspace or `--once` to exit after one run. Restart the daemon after editing its policy. Disconnection cancels local tasks. The daemon reconnects without replaying the previous work. The working directory and session state are scoped to the Core, Workspace, agent and conversation. By default the isolated agent home and ACP state live under `.lbctl-sessions` next to the policy. Override `session_dir` or supply a separate `agent_home` with the agent's login. Keep both private. The execution process has its local OS account's permissions. Use a dedicated account or sandbox when isolation matters.
+
+Each connection accepts up to eight runs, including queued requests. Turns in a session run in arrival order. Different sessions can run concurrently. Queued runs remain cancellable and keep their original deadlines.
+
+Built-in ACP profiles map `codex` to `codex-acp`, `claude-code` to `claude-agent-acp`, `opencode` to `opencode acp`, `gemini` to `gemini --acp`, `kimi` to `kimi acp`, and `antigravity` to `agy acp`. In `executables`, map each command name (for example, `agy`) to the absolute path of its executable. Pass `--spec manifest.json` to inspect a custom manifest. A minimal example is `{"id":"example","protocol":"acp-v1","command":"example","args":[]}`. A changed unsigned spec requires fresh approval. For signed profiles, configure `public_keys` by key ID with base64 Ed25519 public keys and advertise additional IDs in `harnesses`. Signature verification covers the compact UTF-8 JSON fields in the order shown. Only local `local_mcp` entries can start stdio servers. Core may supply HTTP or SSE MCP descriptors. The optional `line-v1` protocol handles text only. Verify a signed declaration with `lbctl runtime trust ID --spec ID.json --policy policy.json`. Confirming it with `--yes` replaces any unsigned pin for that ID. Obtain publisher keys independently from a trusted release channel.
+
+Signed profiles trust the publishers listed in the machine policy. Use a separate policy per trust domain. For a private CA on Linux, set `SSL_CERT_FILE` or `SSL_CERT_DIR` to an absolute path containing only public certificates. These paths are passed to child processes. Agents that filter the environment must allow them for nested `lbctl run` calls. On macOS and Windows, configure the system trust store.
+
+An untrusted manifest fails before attachments or a child process are created. An invalid signature cannot fall back to an unsigned approval. A nonzero child exit, ACP error or expired run fails that run. The daemon accepts subsequent work. In `--once` mode an unsuccessful run exits nonzero.
+
+### Commands inside a run
+
+The child receives a short-lived token and a local `SKILL.md`. With run markers present, lbctl exposes only run operations, their schema and help. The child never needs a Workspace key. Files are relative to `LBCTL_RUN_DIR`. Initial attachments arrive automatically in a disposable inbox. Keep project output outside that inbox. Skill downloads verify the ordered `sha256-tree-v1` manifest and expose a read-only tree in that same inbox. The daemon removes this tree on completion, failure or cancellation. Copies made by the agent and files exported elsewhere remain under local control. Core authorizes each request.
+
+```sh
+lbctl run resources list
+lbctl run history list --json '{"limit":10}'
+lbctl run knowledge list
+lbctl run knowledge search --json '{"kb_id":"KB","query":"question","top_k":5}'
+lbctl run knowledge read --json '{"kb_id":"KB","chunk_id":"CHUNK","window":1}'
+lbctl run knowledge read --json '{"kb_id":"KB","document_id":"DOC","offset":0,"limit":5}'
+lbctl run knowledge edit --json '{"kb_id":"KB","arguments":{"file_id":"FILE","expected_version":2,"old_text":"before","new_text":"after"}}'
+lbctl run skill list
+lbctl run skill read NAME
+lbctl run input read att-1 --dest original.txt
+lbctl run output upload report.pdf --upload-id report-v1
+lbctl run reply files FILE_ID
+lbctl run interaction request --json '{"question":"Proceed?","options":[{"id":"yes","label":"Allow"},{"id":"no","label":"Deny"}]}'
+lbctl run tool call --json '{"name":"TOOL","arguments":{}}'
+lbctl run workspace call --json '{"operation_id":"OPERATION","arguments":{}}'
+```
+
+Use `lbctl run output commit FILE_ID` only when explicitly asked to publish a result and `run resources list` reports `output_commit`. Core fixes the recipient and rechecks their authorization. Uploading or replying alone does not publish a result.
+
+Only edit documents with explicit authorization. Read the current version first. The old text must occur exactly once. A successful edit publishes the change and reindexes the file. Read the file again after a conflict. Search accepts `top_k` from 1 to 100. Choose one `document_id` or `chunk_id` per read.
+
+Use `--json -` to read a JSON object on stdin. Uploads are limited to 10 MiB per file. Pass the returned `data.file.id` to `reply files`. Pipeline replies queue files for the completed message. Reuse the same upload ID only with identical name, MIME type and bytes. Check the original conversation before retrying an uncertain delivery.
+
 <a id="deployment"></a>
 
 ## Local deployment and upgrades

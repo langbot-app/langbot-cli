@@ -132,6 +132,133 @@ lbctl context remove dev --yes
 
 提供 Key 后应关闭 stdin 输入流。凭据输入等待使用解析后的 `--timeout` / `LANGBOT_TIMEOUT` / context 超时（默认 30s），与单次 HTTP 请求分别计时；超时返回 `network`、`reason: stdin_timeout` 和退出码 7，不发送鉴权请求。
 
+## 在本机运行 Coding Agent
+
+新建 Coding Agent 推荐使用 lbctl Runtime。`CodexAgent`、`ClaudeCodeAgent` 和 `ACPAgentRunner` 通过插件 SDK 调用本地编程工具的方式**已弃用**，后续不再新增功能。已有插件绑定及 SSH、Daemon 配置可以继续使用，无需配对。接入 Runtime 会保留原有绑定。如需并行试用，可另建一个 Agent，选择已接入执行机上的程序。
+
+### 接入执行机
+
+在工作区的「运行时」页面复制接入命令。已安装 lbctl 时，在准备运行程序的机器上执行以下命令。
+
+```sh
+lbctl setup --endpoint https://core.example
+```
+
+首次安装时，可用以下脚本下载并校验 lbctl，然后直接进入配对流程。请使用包含 setup 命令的发行版和配套 Core。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/langbot-app/langbot-cli/main/install.sh | sh -s -- --setup --endpoint https://core.example
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/langbot-app/langbot-cli/main/install.ps1))) --setup --endpoint https://core.example
+```
+
+登录后核对短码，连接电脑。SSH 环境可加 `--no-browser`，在自己的另一台设备打开终端中的链接。执行机只需主动连接 Core。
+
+CLI 会自动发现支持的程序，包括连接后新装的程序。Linux 和 macOS 上有 Node.js 22+ 和 npm 时，CLI 会在用户私有目录准备缺少的 Codex 和 Claude Code 适配器。Windows 需要原生 ACP 可执行程序。程序以当前系统用户身份运行。执行 `lbctl runtime revoke codex --profile default --yes` 后，自动发现会跳过 Codex，直到手动恢复授权。
+
+默认尝试通过用户级 systemd、launchd 或 Windows 任务计划程序设置登录自启。服务管理器不可用时请保持前台进程运行。添加 `--foreground` 可跳过自动注册，用 `--name` 修改首次接入时的显示名称，用 `--profile` 区分多个本地连接。用 `lbctl runtime paired` 查看当前配置。退出时先在 Core 撤销执行机，再运行 `lbctl runtime unpair --yes` 移除本机自启服务和凭据。如果使用了命名配置，请指定相同的 `--profile`。
+
+Agent 配置会自动显示程序为新会话选用的模型和思考强度，未返回的项目显示「无法读取」。刷新会保留手动选择，点击「取消指定」可恢复使用程序的设置。每个配对配置都有独立的 `LANGBOT_HOME/paired/<profile>/runtime-home`。在该目录的 `.codex/config.toml` 里配置 `[model_providers.<id>]` 便可选择 Codex 服务商。OpenCode 从模型列表中识别服务商。模型凭据留在执行机。
+
+### 本机一体化部署（All-in-One）
+
+Core 和 Coding Agent 在同一台机器上时，用 `lbctl install --driver native` 安装的实例会自动托管名为 `local` 的 Runtime。安装对应的 ACP 程序即可，无需安装 LangBot Runner 插件。使用支持此功能的 Core 和 lbctl，切换到实例所属的系统账户，依次执行以下命令。
+
+```sh
+lbctl runtime local -o json
+lbctl runtime trust opencode
+lbctl runtime trust opencode --yes
+```
+
+第一条命令只在当前 PATH 中查找支持的程序，不会启动它们。使用 Antigravity 时，请安装支持 `agy acp` 的 `agy`，程序 ID 为 `antigravity`。核对第二条命令显示的程序路径和参数后，用第三条命令批准。实例记录解析后的程序路径和启动规格摘要，WebUI 可查看已检测到的程序，只有已授权且仍可用的程序允许执行。在 Agent 或聊天流水线中选择 `runtime:local/opencode`。有多个实例时可用 `--name` 或 `--dir` 指定目标。
+
+托管进程使用实例已有的本地 API Key 连接本机回环端口，随 Core 启停。无需单独启动守护进程或手动输入密钥。Agent 使用服务账户运行，独立的主目录为实例目录下的 `runtime-home`。需要时在此配置模型服务。请保护好该账户和目录。LangBot 只向子进程传递短期运行凭证。
+
+用 `lbctl runtime revoke opencode --yes` 撤销授权。改变授权集合会重连本地节点并中断其运行中的任务，请先等待任务结束。升级 CLI 后，已运行的实例可能需要重启一次以加载新功能。签名清单和自定义规格请按下文显式配置。
+
+### 在 WebUI 中配对另一台机器
+
+在工作区的「运行时」页面添加执行机，复制一次性命令。在目标机器安装兼容的 lbctl，核对 Core 的 HTTPS 地址后，用机主账号执行。配对码在使用或过期前需保密。
+
+```sh
+lbctl runtime pair --endpoint https://core.example --code ONE_TIME_CODE
+```
+
+lbctl 只查找 PATH 中的程序，不会启动它们。核对本机路径和参数后输入要批准的程序 ID，多个 ID 用英文逗号分隔。直接回车可仅配对，尚未安装或批准任何程序时也可在 WebUI 看到机器。Codex 需要 `codex-acp`，Claude Code 需要 `claude-agent-acp`。执行机上报程序 ID 和可用状态，程序路径与设备凭据保留在本机。创建 Agent 时选择这台机器上已批准的程序。消息、定时任务等事件仍由原有 Agent 处理。
+
+配对命令在前台保持连接。按 Ctrl+C 断开，配对记录仍然保留。用同一账号打开另一个终端，查看程序并管理授权。变更授权或程序检测结果会触发重连并中断活动任务，请先等任务结束。断开后可用最后一条命令重连。
+
+```sh
+lbctl runtime paired -o json
+lbctl runtime trust codex --profile default
+lbctl runtime trust codex --profile default --yes
+lbctl runtime revoke codex --profile default --yes
+lbctl runtime connect
+```
+
+管理多个连接时，在每条命令中指定 `--profile NAME`。`trust` 和 `revoke` 不带 `--profile` 时管理原生实例。lbctl 主目录下的私有目录 `paired/NAME` 存放连接文件 `connection.json`、会话、工作文件和用于配置模型服务的 `runtime-home`。程序以当前系统账号的权限执行，不互信的工作应使用独立账号。
+
+脚本可用 `--code-stdin` 代替 `--code`，写入后关闭标准输入，避免配对码出现在命令历史或进程参数中。非交互配对默认不授予执行权限。明确批准多个程序可用 `--approve codex,opencode`。交换配对码时若发生断连，请先到 Core 确认配对状态。解除配对时，先在 WebUI 撤销，再执行 `lbctl runtime unpair --yes` 清除本机连接和授权。工作文件和模型服务配置将保留。
+
+
+### 异机接入或显式配置
+
+Core 需要支持运行时网关。由执行机主动连接 Core，只有回环地址可以用 HTTP。反向代理需放行 `/api/v1/runtimes/ws` 的 WebSocket 升级，以及 `/api/v1/runtimes/runs/` 下的二进制 HTTP 请求。
+
+先在执行机安装 Agent，创建私有工作目录。将 `policy.json` 保存在工作目录之外。以 OpenCode 为例，替换为本机已存在的绝对路径。
+
+```json
+{"root":"/srv/langbot-projects","executables":{"opencode":"/opt/bin/opencode"}}
+```
+
+第一条命令显示程序、参数和摘要。核实后再加 `--yes` 保存信任。启动时从密钥管理器或仅本人可读的文件向标准输入传入工作区 API Key，避免在命令行中传递密钥。连接成功后，在 Core 选择 `runtime:desk/opencode`。
+
+```sh
+lbctl runtime trust opencode --policy policy.json -o json
+lbctl runtime trust opencode --policy policy.json --yes
+lbctl runtime --runtime-id desk --policy policy.json --endpoint https://core.example --api-key-stdin < /private/workspace.key
+```
+
+可用 `--workspace UUID` 指定工作区，`--once` 只处理一轮。修改策略后重启守护进程。断连会取消本机任务，重连后不重放。工作目录按 Core、工作区、Agent 和会话隔离。默认在策略文件旁的 `.lbctl-sessions` 中保存会话和独立 HOME。可用 `session_dir` 指定私有状态目录，或用 `agent_home` 指向只保存 Coding Agent 登录信息的独立目录。子进程具有本机账户权限，需要系统级隔离时请使用专用账户或沙箱。
+
+每个连接最多接收 8 个运行，含排队中的请求。同一会话按接收顺序执行，不同会话可以并行。排队时仍可取消，截止时间不顺延。
+
+内置 ACP 配置中，`codex` 使用 `codex-acp`，`claude-code` 使用 `claude-agent-acp`，`opencode` 使用 `opencode acp`，`gemini` 使用 `gemini --acp`，`kimi` 使用 `kimi acp`，`antigravity` 使用 `agy acp`。在 `executables` 中按命令名（如 `agy`）配置可执行文件的绝对路径。自定义配置可通过 `--spec manifest.json` 核对，例如 `{"id":"example","protocol":"acp-v1","command":"example","args":[]}`。未签名的启动参数有变动时需重新授权。签名模式通过 `public_keys` 按密钥 ID 配置 Base64 编码的 Ed25519 公钥，额外的配置 ID 写入 `harnesses`。签名覆盖示例字段顺序的紧凑 UTF-8 JSON。stdio MCP 只允许执行机在 `local_mcp` 中配置，Core 可传入 HTTP 或 SSE 服务。可选的 `line-v1` 协议仅处理文本。 可用 `lbctl runtime trust ID --spec ID.json --policy policy.json` 核对签名声明。加 `--yes` 后同一 ID 原有的未签名授权会被替换。请通过独立可信的发行渠道核实公钥。
+
+签名模式信任本机策略列出的发行方。需要区分信任范围时请使用独立策略。Linux 上使用私有 CA 时，请将 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 设为仅含公有证书的绝对路径。守护进程会把这些路径传给子进程。若 Agent 过滤执行环境，请为 `lbctl run` 保留这些变量。macOS 和 Windows 请配置系统证书库。
+
+未获信任的配置会在下载附件、启动子进程前被拒绝。签名无效时不会回退到无签名授权。程序非零退出、ACP 出错或令牌到期都会使本轮失败，守护进程可继续接收后续任务。`--once` 模式下本轮失败会返回非零退出码。
+
+### 在运行中调用宿主资源
+
+子进程获得短期令牌和本轮 `SKILL.md`。存在运行环境标记时，lbctl 仅提供运行命令、对应的 schema 和帮助。文件路径相对于 `LBCTL_RUN_DIR`。聊天附件自动下载到临时目录，结束时会清理，请将项目产物保存在临时目录之外。Skill 文件按 `sha256-tree-v1` 核验后只读保存在本轮临时目录内。正常结束、失败和取消都会清理临时目录。Agent 主动复制或另存的文件由本机用户管理。每次请求都由 Core 重新授权。
+
+```sh
+lbctl run resources list
+lbctl run history list --json '{"limit":10}'
+lbctl run knowledge list
+lbctl run knowledge search --json '{"kb_id":"KB","query":"问题","top_k":5}'
+lbctl run knowledge read --json '{"kb_id":"KB","chunk_id":"CHUNK","window":1}'
+lbctl run knowledge read --json '{"kb_id":"KB","document_id":"DOC","offset":0,"limit":5}'
+lbctl run knowledge edit --json '{"kb_id":"KB","arguments":{"file_id":"FILE","expected_version":2,"old_text":"before","new_text":"after"}}'
+lbctl run skill list
+lbctl run skill read NAME
+lbctl run input read att-1 --dest original.txt
+lbctl run output upload report.pdf --upload-id report-v1
+lbctl run reply files FILE_ID
+lbctl run interaction request --json '{"question":"Proceed?","options":[{"id":"yes","label":"Allow"},{"id":"no","label":"Deny"}]}'
+lbctl run tool call --json '{"name":"TOOL","arguments":{}}'
+lbctl run workspace call --json '{"operation_id":"OPERATION","arguments":{}}'
+```
+
+仅在明确要求发布结果且 `run resources list` 返回 `output_commit` 时，使用 `lbctl run output commit FILE_ID`。接收人由 Core 的发布策略指定，提交时会再次检查授权。上传和回复文件都不会自动发布结果。
+
+编辑文档需要明确授权。先读当前版本，确认 `old_text` 仅出现一次。写入成功后会立即发布并重建索引，版本冲突时需重新读取。检索的 `top_k` 范围为 1 至 100。分段读取每次指定 `document_id` 或 `chunk_id` 之一。
+
+用 `--json -` 可从标准输入读取 JSON 对象。单个输出文件上限为 10 MiB。将上传回执中的 `data.file.id` 传入 `reply files`。流水线会把文件加入本轮最终消息。重试上传时，同一上传 ID 对应的文件名、类型和字节必须一致。消息投递结果不明时先核对原会话。
+
 <a id="deployment"></a>
 
 ## 本机部署与升级
