@@ -47,10 +47,12 @@ type frame struct {
 	Session     string            `json:"session_id"`
 	Workspace   string            `json:"workspace_id"`
 	Agent       string            `json:"agent_id"`
+	InputMode   string            `json:"input_mode"`
 	Attachments []struct {
-		Ref  string `json:"ref"`
-		Name string `json:"name"`
-		Size *int64 `json:"size"`
+		Ref      string `json:"ref"`
+		Name     string `json:"name"`
+		Size     *int64 `json:"size"`
+		MIMEType string `json:"mime_type"`
 	} `json:"attachments"`
 	MCP       []map[string]any `json:"mcp_servers"`
 	Resources json.RawMessage  `json:"resources"`
@@ -213,6 +215,7 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 	hello := map[string]any{
 		"type": "runtime.hello", "version": 1, "runtime_id": r.ID, "harnesses": ids,
 		"runtime_options": true, "runtime_probe": true,
+		"capabilities": []string{"input_on_demand"},
 	}
 	if r.Detected != nil {
 		hello["detected"] = r.Detected

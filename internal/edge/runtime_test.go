@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -31,6 +32,67 @@ func sendFixtureSkill(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `{"digest":%q,"files":[{"path":"工具/hello&.txt","executable":false,"content_base64":"b2s="}]}`, skillDigest)
 }
 
+func TestRunFileReplyUnconfirmed(t *testing.T) {
+	for _, tc := range []struct {
+		op, code string
+		want     string
+	}{
+		{"reply.files", "file_delivery_unconfirmed", "result_unknown"},
+		{"reply.files", "other_failure", "server"},
+		{"output.commit", "file_delivery_unconfirmed", "server"},
+	} {
+		t.Run(tc.op+"-"+tc.code, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprintf(w, `{"error":%q,"detail":"private"}`, tc.code)
+			}))
+			defer server.Close()
+			client, err := NewClient(server.URL, "fixture-run", "fixture-token", t.TempDir(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Call(context.Background(), tc.op, map[string]any{"file_ids": []string{"file"}})
+			failure := result.AsError(err)
+			if calls != 1 || failure == nil || failure.Type != tc.want || failure.HTTPStatus != 502 || strings.Contains(failure.Message, "private") {
+				t.Fatalf("unexpected delivery receipt: %d calls, %#v", calls, failure)
+			}
+			if tc.want == "result_unknown" && (failure.ServerCode != tc.code || result.ExitCode(err) != 7) {
+				t.Fatalf("missing unconfirmed receipt: %#v", failure)
+			}
+		})
+	}
+}
+
+func TestRunInstructionsReflectDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		resources     string
+		reply, commit bool
+	}{
+		{`{"output_reply":true}`, true, false},
+		{`{"output_reply":false,"output_commit":true}`, false, true},
+		{`{"output_reply":true,"output_commit":true}`, true, true},
+		{`{"output_reply":false}`, false, false},
+		{`{"output_reply":"yes","output_commit":true}`, false, false},
+		{"", false, false},
+	} {
+		guide := runInstructions(json.RawMessage(tc.resources))
+		for command, want := range map[string]bool{
+			"tool describe":      true,
+			"workspace describe": true,
+			"result read":        true,
+			"output upload":      tc.reply || tc.commit,
+			"reply files":        tc.reply,
+			"output commit":      tc.commit,
+		} {
+			if strings.Contains(guide, "lbctl run "+command) != want {
+				t.Errorf("grants %q: want %s shown=%v", tc.resources, command, want)
+			}
+		}
+	}
+}
+
 // Run the test executable as a local, explicitly approved line-v1 fixture.
 func TestAgentFixture(t *testing.T) {
 	if os.Getenv("LBCTL_RUN_ID") != "fixture-id" {
@@ -40,19 +102,29 @@ func TestAgentFixture(t *testing.T) {
 	if err != nil || os.Getenv("LANGBOT_API_KEY") != "" || os.Getenv("LBCTL_RUN_TOKEN") != "run-fixture" || !strings.Contains(string(prompt), "fixture question") {
 		os.Exit(3)
 	}
-	if _, err := os.Stat(os.Getenv("LBCTL_RUN_SKILL")); err != nil {
+	guide, err := os.ReadFile(os.Getenv("LBCTL_RUN_SKILL"))
+	if err != nil || !bytes.Contains(guide, []byte("lbctl run output commit")) || bytes.Contains(guide, []byte("lbctl run reply files")) {
 		os.Exit(4)
-	}
-	files, err := filepath.Glob(filepath.Join(os.Getenv("LBCTL_RUN_DIR"), ".lbctl-inbox-*", "01-input.txt"))
-	if err != nil || len(files) != 1 {
-		os.Exit(5)
-	}
-	if b, err := os.ReadFile(files[0]); err != nil || string(b) != "data" {
-		os.Exit(6)
 	}
 	client, err := NewClient(os.Getenv("LBCTL_RUN_URL"), "fixture-id", "run-fixture", os.Getenv("LBCTL_RUN_DIR"), nil)
 	if err != nil {
 		os.Exit(7)
+	}
+	inbox := filepath.Dir(os.Getenv("LBCTL_RUN_SKILL"))
+	file := filepath.Join(inbox, "01-input.txt")
+	if strings.Contains(string(prompt), "select first input") {
+		dest := filepath.Join(filepath.Base(inbox), "01-input")
+		encoded, _ := json.Marshal(dest)
+		if _, err := os.Stat(file); !os.IsNotExist(err) || !bytes.Contains(prompt, encoded) || !bytes.Contains(prompt, []byte("lbctl run input read")) || !bytes.Contains(prompt, []byte("att-2")) {
+			os.Exit(5)
+		}
+		if n, err := client.Download(context.Background(), "att-1", dest, maxInput); err != nil || n != 4 {
+			os.Exit(9)
+		}
+		file = filepath.Join(os.Getenv("LBCTL_RUN_DIR"), dest)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "data" {
+		os.Exit(6)
 	}
 	if _, err := client.Skill(context.Background(), "demo", os.Getenv("LBCTL_RUN_SKILL")); err != nil {
 		os.Exit(8)
@@ -69,7 +141,7 @@ func TestAgentFixture(t *testing.T) {
 
 func TestRuntimeDirectControlAndRunData(t *testing.T) {
 	t.Setenv("LANGBOT_API_KEY", "admin-fixture")
-	for _, mode := range []string{"complete", "cancel", "expired", "untrusted", "nonzero", "refresh"} {
+	for _, mode := range []string{"complete", "on-demand", "unknown-mode", "cancel", "expired", "untrusted", "nonzero", "refresh"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			bin, err := os.Executable()
@@ -87,7 +159,8 @@ func TestRuntimeDirectControlAndRunData(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.HandleFunc(gateway+"/runs/fixture-id/skill.read", sendFixtureSkill)
 			mux.HandleFunc(gateway+"/runs/fixture-id/input.read", func(w http.ResponseWriter, r *http.Request) {
-				if mode == "expired" || mode == "untrusted" || r.Header.Get("Authorization") != "Bearer run-fixture" {
+				var body struct{ Ref string }
+				if mode == "expired" || mode == "untrusted" || mode == "unknown-mode" || r.Header.Get("Authorization") != "Bearer run-fixture" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Ref != "att-1" {
 					t.Error("attachment request without authorization")
 				}
 				if mode == "refresh" {
@@ -102,14 +175,23 @@ func TestRuntimeDirectControlAndRunData(t *testing.T) {
 					t.Error("wrong WS authorization")
 				}
 				var hello map[string]any
-				if websocket.JSON.Receive(ws, &hello) != nil || hello["runtime_id"] != "desk" || hello["type"] != "runtime.hello" || fmt.Sprint(hello["harnesses"]) != "[fixture]" {
+				if websocket.JSON.Receive(ws, &hello) != nil || hello["runtime_id"] != "desk" || hello["type"] != "runtime.hello" || fmt.Sprint(hello["harnesses"]) != "[fixture]" ||
+					hello["runtime_options"] != true || hello["runtime_probe"] != true || fmt.Sprint(hello["capabilities"]) != "[input_on_demand]" {
 					t.Error("bad hello")
 					return
 				}
 				_ = websocket.JSON.Send(ws, map[string]any{"type": "runtime.ready", "version": 1})
 				expiry := time.Now().Add(time.Minute).Unix()
 				prompt := "fixture question"
+				inputs := []any{map[string]any{"ref": "att-1", "name": "../input.txt"}}
+				inputMode := ""
 				switch mode {
+				case "on-demand":
+					inputMode = mode
+					prompt += " select first input"
+					inputs = append(inputs, map[string]any{"ref": "att-2", "name": "other.txt"})
+				case "unknown-mode":
+					inputMode = mode
 				case "expired":
 					expiry = 1
 				case "untrusted":
@@ -119,7 +201,12 @@ func TestRuntimeDirectControlAndRunData(t *testing.T) {
 				case "cancel":
 					prompt += " wait for cancel"
 				}
-				_ = websocket.JSON.Send(ws, map[string]any{"type": "run.start", "workspace_id": "workspace", "run_id": "fixture-id", "session_id": "session", "harness": spec, "run_token": "run-fixture", "expires_at": expiry, "prompt": prompt, "attachments": []any{map[string]any{"ref": "att-1", "name": "../input.txt"}}})
+				_ = websocket.JSON.Send(ws, map[string]any{
+					"type": "run.start", "workspace_id": "workspace", "run_id": "fixture-id", "session_id": "session",
+					"harness": spec, "run_token": "run-fixture", "expires_at": expiry, "prompt": prompt,
+					"attachments": inputs, "input_mode": inputMode,
+					"resources": map[string]bool{"output_commit": true, "output_reply": false},
+				})
 				var events []string
 				for {
 					var msg struct {
@@ -151,10 +238,16 @@ func TestRuntimeDirectControlAndRunData(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
 			err = (Runtime{URL: srv.URL, ID: "desk", Workspace: "workspace", Key: "runtime-fixture", Policy: p, Once: mode != "refresh", ReloadWhenIdle: reload}).Serve(ctx)
-			if (err == nil) != (mode == "complete" || mode == "refresh") || ctx.Err() != nil {
+			if (err == nil) != (mode == "complete" || mode == "on-demand" || mode == "refresh") || ctx.Err() != nil {
 				t.Fatalf("unexpected result %v", err)
 			}
-			want := map[string]string{"refresh": "message.delta message.completed run.completed", "complete": "message.delta message.completed run.completed", "cancel": "message.delta run.cancelled", "expired": "run.failed", "untrusted": "run.failed", "nonzero": "run.failed"}[mode]
+			want := "run.failed"
+			switch mode {
+			case "complete", "on-demand", "refresh":
+				want = "message.delta message.completed run.completed"
+			case "cancel":
+				want = "message.delta run.cancelled"
+			}
 			select {
 			case got := <-result:
 				if got != want {
@@ -261,7 +354,7 @@ func TestDownloadBoundAssetInOneRequest(t *testing.T) {
 			Ref            string
 			Offset, Length int
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Ref != "art_fixture" || request.Offset != 0 || request.Length != maxFile {
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Ref != "opaque" || request.Offset != 0 || request.Length != 0 {
 			t.Errorf("unexpected request: %+v", request)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -274,7 +367,7 @@ func TestDownloadBoundAssetInOneRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := c.Download(t.Context(), "art_fixture", "artifact.bin", maxInput)
+	n, err := c.Download(t.Context(), "opaque", "artifact.bin", maxInput)
 	srv.Close()
 	if n != maxFile || err != nil || count != 1 {
 		t.Fatalf("size=%d err=%v requests=%d", n, err, count)

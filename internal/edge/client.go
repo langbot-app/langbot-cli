@@ -30,7 +30,7 @@ const (
 	gateway      = "/api/v1/runtimes"
 	maxFile      = 10 << 20
 	maxInput     = 100 << 20
-	chunk        = 1 << 20
+	chunk        = 4 << 20
 )
 
 var idPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
@@ -91,6 +91,18 @@ func (c *Client) post(ctx context.Context, op string, data []byte, query url.Val
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if op == "reply.files" && resp.StatusCode == http.StatusBadGateway {
+			// Keep only the known receipt code. Adapter diagnostics can contain private details.
+			var receipt struct {
+				Error string `json:"error"`
+			}
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4097))
+			if readErr == nil && len(body) <= 4096 && json.Unmarshal(body, &receipt) == nil && receipt.Error == "file_delivery_unconfirmed" {
+				failure := result.New("result_unknown", "File delivery was not confirmed. Check the original conversation before attempting another reply")
+				failure.HTTPStatus, failure.ServerCode = resp.StatusCode, receipt.Error
+				return nil, nil, failure
+			}
+		}
 		kind := map[int]string{400: "input", 401: "auth", 403: "permission", 404: "not_found", 409: "precondition", 413: "input", 422: "input"}[resp.StatusCode]
 		if kind == "" {
 			kind = "server"
@@ -118,7 +130,7 @@ func decode(data []byte) (any, error) {
 
 func (c *Client) Call(ctx context.Context, op string, args map[string]any) (any, error) {
 	switch op {
-	case "knowledge.list", "knowledge.search", "knowledge.read", "knowledge.edit", "history.list", "tool.call", "workspace.call", "resources.list", "interaction.request", "reply.files", "output.commit", "skill.list":
+	case "knowledge.list", "knowledge.search", "knowledge.read", "knowledge.edit", "history.list", "tool.describe", "tool.call", "workspace.describe", "workspace.call", "result.read", "resources.list", "interaction.request", "reply.files", "output.commit", "skill.list":
 	default:
 		return nil, result.New("input", "Unknown run operation")
 	}
@@ -162,21 +174,18 @@ func (c *Client) Download(ctx context.Context, ref, dest string, budget int64) (
 	}()
 	var offset int64
 	var size int64 = -1
-	// Bound Core assets are already limited to one Artifact. Asking for a
-	// complete first chunk avoids repeating a full object GET per MiB.
-	length := int64(chunk)
-	if strings.HasPrefix(ref, "art_") {
-		length = maxFile
-		budget = min(budget, maxFile)
-	}
+	// The reference is opaque. Core chooses a bounded whole file or a stream
+	// chunk using the run's authorized source. Never infer a storage backend.
 	for {
-		payload, _ := json.Marshal(map[string]any{"ref": ref, "offset": offset, "length": length})
-		data, h, err := c.post(ctx, "input.read", payload, nil, length)
+		payload, _ := json.Marshal(map[string]any{"ref": ref, "offset": offset})
+		data, h, err := c.post(ctx, "input.read", payload, nil, maxFile)
 		if err != nil {
 			return 0, err
 		}
 		n, err := strconv.ParseInt(h.Get("X-File-Size"), 10, 64)
-		if err != nil || n < 0 || n > min(budget, maxInput) || (size >= 0 && size != n) || offset+int64(len(data)) > n || int64(len(data)) != min(length, n-offset) {
+		received := int64(len(data))
+		whole := offset == 0 && received == n
+		if err != nil || n < offset || n > min(budget, maxInput) || (size >= 0 && size != n) || (!whole && received != min(chunk, n-offset)) {
 			return 0, result.New("server", "Inconsistent or oversized attachment")
 		}
 		size = n

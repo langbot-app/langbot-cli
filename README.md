@@ -248,7 +248,9 @@ An untrusted manifest fails before attachments or a child process are created. A
 
 ### Commands inside a run
 
-The child receives a short-lived token and a local `SKILL.md`. With run markers present, lbctl exposes only run operations, their schema and help. The child never needs a Workspace key. Files are relative to `LBCTL_RUN_DIR`. Initial attachments arrive automatically in a disposable inbox. Keep project output outside that inbox. Skill downloads verify the ordered `sha256-tree-v1` manifest and expose a read-only tree in that same inbox. The daemon removes this tree on completion, failure or cancellation. Copies made by the agent and files exported elsewhere remain under local control. Core authorizes each request.
+The child receives a short-lived token and a local `SKILL.md`. With run markers present, lbctl exposes only run operations, their schema and help. The child never needs a Workspace key. Core authorizes each request. Run `lbctl run resources list -o json` to see the current grants. Use `tool describe` or `workspace describe` for the input schema of a selected operation before calling it.
+
+Files are relative to `LBCTL_RUN_DIR`. Initial attachments arrive automatically in a disposable inbox by default. Enable `on-demand-inputs` on the Agent or Chat Runner to defer downloads. This requires a runtime advertising `input_on_demand`. With this setting, the prompt lists each attachment's `ref`, metadata and a generated `dest`. Pass the selected reference and destination as literal arguments to `lbctl run input read REF --dest DEST`. Unselected files stay on the source side. Keep project output outside the inbox. Skill downloads verify the ordered `sha256-tree-v1` manifest and expose a read-only tree in that same inbox. The daemon removes the inbox on completion, failure or cancellation. Copies made by the agent and files exported elsewhere remain under local control.
 
 ```sh
 lbctl run resources list
@@ -260,19 +262,32 @@ lbctl run knowledge read --json '{"kb_id":"KB","document_id":"DOC","offset":0,"l
 lbctl run knowledge edit --json '{"kb_id":"KB","arguments":{"file_id":"FILE","expected_version":2,"old_text":"before","new_text":"after"}}'
 lbctl run skill list
 lbctl run skill read NAME
-lbctl run input read att-1 --dest original.txt
+lbctl run input read att-1 --dest .lbctl-inbox-EXAMPLE/01-input
 lbctl run output upload report.pdf --upload-id report-v1
-lbctl run reply files FILE_ID
 lbctl run interaction request --json '{"question":"Proceed?","options":[{"id":"yes","label":"Allow"},{"id":"no","label":"Deny"}]}'
+lbctl run tool describe --json '{"name":"TOOL"}'
 lbctl run tool call --json '{"name":"TOOL","arguments":{}}'
+lbctl run workspace describe --json '{"operation_id":"OPERATION"}'
 lbctl run workspace call --json '{"operation_id":"OPERATION","arguments":{}}'
+lbctl run result read --json '{"result_ref":"REF","offset":0,"limit":8192}'
 ```
 
-Use `lbctl run output commit FILE_ID` only when explicitly asked to publish a result and `run resources list` reports `output_commit`. Core fixes the recipient and rechecks their authorization. Uploading or replying alone does not publish a result.
+For a truncated tool or Workspace response, check `data.result_ref`. Use it during the same run to fetch the original JSON. Append each page's `data.text` in order, following `data.next_offset` until it is null. Offsets and limits count characters. The default page size is 8192 and the maximum is 16384. If no reference is returned, check `data.reason` and the bounded preview. Never repeat an action to recover the rest of its response.
+
+An upload registers a temporary output. Use the returned `data.file.id` as `FILE_ID` for the requested action.
+
+| Grant in `run resources list` | Action |
+| --- | --- |
+| `output_reply` | `lbctl run reply files FILE_ID` sends files to the original conversation. A `queued` receipt waits for the completed pipeline message. |
+| `output_commit` | `lbctl run output commit FILE_ID` publishes the selected output only when explicitly requested, including private tasks without chat delivery. Core fixes the recipient and rechecks authorization. |
+
+Reply and publication are independent. If neither is granted, return a text response without uploading files.
+
+A direct reply with `error.type=result_unknown` and `error.server_code=file_delivery_unconfirmed` (exit 7) may have reached the platform. Check the original conversation. Do not resend automatically.
 
 Only edit documents with explicit authorization. Read the current version first. The old text must occur exactly once. A successful edit publishes the change and reindexes the file. Read the file again after a conflict. Search accepts `top_k` from 1 to 100. Choose one `document_id` or `chunk_id` per read.
 
-Use `--json -` to read a JSON object on stdin. Uploads are limited to 10 MiB per file. Pass the returned `data.file.id` to `reply files`. Pipeline replies queue files for the completed message. Reuse the same upload ID only with identical name, MIME type and bytes. Check the original conversation before retrying an uncertain delivery.
+Use `--json -` to read a JSON object on stdin. Uploads are limited to 10 MiB per file. Reuse the same upload ID only with identical name, MIME type and bytes. Check the original conversation before retrying an uncertain delivery.
 
 <a id="deployment"></a>
 
