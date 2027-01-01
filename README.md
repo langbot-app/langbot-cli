@@ -169,9 +169,9 @@ curl -fsSL https://raw.githubusercontent.com/langbot-app/langbot-cli/main/instal
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/langbot-app/langbot-cli/main/install.ps1))) --setup --endpoint https://core.example
 ```
 
-Sign in and compare the code in the browser with the terminal before selecting any programs. Treat the verification link as private. SSH users can open it on a different device. Use `--no-browser` to suppress local browser launch. The CLI contacts Core directly and needs no inbound port.
+Sign in, match the terminal code and connect the machine. Use `--no-browser` over SSH to open the private link on another device. The CLI only needs an outbound connection.
 
-The machine advertises only the IDs it can run or prepare. On Linux and macOS, if you already have Codex or Claude Code plus Node.js and npm, selecting the corresponding missing adapter also authorizes a pinned npm install inside the private profile. Use Node.js 22 or later. On Windows, install a supported native ACP executable first. Programs run as your OS user. Repeating setup with the same endpoint and profile reuses the existing connection and retries incomplete adapter preparation.
+Setup discovers supported programs, including tools installed later. On Linux and macOS with Node.js 22+ and npm, it prepares missing Codex and Claude Code adapters in your private profile. Windows requires native ACP executables. Programs run as your OS user. Use `lbctl runtime revoke codex --profile default --yes` to exclude Codex from automatic discovery. Explicit trust restores access.
 
 By default lbctl attempts to start the Runtime at user login through systemd, launchd or Windows Task Scheduler. If the service manager is unavailable, keep the terminal open. Use `--foreground` to skip registration, `--name` for a display name or `--profile` for another local connection. Use `lbctl runtime paired` to review the profile. Revoke the machine in Core and run `lbctl runtime unpair --yes` to remove the local service and credential. Supply the same `--profile` if you chose one.
 

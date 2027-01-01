@@ -154,9 +154,9 @@ curl -fsSL https://raw.githubusercontent.com/langbot-app/langbot-cli/main/instal
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/langbot-app/langbot-cli/main/install.ps1))) --setup --endpoint https://core.example
 ```
 
-在浏览器登录，核对页面和终端的确认码，再选择允许使用的程序。请妥善保管一次性链接。通过 SSH 操作时可在另一台设备打开链接，也可以用 `--no-browser` 跳过自动打开浏览器。执行机主动连接 Core，无需开放入站端口。
+登录后核对短码，连接电脑。SSH 环境可加 `--no-browser`，在自己的另一台设备打开终端中的链接。执行机只需主动连接 Core。
 
-程序清单仅上报可用或可安装的程序 ID。Linux 和 macOS 上已有 Codex 或 Claude Code、Node.js 和 npm 时，可以在页面确认安装缺少的 ACP 适配器。lbctl 在本机私有配置目录内安装固定版本，推荐 Node.js 22 或更高版本。Windows 请先安装受支持的原生 ACP 可执行程序。获准程序使用当前系统账户运行。使用同一地址和本地配置重复执行 setup 会复用连接，自动重试未完成的适配器安装。
+CLI 会自动发现支持的程序，包括连接后新装的程序。Linux 和 macOS 上有 Node.js 22+ 和 npm 时，CLI 会在用户私有目录准备缺少的 Codex 和 Claude Code 适配器。Windows 需要原生 ACP 可执行程序。程序以当前系统用户身份运行。执行 `lbctl runtime revoke codex --profile default --yes` 后，自动发现会跳过 Codex，直到手动恢复授权。
 
 默认尝试通过用户级 systemd、launchd 或 Windows 任务计划程序设置登录自启。服务管理器不可用时请保持前台进程运行。添加 `--foreground` 可跳过自动注册，用 `--name` 修改首次接入时的显示名称，用 `--profile` 区分多个本地连接。用 `lbctl runtime paired` 查看当前配置。退出时先在 Core 撤销执行机，再运行 `lbctl runtime unpair --yes` 移除本机自启服务和凭据。如果使用了命名配置，请指定相同的 `--profile`。
 
