@@ -24,6 +24,10 @@ type Runtime struct {
 	Detected, MissingAdapters []string
 	Version                   string
 	OnReady                   func()
+	// A profile may request a new inventory handshake. Only the connection
+	// loop owns the set of active and queued runs.
+	ReloadWhenIdle <-chan struct{}
+	AllowStart     func(string) bool
 }
 
 type frame struct {
@@ -121,7 +125,7 @@ func (r Runtime) Serve(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if r.Once || result.AsError(err).Kind != "network" {
+		if err == nil || r.Once || result.AsError(err).Kind != "network" {
 			return err
 		}
 		if time.Since(start) > time.Minute {
@@ -139,6 +143,8 @@ func (r Runtime) Serve(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-r.ReloadWhenIdle:
 			return nil
 		case <-time.After(delay):
 			delay = min(30*time.Second, 2*delay)
@@ -250,7 +256,13 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 		_ = send(map[string]string{"type": "run.failed", "run_id": id, "error": message})
 	}
 	for {
+		var reload <-chan struct{}
+		if len(runs) == 0 {
+			reload = r.ReloadWhenIdle
+		}
 		select {
+		case <-reload:
+			return nil
 		case <-ctx.Done():
 			return disconnected
 		case <-ticker.C:
@@ -307,6 +319,10 @@ func (r Runtime) connect(parent context.Context, ids []string) error {
 					return result.New("incompatible", "Invalid run ID")
 				}
 				if _, duplicate := runs[f.RunID]; duplicate {
+					continue
+				}
+				if r.AllowStart != nil && !r.AllowStart(f.Harness.ID) {
+					fail(f.RunID, "Local harness unavailable")
 					continue
 				}
 				if f.Session == "" {

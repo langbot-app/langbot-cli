@@ -24,7 +24,7 @@ func TestSetupReconnectAndGrant(t *testing.T) {
 	home, bin := t.TempDir(), t.TempDir()
 	t.Setenv("LANGBOT_HOME", home)
 	t.Setenv("PATH", bin)
-	for _, file := range []string{"codex", "node", "npm", "kimi"} {
+	for _, file := range []string{"codex", "kimi"} {
 		if runtime.GOOS == "windows" {
 			file += ".exe"
 		}
@@ -36,15 +36,15 @@ func TestSetupReconnectAndGrant(t *testing.T) {
 	var count atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/runtimes/device/start", func(w http.ResponseWriter, r *http.Request) {
-		var inv edge.DeviceInventory
-		if json.NewDecoder(r.Body).Decode(&inv) != nil || inv.Name != "desk" || !slices.Equal(inv.Programs, []string{"kimi"}) || slices.Contains(inv.Installable, "codex") != (runtime.GOOS != "windows") {
+		var inv map[string]string
+		if json.NewDecoder(r.Body).Decode(&inv) != nil || inv["name"] != "desk" || len(inv) != 1 {
 			t.Errorf("inventory: %+v", inv)
 		}
 		count.Add(1)
 		fmt.Fprintf(w, `{"code":0,"data":{"device_code":%q,"user_code":%q,"display_code":"FFFF-0000","verification_uri":"/home/runtimes/activate","interval":1,"expires_in":10}}`, strings.Repeat("d", 43), strings.Repeat("u", 32))
 	})
 	mux.HandleFunc("/api/v1/runtimes/device/poll", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"code":0,"data":{"status":"approved","runtime_id":"machine","workspace_id":"ws","credential":%q,"programs":["kimi"]}}`, key)
+		fmt.Fprintf(w, `{"code":0,"data":{"status":"approved","runtime_id":"machine","workspace_id":"ws","credential":%q}}`, key)
 	})
 	mux.Handle("/api/v1/runtimes/ws", websocket.Handler(func(ws *websocket.Conn) {
 		defer ws.Close()
@@ -194,43 +194,146 @@ func TestSetupAutostartRegistrationAndUnpair(t *testing.T) {
 	}
 }
 
-func TestSetupRetriesOnlyTheApprovedAdapter(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("managed npm adapters are POSIX only")
-	}
-	bin := t.TempDir()
-	t.Setenv("LANGBOT_HOME", t.TempDir())
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	dir, err := pairedDir("qa")
+func TestSetupDiscoveryAndPersistentRevoke(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	t.Setenv("LANGBOT_HOME", home)
+	t.Setenv("PATH", bin)
+	dir, err := pairedDir("auto")
 	if err != nil {
 		t.Fatal(err)
 	}
+	events := make(chan []string, 12)
+	mux := http.NewServeMux()
+	mux.Handle("/api/v1/runtimes/ws", websocket.Handler(func(ws *websocket.Conn) {
+		defer ws.Close()
+		_ = ws.SetDeadline(time.Now().Add(30 * time.Second))
+		var hello struct{ Harnesses []string }
+		if websocket.JSON.Receive(ws, &hello) != nil {
+			t.Error("missing hello")
+			return
+		}
+		_ = websocket.JSON.Send(ws, map[string]any{"type": "runtime.ready", "version": 1})
+		events <- hello.Harnesses
+		var text string
+		_ = websocket.Message.Receive(ws, &text)
+	}))
+	host := httptest.NewServer(mux)
+	defer host.Close()
+	state := pairingState{Pairing: edge.Pairing{ID: "machine", Workspace: "ws", Credential: "lbd_" + strings.Repeat("k", 43)}, Endpoint: host.URL, Grants: map[string]nativeGrant{}, Auto: true}
 	path := filepath.Join(dir, "connection.json")
-	state := pairingState{Pairing: edge.Pairing{ID: "machine", Workspace: "ws", Credential: "lbd_" + strings.Repeat("k", 43)}, Endpoint: "https://core.example", Pending: []string{"codex"}, Grants: map[string]nativeGrant{}}
 	if err = savePairing(path, state); err != nil {
 		t.Fatal(err)
 	}
-	setInstaller := func(body string) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := PairedRuntime(ctx, PairOptions{Action: "connect", Profile: "auto"}); done <- err }()
+	want := func(ids ...string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\nset -eu\n"+body+"\n"), 0700); err != nil {
+		select {
+		case got := <-events:
+			if !slices.Equal(got, ids) {
+				t.Fatalf("got %v, want %v", got, ids)
+			}
+		case err := <-done:
+			t.Fatalf("early exit %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("missing inventory %v", ids)
+		}
+	}
+	change := func(action, id string) {
+		t.Helper()
+		if _, err = PairedRuntime(ctx, PairOptions{Action: action, Profile: "auto", ID: id, Yes: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	o := PairOptions{Profile: "qa", Endpoint: state.Endpoint, Action: "setup", setup: &SetupOptions{Prompt: func(string, string) { t.Fatal("requested a new device code") }}}
-	setInstaller("exit 2")
-	if _, _, err = changePairing(t.Context(), path, o); err == nil {
-		t.Fatal("unexpected install success")
+	install := func(name string) {
+		t.Helper()
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		if err = os.WriteFile(filepath.Join(bin, name), []byte("never run"), 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	partial, err := readPairing(path)
-	if err != nil || len(partial.Grants) != 0 || len(partial.Pending) != 1 {
-		t.Fatal("partial grant before successful installation")
-	}
-	setInstaller("mkdir -p node_modules/.bin\necho ok >node_modules/.bin/codex-acp\nchmod 700 node_modules/.bin/codex-acp")
-	if _, _, err = changePairing(t.Context(), path, o); err != nil {
+	want()
+	install("kimi")
+	want("kimi")
+	change("revoke", "kimi")
+	want()
+	if _, err = SetupRuntime(ctx, PairOptions{Endpoint: host.URL, Profile: "auto"}, SetupOptions{Foreground: true, Prompt: func(string, string) { t.Error("unexpected new approval") }}); err != nil {
 		t.Fatal(err)
 	}
-	ready, err := readPairing(path)
-	if err != nil || len(ready.Grants) != 1 || len(ready.Pending) != 0 || ready.Grants["codex"].Executable != ManagedRuntimeAdapter(dir, "codex") {
-		t.Fatal("did not activate approved adapter")
+	install("gemini")
+	want("gemini")
+	now, err := readPairing(path)
+	if err != nil || !now.Auto || !now.Denied["kimi"] || now.Grants["kimi"].Executable != "" {
+		t.Fatal("revoked program restored")
+	}
+	change("trust", "kimi")
+	want("gemini", "kimi")
+	cancel()
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetupAdapterRetryAndDeny(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed npm adapters are POSIX only")
+	}
+	dir, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	program := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nset -eu\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	program("node", "exit 1")
+	program("npm", "exit 2")
+	state := pairingState{Auto: true, Grants: map[string]nativeGrant{}, Denied: map[string]bool{"claude-code": true}}
+	missing := []PairedProgram{{ID: "codex", MissingAdapter: true}, {ID: "claude-code", MissingAdapter: true}}
+	q := newAdapterQueue(t.Context(), dir)
+	defer q.stop()
+	q.ensure(state, missing)
+	wait := func(id string) {
+		t.Helper()
+		if q.attempts[id] == nil {
+			t.Fatal("missing install attempt")
+		}
+		select {
+		case <-q.attempts[id].done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("install timed out")
+		}
+	}
+	wait("codex")
+	failed := q.attempts["codex"]
+	if q.attempts["claude-code"] != nil || ManagedRuntimeAdapter(dir, "codex") != "" {
+		t.Error("adapter deny or failure ignored")
+	}
+	q.ensure(state, missing)
+	if failed != q.attempts["codex"] {
+		t.Error("no retry cooldown")
+	}
+	program("npm", "mkdir -p node_modules/.bin\necho ok >node_modules/.bin/codex-acp\nchmod 700 node_modules/.bin/codex-acp")
+	failed.next = time.Now().Add(-time.Second)
+	q.ensure(state, missing)
+	wait("codex")
+	if ManagedRuntimeAdapter(dir, "codex") == "" {
+		t.Fatal("did not recover")
+	}
+}
+
+func TestSetupPinsAndExplicitProfiles(t *testing.T) {
+	programs := []PairedProgram{{ID: "codex", Detected: "new", Digest: "digest", Approved: true}, {ID: "kimi", Detected: "new"}, {ID: "opencode", Detected: "new"}}
+	state := pairingState{Grants: map[string]nativeGrant{"codex": {Executable: "original"}}, Denied: map[string]bool{"opencode": true}}
+	if updateAutoGrants(&state, programs) {
+		t.Fatal("changed explicit pairing")
+	}
+	state.Auto = true
+	if !updateAutoGrants(&state, programs) || state.Grants["codex"].Executable != "original" || state.Grants["kimi"].Executable != "new" || len(state.Grants) != 2 {
+		t.Error("incorrect local selection")
 	}
 }

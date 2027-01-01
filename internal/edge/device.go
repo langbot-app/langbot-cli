@@ -2,25 +2,19 @@ package edge
 
 import (
 	"context"
-
+	"encoding/json"
 	"regexp"
 	"time"
 
 	"github.com/langbot-app/langbot-cli/internal/result"
 )
 
-// DeviceInventory contains IDs only. A Core response cannot provide executable
-// paths, command arguments or a different origin for the verification link.
-type DeviceInventory struct {
-	Name        string   `json:"name"`
-	Programs    []string `json:"programs"`
-	Installable []string `json:"installable"`
-}
-
-type DeviceApproval struct {
+// Device approval grants a machine identity only. Reject the former
+// program-selection response to avoid widening a partial authorization.
+type deviceApproval struct {
 	Pairing
-	Programs []string `json:"programs"`
-	Status   string   `json:"status"`
+	Status          string          `json:"status"`
+	LegacySelection json.RawMessage `json:"programs"`
 }
 
 type deviceChallenge struct {
@@ -42,14 +36,14 @@ func RuntimeEndpoint(endpoint string) (string, error) { return serviceURL(endpoi
 
 // DeviceSetup handles the confidential device code within the HTTP transport.
 // Only the browser link and the separate visual check reach the terminal.
-func DeviceSetup(ctx context.Context, endpoint string, info DeviceInventory, prompt func(string, string)) (DeviceApproval, error) {
-	var empty DeviceApproval
+func DeviceSetup(ctx context.Context, endpoint, name string, prompt func(string, string)) (Pairing, error) {
+	var empty Pairing
 	base, err := serviceURL(endpoint)
 	if err != nil {
 		return empty, err
 	}
 	var challenge deviceChallenge
-	if err := pairingPost(ctx, base+gateway+"/device/start", "", info, &challenge); err != nil {
+	if err := pairingPost(ctx, base+gateway+"/device/start", "", map[string]string{"name": name}, &challenge); err != nil {
 		return empty, err
 	}
 	if !deviceCode.MatchString(challenge.Device) || !browserCode.MatchString(challenge.User) || !displayCode.MatchString(challenge.Display) || challenge.URI != "/home/runtimes/activate" || challenge.Lifetime < 1 || challenge.Lifetime > 300 || challenge.Interval < 1 || challenge.Interval > challenge.Lifetime {
@@ -64,7 +58,7 @@ func DeviceSetup(ctx context.Context, endpoint string, info DeviceInventory, pro
 			return empty, result.New("auth", "Device activation cancelled or expired. Run lbctl setup again")
 		case <-time.After(time.Duration(challenge.Interval) * time.Second):
 		}
-		var approval DeviceApproval
+		var approval deviceApproval
 		err := pairingPost(ctx, base+gateway+"/device/poll", "", map[string]string{"device_code": challenge.Device}, &approval)
 		if err != nil {
 			return empty, err
@@ -77,20 +71,8 @@ func DeviceSetup(ctx context.Context, endpoint string, info DeviceInventory, pro
 		case "expired":
 			return empty, result.New("auth", "Device activation expired. Run lbctl setup again")
 		case "approved":
-			if approval.Valid() && approval.Programs != nil {
-				allowed := map[string]bool{}
-				for _, set := range [][]string{info.Programs, info.Installable} {
-					for _, id := range set {
-						allowed[id] = true
-					}
-				}
-				for _, id := range approval.Programs {
-					if !allowed[id] {
-						return empty, result.New("permission", "Core selected an unknown or repeated program")
-					}
-					delete(allowed, id)
-				}
-				return approval, nil
+			if approval.Valid() && approval.LegacySelection == nil {
+				return approval.Pairing, nil
 			}
 		}
 		return empty, result.New("incompatible", "Invalid Core device approval")

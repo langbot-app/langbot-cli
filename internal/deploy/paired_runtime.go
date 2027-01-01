@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -27,6 +28,7 @@ type PairedProgram struct {
 	Digest         string   `json:"digest,omitempty"`
 	Approved       bool     `json:"approved"`
 	MissingAdapter bool     `json:"missing_adapter,omitempty"`
+	Denied         bool     `json:"denied,omitempty"`
 }
 
 type PairOptions struct {
@@ -38,7 +40,8 @@ type PairOptions struct {
 }
 
 type pairingState struct {
-	Pending []string `json:"pending_adapters,omitempty"`
+	Auto   bool            `json:"auto,omitempty"`
+	Denied map[string]bool `json:"denied,omitempty"`
 	edge.Pairing
 	Endpoint string                 `json:"endpoint"`
 	Grants   map[string]nativeGrant `json:"grants"`
@@ -72,6 +75,11 @@ func readPairing(path string) (pairingState, error) {
 	}
 	if err != nil || json.Unmarshal(raw, &state) != nil || !state.Valid() || state.Endpoint == "" || state.Grants == nil {
 		return pairingState{}, result.New("precondition", "Invalid connection file. Check the profile and its permissions")
+	}
+	for id, denied := range state.Denied {
+		if denied {
+			delete(state.Grants, id)
+		}
 	}
 	return state, nil
 }
@@ -206,11 +214,20 @@ func changePairing(ctx context.Context, path string, o PairOptions) (pairingStat
 		saved = true
 	case "trust", "revoke":
 		if o.Action == "trust" {
+			delete(state.Denied, o.ID)
 			if err = approve(state.Grants, programs, o.ID); err != nil {
 				return pairingState{}, nil, err
 			}
 		} else {
-			if _, ok := state.Grants[o.ID]; !ok {
+			if state.Auto {
+				if !slices.ContainsFunc(programs, func(p PairedProgram) bool { return p.ID == o.ID }) {
+					return pairingState{}, nil, result.New("input", "Choose a built-in program")
+				}
+				if state.Denied == nil {
+					state.Denied = map[string]bool{}
+				}
+				state.Denied[o.ID] = true
+			} else if _, ok := state.Grants[o.ID]; !ok {
 				return pairingState{}, nil, result.New("precondition", "No local approval for this harness")
 			}
 			delete(state.Grants, o.ID)
@@ -233,7 +250,10 @@ func changePairing(ctx context.Context, path string, o PairOptions) (pairingStat
 		}
 		programs = pairedPrograms(dir, state.Grants)
 	}
-	report := map[string]any{"profile": o.Profile, "runtime_id": state.ID, "workspace_id": state.Workspace, "action": o.Action, "saved": saved, "harnesses": programs}
+	for i := range programs {
+		programs[i].Denied = state.Denied[programs[i].ID]
+	}
+	report := map[string]any{"auto": state.Auto, "profile": o.Profile, "runtime_id": state.ID, "workspace_id": state.Workspace, "action": o.Action, "saved": saved, "harnesses": programs}
 	if o.ID != "" {
 		report["id"] = o.ID
 	}
@@ -244,14 +264,30 @@ func changePairing(ctx context.Context, path string, o PairOptions) (pairingStat
 	return state, report, nil
 }
 
-// Supervise the locally approved programs. Inventory changes are visible on
-// reconnect even if no one edits the profile. Only explicit pins may execute.
+// Setup profiles follow the local built-ins. Pairing-code profiles keep
+// their original explicit grants. Neither gets launch commands from Core.
 func servePairing(ctx context.Context, path string, state pairingState, o PairOptions) error {
 	dir := filepath.Dir(path)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	adapters := newAdapterQueue(ctx, dir)
+	defer adapters.stop()
 	for {
 		r := managedRuntime(dir, state.Grants)
+		var reload chan struct{}
+		if state.Auto {
+			reload = make(chan struct{})
+			r.ReloadWhenIdle = reload
+			// Do not admit new work against a revoked discovery while
+			// earlier, unrelated turns are still draining.
+			current := state
+			r.AllowStart = func(id string) bool {
+				fresh, err := readPairing(path)
+				return err == nil && fresh.Pairing == current.Pairing && fresh.Endpoint == current.Endpoint && !fresh.Denied[id] && fresh.Grants[id].Executable != "" && fresh.Grants[id] == current.Grants[id]
+			}
+			adapters.ensure(state, pairedPrograms(dir, state.Grants))
+		}
+		reloading := false
 		if prepareRuntimeDirs(r.Policy.Policy) != nil {
 			return result.New("permission", "Expected private Runtime directories")
 		}
@@ -267,6 +303,15 @@ func servePairing(ctx context.Context, path string, state pairingState, o PairOp
 			select {
 			case err := <-done:
 				cancel()
+				if err == nil && reloading && ctx.Err() == nil {
+					state, err = readPairing(path)
+					if errors.Is(err, os.ErrNotExist) {
+						return nil
+					}
+					if err == nil {
+						break wait
+					}
+				}
 				return err
 			case <-ctx.Done():
 				cancel()
@@ -274,11 +319,29 @@ func servePairing(ctx context.Context, path string, state pairingState, o PairOp
 				return nil
 			case <-ticker.C:
 				next, err := readPairing(path)
+				same := err == nil && next.Auto && state.Auto && next.Pairing == state.Pairing && next.Endpoint == state.Endpoint
+				if same {
+					if reloading {
+						continue
+					}
+					programs := pairedPrograms(dir, next.Grants)
+					adapters.ensure(next, programs)
+					if updateAutoGrants(&next, programs) {
+						if !persistAutoGrants(path, next) {
+							continue
+						}
+					}
+				}
 				if err == nil && reflect.DeepEqual(next, state) {
 					now := managedRuntime(dir, next.Grants)
 					if reflect.DeepEqual(now.Policy, r.Policy) && reflect.DeepEqual(now.Detected, r.Detected) && reflect.DeepEqual(now.MissingAdapters, r.MissingAdapters) {
 						continue
 					}
+				}
+				if same {
+					close(reload)
+					reloading = true
+					continue
 				}
 				cancel()
 				<-done

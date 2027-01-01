@@ -69,7 +69,7 @@ func TestAgentFixture(t *testing.T) {
 
 func TestRuntimeDirectControlAndRunData(t *testing.T) {
 	t.Setenv("LANGBOT_API_KEY", "admin-fixture")
-	for _, mode := range []string{"complete", "cancel", "expired", "untrusted", "nonzero"} {
+	for _, mode := range []string{"complete", "cancel", "expired", "untrusted", "nonzero", "refresh"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			bin, err := os.Executable()
@@ -83,11 +83,15 @@ func TestRuntimeDirectControlAndRunData(t *testing.T) {
 			}
 			p := Policy{Policy: harness.Policy{Root: dir, Executables: map[string]string{"fixture": bin}, Trusted: map[string]string{"fixture": hash}}}
 			result := make(chan string, 1)
+			reload := make(chan struct{})
 			mux := http.NewServeMux()
 			mux.HandleFunc(gateway+"/runs/fixture-id/skill.read", sendFixtureSkill)
 			mux.HandleFunc(gateway+"/runs/fixture-id/input.read", func(w http.ResponseWriter, r *http.Request) {
 				if mode == "expired" || mode == "untrusted" || r.Header.Get("Authorization") != "Bearer run-fixture" {
 					t.Error("attachment request without authorization")
+				}
+				if mode == "refresh" {
+					close(reload)
 				}
 				w.Header().Set("X-File-Size", "4")
 				fmt.Fprint(w, "data")
@@ -146,11 +150,11 @@ func TestRuntimeDirectControlAndRunData(t *testing.T) {
 			defer srv.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
-			err = (Runtime{URL: srv.URL, ID: "desk", Workspace: "workspace", Key: "runtime-fixture", Policy: p, Once: true}).Serve(ctx)
-			if (err == nil) != (mode == "complete") {
+			err = (Runtime{URL: srv.URL, ID: "desk", Workspace: "workspace", Key: "runtime-fixture", Policy: p, Once: mode != "refresh", ReloadWhenIdle: reload}).Serve(ctx)
+			if (err == nil) != (mode == "complete" || mode == "refresh") || ctx.Err() != nil {
 				t.Fatalf("unexpected result %v", err)
 			}
-			want := map[string]string{"complete": "message.delta message.completed run.completed", "cancel": "message.delta run.cancelled", "expired": "run.failed", "untrusted": "run.failed", "nonzero": "run.failed"}[mode]
+			want := map[string]string{"refresh": "message.delta message.completed run.completed", "complete": "message.delta message.completed run.completed", "cancel": "message.delta run.cancelled", "expired": "run.failed", "untrusted": "run.failed", "nonzero": "run.failed"}[mode]
 			select {
 			case got := <-result:
 				if got != want {

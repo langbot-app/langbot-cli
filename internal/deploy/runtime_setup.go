@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/langbot-app/langbot-cli/internal/edge"
-	"github.com/langbot-app/langbot-cli/internal/harness"
 	"github.com/langbot-app/langbot-cli/internal/result"
 )
 
@@ -103,15 +101,7 @@ func setupPairing(ctx context.Context, path string, state pairingState, missing 
 		if prepareRuntimeDirs(managedRuntime(dir, nil).Policy.Policy) != nil {
 			return state, result.New("permission", "Expected private Runtime directories")
 		}
-		info := edge.DeviceInventory{Name: o.setup.Name, Programs: []string{}, Installable: []string{}}
-		for _, p := range programs {
-			if p.Detected != "" {
-				info.Programs = append(info.Programs, p.ID)
-			} else if runtime.GOOS != "windows" && p.MissingAdapter && onPath("node") && onPath("npm") {
-				info.Installable = append(info.Installable, p.ID)
-			}
-		}
-		approval, err := edge.DeviceSetup(ctx, o.Endpoint, info, func(link, code string) {
+		approval, err := edge.DeviceSetup(ctx, o.Endpoint, o.setup.Name, func(link, code string) {
 			o.setup.Prompt(link, code)
 			if !o.setup.NoBrowser {
 				openDevicePage(ctx, link)
@@ -120,54 +110,12 @@ func setupPairing(ctx context.Context, path string, state pairingState, missing 
 		if err != nil {
 			return state, err
 		}
-		state = pairingState{Pairing: approval.Pairing, Endpoint: o.Endpoint, Grants: map[string]nativeGrant{}}
-		for _, id := range approval.Programs {
-			if slices.Contains(info.Installable, id) {
-				state.Pending = append(state.Pending, id)
-			} else if err := approve(state.Grants, programs, id); err != nil {
-				return state, err
-			}
-		}
-		// Approval consumes a one-time device code. Persist it before doing any
-		// optional installation so an interrupted download can be retried.
-		if err = savePairing(path, state); err != nil {
-			return state, err
-		}
+		state = pairingState{Pairing: approval, Endpoint: o.Endpoint, Auto: true, Grants: map[string]nativeGrant{}}
 	}
-	if len(state.Pending) > 0 {
-		if err := finishAdapters(ctx, dir, &state); err != nil {
-			return state, err
-		}
-		if err := savePairing(path, state); err != nil {
-			return state, err
-		}
+	if updateAutoGrants(&state, programs) || missing {
+		return state, savePairing(path, state)
 	}
 	return state, nil
-}
-
-func finishAdapters(ctx context.Context, dir string, state *pairingState) error {
-	for _, id := range state.Pending {
-		if id != "codex" && id != "claude-code" {
-			return result.New("input", "Invalid pending adapter")
-		}
-	}
-	paths, err := PrepareRuntimeAdapters(ctx, dir, state.Pending)
-	if err != nil {
-		return err
-	}
-	for _, s := range harness.Builtins() {
-		if !slices.Contains(state.Pending, s.ID) {
-			continue
-		}
-		digest, err := harness.Digest(s)
-		pin := nativeGrant{Executable: paths[s.ID], Digest: digest}
-		if err != nil || !pin.valid(s, dir) {
-			return result.New("permission", "Could not verify the prepared adapter. Repeat lbctl setup")
-		}
-		state.Grants[s.ID] = pin
-	}
-	state.Pending = nil
-	return nil
 }
 
 func onPath(name string) bool {

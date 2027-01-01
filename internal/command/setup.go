@@ -20,7 +20,7 @@ func newSetupCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 				return result.New("input", "Use lbctl setup --endpoint with no management credentials")
 			}
 			setup.Prompt = func(link, code string) {
-				fmt.Fprintln(deps.Err, i18n.Human("Open this link and verify the code before approving any programs."))
+				fmt.Fprintln(deps.Err, i18n.Human("Open this link to verify the code. Connecting enables supported programs on this machine, including future installations."))
 				fmt.Fprintln(deps.Err, link)
 				fmt.Fprintf(deps.Err, i18n.Human("Verification code: %s\n"), code)
 			}

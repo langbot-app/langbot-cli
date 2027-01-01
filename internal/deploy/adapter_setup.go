@@ -12,8 +12,8 @@ import (
 	"github.com/langbot-app/langbot-cli/internal/result"
 )
 
-// The browser selects local IDs. Package names, versions and executables are
-// controlled by this release of lbctl, never by Core or the current project.
+// This lbctl release owns adapter IDs, package versions and executables.
+// Core supplies only the machine identity.
 var runtimeAdapters = map[string]struct{ command, version string }{
 	"codex":       {"codex-acp", "2.18.0"},
 	"claude-code": {"claude-agent-acp", "0.119.2"},
@@ -54,8 +54,8 @@ func ManagedRuntimeAdapter(profileDir, id string) string {
 	return adapterExecutable(dir, spec.command)
 }
 
-// PrepareRuntimeAdapters installs only the missing adapters explicitly selected
-// during setup. Publish each complete version atomically for offline restarts.
+// PrepareRuntimeAdapters installs missing adapters for locally detected CLIs.
+// Publish each complete version atomically for offline restarts.
 func PrepareRuntimeAdapters(ctx context.Context, profileDir string, ids []string) (map[string]string, error) {
 	paths := make(map[string]string)
 	for _, id := range ids {
