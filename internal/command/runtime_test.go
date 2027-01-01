@@ -42,7 +42,7 @@ func TestRunCredentialsNeverSelectManagement(t *testing.T) {
 }
 
 func TestRuntimeOfflineSchema(t *testing.T) {
-	for _, name := range []string{"runtime", "runtime.local", "runtime.trust", "runtime.revoke", "run.input.read", "run.output.upload", "run.skill.read", "run.knowledge.search"} {
+	for _, name := range []string{"runtime", "runtime.local", "runtime.trust", "runtime.revoke", "run.input.read", "run.output.upload", "run.skill.read", "run.knowledge.search", "run.tool.describe", "run.workspace.describe", "run.result.read"} {
 		got := executeSchemaForTest(t, "schema", "--command", name)
 		if got.code != 0 {
 			t.Fatalf("schema %s: %v", name, got)

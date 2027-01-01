@@ -233,7 +233,9 @@ lbctl runtime --runtime-id desk --policy policy.json --endpoint https://core.exa
 
 ### 在运行中调用宿主资源
 
-子进程获得短期令牌和本轮 `SKILL.md`。存在运行环境标记时，lbctl 仅提供运行命令、对应的 schema 和帮助。文件路径相对于 `LBCTL_RUN_DIR`。聊天附件自动下载到临时目录，结束时会清理，请将项目产物保存在临时目录之外。Skill 文件按 `sha256-tree-v1` 核验后只读保存在本轮临时目录内。正常结束、失败和取消都会清理临时目录。Agent 主动复制或另存的文件由本机用户管理。每次请求都由 Core 重新授权。
+子进程获得短期令牌和本轮 `SKILL.md`。存在运行环境标记时，lbctl 仅提供运行命令、对应的 schema 和帮助。每次请求都由 Core 重新授权。用 `lbctl run resources list -o json` 查看本轮授权。调用前可用 `tool describe` 或 `workspace describe` 查询所选操作的参数定义。
+
+文件路径相对于 `LBCTL_RUN_DIR`。默认将聊天附件自动下载到临时目录。可在 Agent 或 Chat 的运行器配置中开启 `on-demand-inputs`。执行机需声明 `input_on_demand` 能力。开启后，提示词中列出附件的 `ref`、元信息和生成的 `dest`。选择需要的附件，将原样取出的引用和目标路径作为两个参数传给 `lbctl run input read REF --dest DEST`。未选中的附件不会下载到执行机。请将项目产物保存在临时目录之外。Skill 文件按 `sha256-tree-v1` 核验后只读保存在本轮临时目录内。正常结束、失败和取消都会清理临时目录。Agent 主动复制或另存的文件由本机用户管理。
 
 ```sh
 lbctl run resources list
@@ -245,19 +247,32 @@ lbctl run knowledge read --json '{"kb_id":"KB","document_id":"DOC","offset":0,"l
 lbctl run knowledge edit --json '{"kb_id":"KB","arguments":{"file_id":"FILE","expected_version":2,"old_text":"before","new_text":"after"}}'
 lbctl run skill list
 lbctl run skill read NAME
-lbctl run input read att-1 --dest original.txt
+lbctl run input read att-1 --dest .lbctl-inbox-EXAMPLE/01-input
 lbctl run output upload report.pdf --upload-id report-v1
-lbctl run reply files FILE_ID
 lbctl run interaction request --json '{"question":"Proceed?","options":[{"id":"yes","label":"Allow"},{"id":"no","label":"Deny"}]}'
+lbctl run tool describe --json '{"name":"TOOL"}'
 lbctl run tool call --json '{"name":"TOOL","arguments":{}}'
+lbctl run workspace describe --json '{"operation_id":"OPERATION"}'
 lbctl run workspace call --json '{"operation_id":"OPERATION","arguments":{}}'
+lbctl run result read --json '{"result_ref":"REF","offset":0,"limit":8192}'
 ```
 
-仅在明确要求发布结果且 `run resources list` 返回 `output_commit` 时，使用 `lbctl run output commit FILE_ID`。接收人由 Core 的发布策略指定，提交时会再次检查授权。上传和回复文件都不会自动发布结果。
+工具或工作区操作的结果过长时，用 `data.result_ref` 在本轮内分页读取完整 JSON。依次拼接每页的 `data.text`，下次请求使用 `data.next_offset`，直到游标为 null。偏移和长度按字符计算，默认每页 8192 个字符，最大 16384。未返回引用时请检查 `data.reason` 和预览，不要为了取回剩余内容重复执行原操作。
+
+上传只登记临时文件。将回执中的 `data.file.id` 作为 `FILE_ID`，按任务要求和授权选择动作。
+
+| `run resources list` 返回的授权 | 动作 |
+| --- | --- |
+| `output_reply` | `lbctl run reply files FILE_ID` 回复原会话。流水线返回 `queued` 表示等待加入最终消息。 |
+| `output_commit` | 仅在明确要求发布时执行 `lbctl run output commit FILE_ID`，适用于没有会话回复目标的私有委派。接收人由 Core 的发布策略指定，提交时会再次检查授权。 |
+
+回复和发布相互独立。两项都未授权时只返回文本，不上传文件。
+
+直接回复时，若返回 `error.type=result_unknown` 和 `error.server_code=file_delivery_unconfirmed`（退出码 7），平台可能已经收到了文件。请先核对原会话，不要自动重发。
 
 编辑文档需要明确授权。先读当前版本，确认 `old_text` 仅出现一次。写入成功后会立即发布并重建索引，版本冲突时需重新读取。检索的 `top_k` 范围为 1 至 100。分段读取每次指定 `document_id` 或 `chunk_id` 之一。
 
-用 `--json -` 可从标准输入读取 JSON 对象。单个输出文件上限为 10 MiB。将上传回执中的 `data.file.id` 传入 `reply files`。流水线会把文件加入本轮最终消息。重试上传时，同一上传 ID 对应的文件名、类型和字节必须一致。消息投递结果不明时先核对原会话。
+用 `--json -` 可从标准输入读取 JSON 对象。单个输出文件上限为 10 MiB。重试上传时，同一上传 ID 对应的文件名、类型和字节必须一致。消息投递结果不明时先核对原会话。
 
 <a id="deployment"></a>
 

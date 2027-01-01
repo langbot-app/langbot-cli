@@ -161,21 +161,24 @@ var runCommands = []struct {
 	group, action, description string
 	mutates                    bool
 }{
-	{"resources", "list", "List resources granted to this run", false},
+	{"resources", "list", "List current grants, including output_reply and output_commit", false},
 	{"history", "list", "Read authorized conversation history", false},
 	{"knowledge", "list", "List authorized knowledge bases", false},
 	{"knowledge", "search", "Search an authorized knowledge base", false},
 	{"knowledge", "read", "Read a document window", false},
 	{"knowledge", "edit", "Apply a versioned document edit", true},
+	{"tool", "describe", "Inspect a granted tool and its input schema without calling it", false},
 	{"tool", "call", "Call an authorized host tool", true},
+	{"workspace", "describe", "Inspect a granted Workspace operation and its input schema without calling it", false},
 	{"workspace", "call", "Request a granted Workspace operation", true},
+	{"result", "read", "Read a saved result in this run by character offset. Follow next_offset until null", false},
 	{"interaction", "request", "Ask the user a question with options", true},
-	{"reply", "files", "Deliver accepted file IDs to the original conversation", true},
+	{"reply", "files", "Use output_reply to send files to the original conversation. Queued files await message completion", true},
 	{"skill", "list", "List granted Skills", false},
 	{"skill", "read", "Verify and materialize a Skill revision under LBCTL_RUN_DIR", true},
 	{"input", "read", "Download an attachment to a new file under LBCTL_RUN_DIR", true},
-	{"output", "upload", "Register a file under LBCTL_RUN_DIR as a run output", true},
-	{"output", "commit", "Publish selected outputs to the recipient authorized by Core", true},
+	{"output", "upload", "Register a temporary output under LBCTL_RUN_DIR. Use data.file.id for a separate reply or commit", true},
+	{"output", "commit", "Use output_commit only when asked to publish selected files to the recipient authorized by Core", true},
 }
 
 func init() {
@@ -251,6 +254,16 @@ func newRunCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 				if len(raw) > edge.MaxArguments || !json.Valid([]byte(raw)) || dec.Decode(&body) != nil || body == nil {
 					return result.New("input", "--json requires an object of at most 256 KiB")
 				}
+				if op.action == "describe" {
+					field := "name"
+					if op.group == "workspace" {
+						field = "operation_id"
+					}
+					id, _ := body[field].(string)
+					if len(body) != 1 || strings.TrimSpace(id) == "" {
+						return result.New("input", "Expected only a non-empty "+field+" in --json")
+					}
+				}
 				value, err = client.Call(ctx, name, body)
 			}
 			return emitCommand(deps, flags, app.Result{Data: value}, err)
@@ -284,16 +297,21 @@ func newRunCommand(deps Dependencies, flags *globalFlags) *cobra.Command {
 // Keep the child-facing help self-contained. It runs without access to the
 // management command catalog or any saved context.
 var runExamples = map[string]string{
+	"resources.list":   "lbctl run resources list -o json",
 	"history.list":     `lbctl run history list --json '{"limit":10}'`,
 	"knowledge.search": `lbctl run knowledge search --json '{"kb_id":"KB","query":"question","top_k":5}'`,
 	"knowledge.read": `lbctl run knowledge read --json '{"kb_id":"KB","chunk_id":"CHUNK","window":1}'
 lbctl run knowledge read --json '{"kb_id":"KB","document_id":"DOC","offset":0,"limit":5}'`,
 	"knowledge.edit":      `lbctl run knowledge edit --json '{"kb_id":"KB","arguments":{"file_id":"FILE","expected_version":2,"old_text":"before","new_text":"after"}}'`,
 	"interaction.request": `lbctl run interaction request --json '{"question":"Proceed?","options":[{"id":"yes","label":"Allow"},{"id":"no","label":"Deny"}]}'`,
+	"tool.describe":       `lbctl run tool describe --json '{"name":"TOOL"}'`,
 	"tool.call":           `lbctl run tool call --json '{"name":"TOOL","arguments":{}}'`,
+	"workspace.describe":  `lbctl run workspace describe --json '{"operation_id":"OPERATION"}'`,
 	"workspace.call":      `lbctl run workspace call --json '{"operation_id":"OPERATION","arguments":{}}'`,
-	"input.read":          "lbctl run input read att-1 --dest original.txt",
-	"output.upload":       "lbctl run output upload report.pdf --upload-id report-v1",
-	"reply.files":         "lbctl run reply files FILE_ID",
-	"output.commit":       "lbctl run output commit FILE_ID",
+	"result.read": `lbctl run result read --json '{"result_ref":"REF","offset":0,"limit":8192}'
+lbctl run result read --json '{"result_ref":"REF","offset":8192}'`,
+	"input.read":    "lbctl run input read att-1 --dest original.txt",
+	"output.upload": "lbctl run output upload report.pdf --upload-id report-v1",
+	"reply.files":   "lbctl run reply files FILE_ID",
+	"output.commit": "lbctl run output commit FILE_ID",
 }
