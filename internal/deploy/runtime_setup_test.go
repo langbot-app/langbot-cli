@@ -99,8 +99,8 @@ func TestSetupLoginService(t *testing.T) {
 	}
 	record := loginRecord(dir)
 	path, _ := nativeServicePath(record)
-	s := loginUnit(record, "/bin/path with $HOME %i", dir)
-	if !strings.Contains(s, `ExecStart=:"/bin/path with $HOME %%i"`) || strings.Contains(s, "connection.json") {
+	s := loginUnit(record, "/bin/path with $HOME %i", "/data/$$/desk \"%i\"")
+	if !strings.Contains(s, `ExecStart=/usr/bin/env -- "/bin/path with $$HOME %%i" _runtime-login "/data/$$$$/desk \"%%i\""`) || strings.Contains(s, "connection.json") {
 		t.Fatal("bad login unit")
 	}
 	mac := record

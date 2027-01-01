@@ -72,8 +72,12 @@ func loginUnit(record Record, binary, dir string) string {
 	if record.ServiceManager == "launchd" {
 		return `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>` + xmlText(nativeServiceName(record)) + `</string><key>ProgramArguments</key><array><string>` + xmlText(binary) + `</string><string>_runtime-login</string><string>` + xmlText(dir) + `</string></array><key>RunAtLoad</key><true/></dict></plist>`
 	}
-	quote := func(s string) string { return strconv.Quote(strings.ReplaceAll(s, "%", "%%")) }
-	return "[Unit]\nDescription=LangBot Runtime\nAfter=network-online.target\n[Service]\nType=simple\nExecStart=:" + quote(binary) + " _runtime-login " + quote(dir) + "\n[Install]\nWantedBy=default.target\n"
+	// User service managers before systemd 240 do not accept the ":" prefix.
+	// A fixed launcher keeps both local paths in argument position. Escape
+	// specifiers and environment references before quoting each argument.
+	escape := strings.NewReplacer("%", "%%", "$", "$$")
+	quote := func(s string) string { return strconv.Quote(escape.Replace(s)) }
+	return "[Unit]\nDescription=LangBot Runtime\nAfter=network-online.target\n[Service]\nType=simple\nExecStart=/usr/bin/env -- " + quote(binary) + " _runtime-login " + quote(dir) + "\n[Install]\nWantedBy=default.target\n"
 }
 
 func startRuntimeLogin(ctx context.Context, dir string) error {
