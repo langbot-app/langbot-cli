@@ -30,6 +30,7 @@ type PairedProgram struct {
 }
 
 type PairOptions struct {
+	setup                                        *SetupOptions
 	Action, Profile, Endpoint, Code, Version, ID string
 	Yes                                          bool
 	Select                                       func([]PairedProgram) ([]string, error)
@@ -37,6 +38,7 @@ type PairOptions struct {
 }
 
 type pairingState struct {
+	Pending []string `json:"pending_adapters,omitempty"`
 	edge.Pairing
 	Endpoint string                 `json:"endpoint"`
 	Grants   map[string]nativeGrant `json:"grants"`
@@ -78,6 +80,15 @@ func pairedPrograms(dir string, grants map[string]nativeGrant) []PairedProgram {
 	programs := []PairedProgram{}
 	for _, spec := range harness.Builtins() {
 		candidate, _ := discover(spec, dir)
+		if candidate.Executable == "" && filepath.Base(filepath.Dir(dir)) == "paired" {
+			if path := ManagedRuntimeAdapter(dir, spec.ID); path != "" {
+				digest, err := harness.Digest(spec)
+				local := nativeGrant{path, digest}
+				if err == nil && local.valid(spec, dir) {
+					candidate = local
+				}
+			}
+		}
 		pin := grants[spec.ID]
 		program := PairedProgram{
 			ID: spec.ID, Command: spec.Command, Args: spec.Args,
@@ -119,6 +130,13 @@ func PairedRuntime(ctx context.Context, o PairOptions) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if o.Action == "unpair" && o.Yes {
+		setupLock := flock.New(filepath.Join(dir, ".setup.lock"))
+		if held, err := setupLock.TryLock(); err != nil || !held {
+			return nil, result.New("precondition", "Setup is already running for this profile")
+		}
+		defer setupLock.Unlock()
+	}
 	if o.Action == "pair" || o.Action == "connect" {
 		// Prevent duplicate foreground instances from displacing each other.
 		foreground := flock.New(filepath.Join(dir, ".foreground.lock"))
@@ -153,12 +171,15 @@ func changePairing(ctx context.Context, path string, o PairOptions) (pairingStat
 	if err != nil && !missing {
 		return pairingState{}, nil, err
 	}
-	if missing && o.Action != "pair" {
+	if missing && o.Action != "pair" && o.Action != "setup" {
 		return pairingState{}, nil, result.New("precondition", "No paired runtime in this profile. Use lbctl runtime pair")
 	}
 	programs := pairedPrograms(dir, state.Grants)
 	saved := false
 	switch o.Action {
+	case "setup":
+		state, err = setupPairing(ctx, path, state, missing, o, programs)
+		return state, nil, err
 	case "pair":
 		if !missing {
 			return pairingState{}, nil, result.New("precondition", "Profile already paired. Use runtime connect, a different --profile, or runtime unpair")
@@ -196,6 +217,9 @@ func changePairing(ctx context.Context, path string, o PairOptions) (pairingStat
 		}
 		saved = o.Yes
 	case "unpair":
+		if o.Yes && removeRuntimeLogin(ctx, dir) != nil {
+			return pairingState{}, nil, result.New("recovery_required", "Could not remove the login service. Check the service and retry runtime unpair")
+		}
 		if o.Yes && os.Remove(path) != nil {
 			return pairingState{}, nil, result.New("precondition", "Could not remove the local connection")
 		}

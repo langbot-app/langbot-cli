@@ -206,7 +206,7 @@ var helpGroups = []struct {
 	{i18n.Source("Resources and content"), []string{"bot", "pipeline", "agent", "workflow", "schedule", "provider", "model", "knowledge-base", "knowledge-engine", "knowledge-parser", "plugin", "skill", "mcp-server"}},
 	{i18n.Source("Operations and troubleshooting"), []string{"monitoring", "sandbox", "task", "logs"}},
 	{i18n.Source("Local deployment"), []string{"list", "install", "adopt", "start", "stop", "restart", "sysconfig", "upgrade", "uninstall", "update"}},
-	{i18n.Source("Tools and automation"), []string{"runtime", "run", "schema", "api", "raw", "completion", "version", "help"}},
+	{i18n.Source("Tools and automation"), []string{"setup", "runtime", "run", "schema", "api", "raw", "completion", "version", "help"}},
 }
 
 func configureExperience(root *cobra.Command, deps Dependencies, flags *globalFlags) {

@@ -27,6 +27,14 @@ Write-Output (Get-Message "Website https://langbot.app $([char]0x00B7) Docs http
 
 try {
 
+$setup = ($args.Count -gt 0 -and $args[0] -eq "--setup")
+if ($setup) {
+    if ($args.Count -lt 3 -or $args[1] -ne "--endpoint" -or [string]::IsNullOrWhiteSpace($args[2])) {
+        throw "Usage: install.ps1 --setup --endpoint https://core.example [--no-browser] [--foreground]"
+    }
+    $setupArgs = $args[1..($args.Count - 1)]
+}
+
 $repository = "langbot-app/langbot-cli"
 $version = if ($env:LBCTL_VERSION) { $env:LBCTL_VERSION } else { "latest" }
 
@@ -107,7 +115,10 @@ try {
     $resolvedInstallDir = [System.IO.Path]::GetFullPath($installDir)
     New-Item -ItemType Directory -Force -Path $resolvedInstallDir | Out-Null
     $destination = Join-Path $resolvedInstallDir "lbctl.exe"
-    Copy-Item -Force -LiteralPath $assetPath -Destination $destination
+    if (-not (Test-Path -LiteralPath $destination -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine $checksums[$asset]) {
+        Copy-Item -Force -LiteralPath $assetPath -Destination $destination
+    }
 
     $pathTrimCharacters = [char[]]"\/"
     $normalizedInstallDir = $resolvedInstallDir.TrimEnd($pathTrimCharacters)
@@ -138,6 +149,11 @@ try {
         Remove-Item -Recurse -Force -LiteralPath $tempDir
     }
 }
+    if ($setup) {
+        & $destination setup @setupArgs
+        $global:LASTEXITCODE = $LASTEXITCODE
+        return
+    }
     $global:LASTEXITCODE = 0
 } catch {
     [Console]::Error.WriteLine((Get-Message "[FAIL] Installation failed: $($_.Exception.Message)" "[$([char]0x5931)$([char]0x8D25)] $([char]0x5B89)$([char]0x88C5)$([char]0x5931)$([char]0x8D25)$([char]0xFF1A)$($_.Exception.Message)"))

@@ -151,6 +151,30 @@ Credential stdin must be closed after the key is provided. Its wait budget uses 
 
 Use an lbctl Runtime for new Coding Agents. The plugin SDK path for launching local coding tools through `CodexAgent`, `ClaudeCodeAgent` and `ACPAgentRunner` is **deprecated** and will receive no new features. Existing plugin bindings, including SSH and daemon configurations, continue to work without pairing. Connecting a Runtime leaves those bindings unchanged. To try it alongside a plugin, create a separate Agent and select a program on the connected machine.
 
+### Connect an execution machine
+
+With a compatible Core, open the Runtimes page and copy the setup command. If lbctl is already installed, run this on the machine that will execute programs.
+
+```sh
+lbctl setup --endpoint https://core.example
+```
+
+Otherwise, these installers download and verify lbctl and start setup. Use a release that includes the setup command.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/langbot-app/langbot-cli/main/install.sh | sh -s -- --setup --endpoint https://core.example
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/langbot-app/langbot-cli/main/install.ps1))) --setup --endpoint https://core.example
+```
+
+Sign in and compare the code in the browser with the terminal before selecting any programs. Treat the verification link as private. SSH users can open it on a different device. Use `--no-browser` to suppress local browser launch. The CLI contacts Core directly and needs no inbound port.
+
+The machine advertises only the IDs it can run or prepare. On Linux and macOS, if you already have Codex or Claude Code plus Node.js and npm, selecting the corresponding missing adapter also authorizes a pinned npm install inside the private profile. Use Node.js 22 or later. On Windows, install a supported native ACP executable first. Programs run as your OS user. Repeating setup with the same endpoint and profile reuses the existing connection and retries incomplete adapter preparation.
+
+By default lbctl attempts to start the Runtime at user login through systemd, launchd or Windows Task Scheduler. If the service manager is unavailable, keep the terminal open. Use `--foreground` to skip registration, `--name` for a display name or `--profile` for another local connection. Use `lbctl runtime paired` to review the profile. Revoke the machine in Core and run `lbctl runtime unpair --yes` to remove the local service and credential. Supply the same `--profile` if you chose one.
+
 ### Native All-in-One
 
 When Core and your Coding Agent run on the same machine, an instance installed with `lbctl install --driver native` supervises its own `local` Runtime. Install the ACP program locally. You do not need a LangBot Runner plugin. With a compatible Core and lbctl, run these commands as the owner of the instance.

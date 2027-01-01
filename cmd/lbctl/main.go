@@ -29,6 +29,14 @@ func main() {
 		stop()
 		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == "_runtime-login" {
+		err := deploy.RuntimeLogin(ctx, os.Args[2], version)
+		stop()
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "_native-run" {
 		err := deploy.NativeServe(ctx, os.Args[2], version)
 		stop()

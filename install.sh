@@ -2,6 +2,16 @@
 set -eu
 export LBCTL_INSTALL_SOURCE=install.sh
 
+setup=false
+if [ "${1:-}" = --setup ]; then
+  shift
+  if [ "${1:-}" != --endpoint ] || [ -z "${2:-}" ]; then
+    printf '%s\n' 'Usage: install.sh --setup --endpoint https://core.example [--no-browser] [--foreground]' >&2
+    exit 2
+  fi
+  setup=true
+fi
+
 language=""
 for candidate in "${LBCTL_LANG:-}" "${LANGBOT_LANG:-}" "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}"; do
   case "$candidate" in ""|C|C.*|POSIX|POSIX.*|c|c.*|posix|posix.*) continue ;; esac
@@ -120,10 +130,21 @@ fi
 verify_asset "$asset" "$expected"
 
 mkdir -p "$install_dir"
-cp "${temp_dir}/${asset}" "${install_dir}/${binary_name}"
-chmod 0755 "${install_dir}/${binary_name}"
+# Replace the executable atomically, even when an existing Runtime is using it.
+staged="$(mktemp "${install_dir}/.lbctl.XXXXXX")"
+trap 'rm -rf "$temp_dir"; rm -f "$staged"' EXIT HUP INT TERM
+cp "${temp_dir}/${asset}" "$staged"
+chmod 0755 "$staged"
+mv -f "$staged" "${install_dir}/${binary_name}"
 message "[3/3] Installed ${binary_name}: ${install_dir}/${binary_name}" "[3/3] 已安装 ${binary_name}：${install_dir}/${binary_name}"
 case ":${PATH:-}:" in
   *:"${install_dir}":*) ;;
   *) message "Add ${install_dir} to PATH to run ${binary_name} from any terminal." "将 ${install_dir} 加入 PATH，即可在任意终端运行 ${binary_name}。" ;;
 esac
+
+
+if [ "$setup" = true ]; then
+  rm -rf "$temp_dir"
+  trap - EXIT HUP INT TERM
+  exec "${install_dir}/${binary_name}" setup "$@"
+fi

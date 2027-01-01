@@ -2,6 +2,13 @@ package i18n
 
 func init() {
 	for key, value := range map[string]string{
+		"Connect this machine to Core in the browser":                         "通过浏览器将本机连接到 Core",
+		"Open this link and verify the code before approving any programs.":   "请打开以下链接，核对确认码后选择要授权的程序。",
+		"Verification code: %s\n":                                             "确认码：%s\n",
+		"Login service unavailable. Staying connected in the foreground.":     "登录自启服务不可用，改为在前台保持连接。",
+		"Machine name shown in Core (default: hostname)":                      "Core 显示的执行机名称，默认使用主机名",
+		"Show the verification link without opening a browser":                "显示确认链接，不自动打开浏览器",
+		"Run here without installing a login service":                         "前台运行，不安装登录自启服务",
 		"Pair this machine with Core and stay connected in the foreground":    "将本机与 Core 配对并保持前台连接",
 		"Reconnect a paired machine in the foreground":                        "在前台重新连接已配对的执行机",
 		"Show this profile's local programs and approvals without connecting": "查看此配置下的本机程序与授权，无需连接",

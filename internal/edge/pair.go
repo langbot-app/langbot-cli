@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -38,34 +39,50 @@ func ExchangePairing(ctx context.Context, endpoint, code string) (string, Pairin
 	if !pairingCode.MatchString(code) {
 		return "", Pairing{}, result.New("input", "Supply a valid one-time runtime pairing code")
 	}
-	client := http.Client{
-		Timeout: 15 * time.Second, Transport: direct,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	var p Pairing
+	if err := pairingPost(ctx, base+gateway+"/pair/exchange", code, struct{}{}, &p); err != nil {
+		return "", Pairing{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+gateway+"/pair/exchange", strings.NewReader("{}"))
+	if !p.Valid() {
+		return "", Pairing{}, result.New("incompatible", "Core did not return a valid pairing confirmation")
+	}
+	return base, p, nil
+}
+
+// Pairing requests use a direct client, never send credentials to redirects,
+// and do not forward Core error text or network diagnostics to the terminal.
+func pairingPost(ctx context.Context, url, bearer string, in, out any) error {
+	body, err := json.Marshal(in)
 	if err != nil {
-		return "", Pairing{}, result.New("input", "Invalid pairing endpoint")
+		return result.New("input", "Invalid device registration")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return result.New("input", "Invalid setup endpoint")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+code)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	client := http.Client{Timeout: 15 * time.Second, Transport: direct, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", Pairing{}, result.New("network", "Pairing request interrupted. Check Core before requesting a new code")
+		return result.New("network", "Device activation interrupted. Check Runtimes in Core before trying again")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		failure := result.New("auth", "Core rejected pairing. Check the endpoint and request a new code")
-		failure.HTTPStatus = resp.StatusCode
-		return "", Pairing{}, failure
+		e := result.New("auth", "Core rejected device activation. Check the endpoint and Core version")
+		e.HTTPStatus = resp.StatusCode
+		return e
 	}
+	const maxSize = 16 << 10
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
 	var reply struct {
-		Code *int    `json:"code"`
-		Data Pairing `json:"data"`
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
 	}
-	const maxReply = 16 << 10
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
-	if err != nil || len(data) > maxReply || json.Unmarshal(data, &reply) != nil || reply.Code == nil || *reply.Code != 0 || !reply.Data.Valid() {
-		return "", Pairing{}, result.New("incompatible", "Core did not return a valid pairing confirmation")
+	if err != nil || len(raw) > maxSize || json.Unmarshal(raw, &reply) != nil || reply.Code == nil || *reply.Code != 0 || json.Unmarshal(reply.Data, out) != nil {
+		return result.New("incompatible", "Invalid Core device response")
 	}
-	return base, reply.Data, nil
+	return nil
 }

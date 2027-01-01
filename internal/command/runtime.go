@@ -64,7 +64,7 @@ func runtimeFlagAllowed(path, flag string) bool {
 		return true
 	}
 	switch {
-	case path == "runtime.pair":
+	case path == "runtime.pair" || path == "setup":
 		return flag == "endpoint"
 	case path == "runtime":
 		return flag == "timeout" || flag == "endpoint" || flag == "api-key-stdin"
@@ -182,6 +182,7 @@ func init() {
 	schemaMetaByName["runtime"] = schemaCommandMeta{Mutating: true, RequiresConnection: true, RequiredFlags: map[string]bool{"runtime-id": true, "policy": true, "api-key-stdin": true, "endpoint": true}}
 	schemaMetaByName["runtime.trust"] = schemaCommandMeta{Mutating: true}
 	schemaMetaByName["runtime.pair"] = schemaCommandMeta{Mutating: true, RequiresConnection: true, RequiredFlags: map[string]bool{"endpoint": true}}
+	schemaMetaByName["setup"] = schemaMetaByName["runtime.pair"]
 	schemaMetaByName["runtime.connect"] = schemaCommandMeta{Mutating: true, RequiresConnection: true}
 	schemaMetaByName["runtime.paired"] = schemaCommandMeta{}
 	schemaMetaByName["runtime.unpair"] = schemaCommandMeta{Mutating: true}
