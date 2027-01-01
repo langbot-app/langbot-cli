@@ -91,32 +91,32 @@ try {
         throw (Get-Message "Checksum not found for $asset" "$([char]0x672A)$([char]0x627E)$([char]0x5230) $asset $([char]0x7684)$([char]0x6821)$([char]0x9A8C)$([char]0x548C)")
     }
 
-    $download = if ($checksums.ContainsKey("$asset.gz")) { "$asset.gz" } else { $asset }
-    $downloadPath = Join-Path $tempDir $download
-    Write-Output (Get-Message "[1/3] Downloading $download ..." "[1/3] $([char]0x4E0B)$([char]0x8F7D) $download ...")
-    Invoke-WebRequest -UseBasicParsing -Uri "$downloadBase/$download" -OutFile $downloadPath
-    Write-Output (Get-Message "[2/3] Verifying download ..." "[2/3] $([char]0x9A8C)$([char]0x8BC1)$([char]0x4E0B)$([char]0x8F7D) ...")
-    Assert-AssetChecksum $downloadPath $checksums[$download]
-    if ($download -ne $asset) {
-        $archive = $decoder = $binary = $null
-        try {
-            $archive = [System.IO.File]::OpenRead($downloadPath)
-            $decoder = [System.IO.Compression.GZipStream]::new($archive, [System.IO.Compression.CompressionMode]::Decompress, $true)
-            $binary = [System.IO.File]::Create($assetPath)
-            $decoder.CopyTo($binary)
-        } finally {
-            if ($binary) { $binary.Dispose() }
-            if ($decoder) { $decoder.Dispose() }
-            if ($archive) { $archive.Dispose() }
-        }
-        Assert-AssetChecksum $assetPath $checksums[$asset]
-    }
-
     $resolvedInstallDir = [System.IO.Path]::GetFullPath($installDir)
     New-Item -ItemType Directory -Force -Path $resolvedInstallDir | Out-Null
     $destination = Join-Path $resolvedInstallDir "lbctl.exe"
     if (-not (Test-Path -LiteralPath $destination -PathType Leaf) -or
         (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine $checksums[$asset]) {
+        $download = if ($checksums.ContainsKey("$asset.gz")) { "$asset.gz" } else { $asset }
+        $downloadPath = Join-Path $tempDir $download
+        Write-Output (Get-Message "[1/3] Downloading $download ..." "[1/3] $([char]0x4E0B)$([char]0x8F7D) $download ...")
+        Invoke-WebRequest -UseBasicParsing -Uri "$downloadBase/$download" -OutFile $downloadPath
+        Write-Output (Get-Message "[2/3] Verifying download ..." "[2/3] $([char]0x9A8C)$([char]0x8BC1)$([char]0x4E0B)$([char]0x8F7D) ...")
+        Assert-AssetChecksum $downloadPath $checksums[$download]
+        if ($download -ne $asset) {
+            $archive = $decoder = $binary = $null
+            try {
+                $archive = [System.IO.File]::OpenRead($downloadPath)
+                $decoder = [System.IO.Compression.GZipStream]::new($archive, [System.IO.Compression.CompressionMode]::Decompress, $true)
+                $binary = [System.IO.File]::Create($assetPath)
+                $decoder.CopyTo($binary)
+            } finally {
+                if ($binary) { $binary.Dispose() }
+                if ($decoder) { $decoder.Dispose() }
+                if ($archive) { $archive.Dispose() }
+            }
+            Assert-AssetChecksum $assetPath $checksums[$asset]
+        }
+
         Copy-Item -Force -LiteralPath $assetPath -Destination $destination
     }
 

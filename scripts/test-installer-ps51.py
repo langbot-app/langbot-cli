@@ -72,6 +72,9 @@ try {
     $installed = Join-Path $env:LBCTL_INSTALL_DIR 'lbctl.exe'
     if ($result -eq 0) {
         if ([System.IO.File]::ReadAllText($installed) -cne 'installer fixture') { throw 'wrong executable content' }
+        $requestedAssets = @()
+        irm $env:FIXTURE_URL | iex
+        if ($global:LASTEXITCODE -ne 0 -or $requestedAssets.Count -ne 0) { throw 'matching binary downloaded twice' }
     } elseif (Test-Path -LiteralPath $installed) {
         throw 'installed a failed download'
     }

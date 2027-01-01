@@ -14,7 +14,7 @@ case "$2" in
     for os in linux darwin; do for arch in amd64 arm64; do
       printf '%s  lbctl_%s_%s\n' "${digest%% *}" "$os" "$arch"
     done; done > "$4" ;;
-  */lbctl_*) cp "$TEST_FILES/tool" "$4" ;;
+  */lbctl_*) test "${NO_DOWNLOAD:-}" != yes || exit 1; cp "$TEST_FILES/tool" "$4" ;;
   *) exit 1 ;;
 esac
 MOCK
@@ -32,3 +32,14 @@ test ! -e "$root/args"
 run_install --setup --endpoint https://core.example --name 'lab desk' --foreground --no-browser || { cat "$root/out"; exit 1; }
 printf '%s\n' setup --endpoint https://core.example --name 'lab desk' --foreground --no-browser > "$root/expected"
 cmp "$root/expected" "$root/args"
+
+# A repeat invocation goes directly to setup after checking the installed
+# binary against the selected release. A different binary must be replaced.
+rm "$root/args"
+(export NO_DOWNLOAD=yes; run_install --setup --endpoint https://core.example --no-browser)
+printf '%s\n' setup --endpoint https://core.example --no-browser > "$root/expected"
+cmp "$root/expected" "$root/args"
+printf 'exit 1\n' >> "$LBCTL_INSTALL_DIR/lbctl"
+if (export NO_DOWNLOAD=yes; run_install --setup --endpoint https://core.example); then exit 1; fi
+run_install --setup --endpoint https://core.example
+cmp "$root/tool" "$LBCTL_INSTALL_DIR/lbctl"

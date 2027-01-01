@@ -89,16 +89,20 @@ asset_checksum() {
   awk -v name="$1" '($2 == name || $2 == "*" name) && length($1) == 64 && $1 !~ /[^[:xdigit:]]/ { print tolower($1); exit }' "${temp_dir}/checksums.txt"
 }
 
-verify_asset() {
+asset_matches() {
   if command -v sha256sum >/dev/null 2>&1; then
-    actual="$(sha256sum "${temp_dir}/$1" | awk '{ print $1 }')"
+    actual="$(sha256sum "$1" | awk '{ print $1 }')"
   elif command -v shasum >/dev/null 2>&1; then
-    actual="$(shasum -a 256 "${temp_dir}/$1" | awk '{ print $1 }')"
+    actual="$(shasum -a 256 "$1" | awk '{ print $1 }')"
   else
     message "[FAIL] sha256sum or shasum is required" "[失败] 需要 sha256sum 或 shasum" >&2
     exit 1
   fi
-  if [ "$actual" != "$2" ]; then
+  [ "$actual" = "$2" ]
+}
+
+verify_asset() {
+  if ! asset_matches "${temp_dir}/$1" "$2"; then
     message "[FAIL] Checksum verification failed for $1" "[失败] $1 校验失败" >&2
     exit 1
   fi
@@ -109,6 +113,18 @@ expected="$(asset_checksum "$asset")"
 if [ -z "$expected" ]; then
   message "[FAIL] Checksum not found for ${asset}" "[失败] 未找到 ${asset} 的校验和" >&2
   exit 1
+fi
+
+run_setup() {
+  rm -rf "$temp_dir"
+  trap - EXIT HUP INT TERM
+  exec "${install_dir}/${binary_name}" setup "$@"
+}
+
+# Reuse only an executable that matches this release, never just a PATH hit.
+installed="${install_dir}/${binary_name}"
+if [ "$setup" = true ] && [ -f "$installed" ] && [ -x "$installed" ] && asset_matches "$installed" "$expected"; then
+  run_setup "$@"
 fi
 
 download="$asset"
@@ -142,9 +158,4 @@ case ":${PATH:-}:" in
   *) message "Add ${install_dir} to PATH to run ${binary_name} from any terminal." "将 ${install_dir} 加入 PATH，即可在任意终端运行 ${binary_name}。" ;;
 esac
 
-
-if [ "$setup" = true ]; then
-  rm -rf "$temp_dir"
-  trap - EXIT HUP INT TERM
-  exec "${install_dir}/${binary_name}" setup "$@"
-fi
+if [ "$setup" = true ]; then run_setup "$@"; fi
