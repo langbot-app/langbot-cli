@@ -140,9 +140,15 @@ func TestNativeRuntimeInvalidState(t *testing.T) {
 
 func TestNativeRuntimeLifecycle(t *testing.T) {
 	dir, _ := setupNativeRuntime(t)
-	events := make(chan string, 10)
+	type connection struct {
+		label  string
+		closed <-chan struct{}
+	}
+	connected := make(chan connection, 10)
 	server := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
 		defer ws.Close()
+		closed := make(chan struct{})
+		defer close(closed)
 		var hello struct {
 			ID        string `json:"runtime_id"`
 			Detected  []string
@@ -151,16 +157,20 @@ func TestNativeRuntimeLifecycle(t *testing.T) {
 		}
 		if ws.Request().URL.Path != "/api/v1/runtimes/ws" || websocket.JSON.Receive(ws, &hello) != nil ||
 			hello.ID != "local" || hello.Harnesses == nil || strings.Join(hello.Detected, ",") != "opencode" || hello.Version != "cli-test" {
-			events <- "bad registration"
+			connected <- connection{label: "bad registration", closed: closed}
 			return
 		}
 		if websocket.JSON.Send(ws, map[string]any{"type": "runtime.ready", "version": 1}) != nil {
 			return
 		}
-		events <- ws.Request().Header.Get("Authorization") + "/" + strings.Join(hello.Harnesses, ",")
+		// Track each socket's close independently: on reconnect, the server handler for the
+		// previous socket can observe EOF slightly after the next socket finishes registration.
+		connected <- connection{
+			label:  ws.Request().Header.Get("Authorization") + "/" + strings.Join(hello.Harnesses, ","),
+			closed: closed,
+		}
 		var msg string
 		_ = websocket.Message.Receive(ws, &msg)
-		events <- "closed"
 	}))
 	defer server.Close()
 	port := server.Listener.Addr().(*net.TCPAddr).Port
@@ -175,15 +185,25 @@ func TestNativeRuntimeLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := func(expected string) {
+	wantConn := func(expected string) <-chan struct{} {
 		t.Helper()
 		select {
-		case v := <-events:
-			if v != expected {
-				t.Fatalf("expected %s got %s", expected, v)
+		case c := <-connected:
+			if c.label != expected {
+				t.Fatalf("expected %s got %s", expected, c.label)
 			}
+			return c.closed
 		case <-time.After(6 * time.Second):
 			t.Fatalf("timeout waiting for %s", expected)
+			return nil
+		}
+	}
+	wantClosed := func(closed <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-closed:
+		case <-time.After(6 * time.Second):
+			t.Fatal("timeout waiting for previous connection to close")
 		}
 	}
 	key := func(s string) {
@@ -193,21 +213,21 @@ func TestNativeRuntimeLifecycle(t *testing.T) {
 		}
 	}
 	key("test-key-one")
-	want("Bearer test-key-one/")
+	prev := wantConn("Bearer test-key-one/")
 	update("trust")
-	want("closed")
-	want("Bearer test-key-one/opencode")
+	wantClosed(prev)
+	prev = wantConn("Bearer test-key-one/opencode")
 	key("test-key-two")
-	want("closed")
-	want("Bearer test-key-two/opencode")
+	wantClosed(prev)
+	prev = wantConn("Bearer test-key-two/opencode")
 	update("revoke")
-	want("closed")
-	want("Bearer test-key-two/")
+	wantClosed(prev)
+	prev = wantConn("Bearer test-key-two/")
 	update("trust")
-	want("closed")
-	want("Bearer test-key-two/opencode")
+	wantClosed(prev)
+	prev = wantConn("Bearer test-key-two/opencode")
 	cancel()
-	want("closed")
+	wantClosed(prev)
 	select {
 	case <-stopped:
 	case <-time.After(3 * time.Second):
