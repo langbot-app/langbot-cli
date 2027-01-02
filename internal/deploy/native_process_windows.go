@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/langbot-app/langbot-cli/internal/i18n"
@@ -74,6 +75,11 @@ func nativeStopWaiter(dir string) (func(context.Context) error, func(), error) {
 	return nativeProcessWaiter(uint32(pid), info.ModTime().UnixNano(), children)
 }
 
+// nativeExitGrace is how long the LangBot process tree may take to exit by itself
+// once the supervisor stops it. taskkill can miss a child, and the Plugin Runtime
+// of Core 4.12.4 and earlier keeps running (and keeps its debug port) after Core is gone.
+var nativeExitGrace = 10 * time.Second
+
 func nativeProcessWaiter(pid uint32, pidWritten int64, children map[uint32][]uint32) (func(context.Context) error, func(), error) {
 	type processHandle struct {
 		pid    uint32
@@ -87,18 +93,32 @@ func nativeProcessWaiter(pid uint32, pidWritten int64, children map[uint32][]uin
 	}
 	wait := func(ctx context.Context) error {
 		var pendingPID uint32
+		deadline := time.Now().Add(nativeExitGrace)
+		terminated := false
 		err := waitNativeExit(ctx, func() (bool, error) {
+			pendingPID = 0
 			for _, process := range handles {
 				status, err := windows.WaitForSingleObject(process.handle, 0)
 				if err != nil {
 					return false, err
 				}
-				if status != windows.WAIT_OBJECT_0 {
+				if status == windows.WAIT_OBJECT_0 {
+					continue
+				}
+				if pendingPID == 0 {
 					pendingPID = process.pid
-					return false, nil
+				}
+				if !terminated && time.Now().After(deadline) {
+					// Terminate through the handle opened before the stop: a
+					// recycled PID can never be hit. A refusal is reported as
+					// the process that has not exited.
+					_ = windows.TerminateProcess(process.handle, 1)
 				}
 			}
-			return true, nil
+			if pendingPID != 0 && time.Now().After(deadline) {
+				terminated = true
+			}
+			return pendingPID == 0, nil
 		})
 		if err != nil && pendingPID != 0 {
 			return fmt.Errorf(i18n.T("LangBot process %d has not exited: %w"), pendingPID, err)
@@ -118,7 +138,11 @@ func nativeProcessWaiter(pid uint32, pidWritten int64, children map[uint32][]uin
 			continue
 		}
 		seen[current.pid] = true
-		handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, current.pid)
+		access := uint32(windows.SYNCHRONIZE | windows.PROCESS_QUERY_LIMITED_INFORMATION)
+		handle, err := windows.OpenProcess(access|windows.PROCESS_TERMINATE, false, current.pid)
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			handle, err = windows.OpenProcess(access, false, current.pid)
+		}
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || (current.pid == pid && errors.Is(err, windows.ERROR_ACCESS_DENIED)) {
 			continue
 		}

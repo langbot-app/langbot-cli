@@ -83,6 +83,57 @@ func TestNativeStopWaiterTracksChildAfterSupervisorExit(t *testing.T) {
 	}
 }
 
+// The Plugin Runtime of Core 4.12.4 and earlier outlives Core and keeps its debug
+// port, so a stop that only waits times out and the next start finds the port taken.
+func TestNativeStopWaiterTerminatesProcessThatOutlivesSupervisor(t *testing.T) {
+	grace := nativeExitGrace
+	nativeExitGrace = 300 * time.Millisecond
+	defer func() { nativeExitGrace = grace }()
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.pid")
+	command := exec.Command(os.Args[0], "-test.run=^TestNativeWindowsCancellationTree$")
+	command.Env = append(os.Environ(), "LBCTL_TREE_HELPER=parent", "LBCTL_TREE_PID="+childPath)
+	hideNativeConsole(command)
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	var childPID int
+	if err := waitNativeExit(ctx, func() (bool, error) {
+		data, _ := os.ReadFile(childPath)
+		childPID, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		return childPID > 0, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "native.pid"), []byte(strconv.Itoa(command.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wait, cleanup, err := nativeStopWaiter(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	// Only the parent dies, as when taskkill misses a child.
+	if err := command.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if !nativePIDAlive(childPID) {
+		t.Fatal("the child should outlive its parent")
+	}
+	if err := wait(ctx); err != nil {
+		t.Fatalf("stop gave up on a leftover child: %v", err)
+	}
+	if nativePIDAlive(childPID) {
+		t.Fatal("leftover child is still running")
+	}
+}
+
 func TestNativeStopIgnoresReusedRootPID(test *testing.T) {
 	dir := test.TempDir()
 	path := filepath.Join(dir, "native.pid")
